@@ -17,9 +17,10 @@ from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, text
+from psycopg.errors import DuplicateDatabase, UniqueViolation
+from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
@@ -47,6 +48,18 @@ def _test_database_name(url: str) -> str:
     return name
 
 
+def _create_database(connection: Connection, name: str) -> None:
+    try:
+        connection.execute(text(f'CREATE DATABASE "{name}"'))
+    except (ProgrammingError, IntegrityError) as error:
+        # This runs before the advisory lock is taken, so two runs started together on a
+        # fresh server can both try to create the database. Whichever loses finds it made.
+        # Postgres reports the loser as a duplicate database or, if both got past its own
+        # check, as a duplicate key in its catalogue.
+        if not isinstance(error.orig, (DuplicateDatabase, UniqueViolation)):
+            raise
+
+
 def _ensure_database_exists(url: str) -> None:
     name = _test_database_name(url)
     maintenance_url = make_url(url).set(database="postgres")
@@ -59,7 +72,7 @@ def _ensure_database_exists(url: str) -> None:
                 text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
             ).scalar()
             if exists is None:
-                connection.execute(text(f'CREATE DATABASE "{name}"'))
+                _create_database(connection, name)
     except OperationalError:
         pytest.exit(UNREACHABLE_MESSAGE)
     finally:
