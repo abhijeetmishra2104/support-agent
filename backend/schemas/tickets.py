@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -32,6 +33,14 @@ NUMBER_RANGE_PROBLEM = (
 VerbatimKey = Annotated[str, StringConstraints(strip_whitespace=False)]
 Transcript = list[dict[VerbatimKey, Any]]
 
+# A JSON `\ud800`-style escape decodes to half of a UTF-16 pair, which UTF-8 (and so
+# Postgres) cannot hold. It is found explicitly so the caller gets one fixed message
+# rather than the encoder's error, which names the codec, the character and its position.
+_LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
+INVALID_TEXT_PROBLEM = (
+    "must contain only valid Unicode text; an unpaired \\u escape in a key or value is not allowed"
+)
+
 
 def _transcript_problem(value: Any, depth: int) -> str | None:
     """Return why a transcript part cannot be stored, or None.
@@ -40,7 +49,7 @@ def _transcript_problem(value: Any, depth: int) -> str | None:
     not come back as part of an error the agent reads.
     """
     if isinstance(value, str):
-        return "must not contain the NUL character (\\u0000)" if "\x00" in value else None
+        return _text_problem(value)
     if isinstance(value, int | float) and not isinstance(value, bool):
         return _number_problem(value)
     if not isinstance(value, dict | list):
@@ -53,6 +62,14 @@ def _transcript_problem(value: Any, depth: int) -> str | None:
         problem = _transcript_problem(child, depth + 1)
         if problem:
             return problem
+    return None
+
+
+def _text_problem(value: str) -> str | None:
+    if "\x00" in value:
+        return "must not contain the NUL character (\\u0000)"
+    if _LONE_SURROGATE.search(value):
+        return INVALID_TEXT_PROBLEM
     return None
 
 
