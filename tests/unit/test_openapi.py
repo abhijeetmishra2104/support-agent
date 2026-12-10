@@ -1,0 +1,311 @@
+"""Every spec route exists, has a response model and appears in the OpenAPI docs (AC2).
+
+The app is built against an unreachable database: generating the schema must not need one.
+"""
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.config import Settings
+from backend.main import create_app
+
+ERROR_BODY_REF = "#/components/schemas/ErrorBody"
+MAX_DB_ID = 2_147_483_647
+
+# (method, path, success status, response model, response is a list)
+SPEC_ROUTES: list[tuple[str, str, int, str, bool]] = [
+    ("get", "/health", 200, "HealthOut", False),
+    ("get", "/customers/{customer_id}", 200, "CustomerOut", False),
+    ("get", "/customers/{customer_id}/orders", 200, "OrderSummary", True),
+    ("get", "/customers/{customer_id}/refunds", 200, "RefundOut", True),
+    ("get", "/orders/{order_id}", 200, "OrderDetail", False),
+    ("post", "/orders/{order_id}/refunds", 201, "RefundOut", False),
+    ("patch", "/orders/{order_id}/shipping-address", 200, "OrderDetail", False),
+    ("post", "/tickets", 201, "TicketOut", False),
+    ("get", "/tickets", 200, "TicketSummary", True),
+    ("get", "/tickets/{ticket_id}", 200, "TicketOut", False),
+    ("post", "/tickets/{ticket_id}/replies", 201, "TicketOut", False),
+    ("post", "/tickets/{ticket_id}/close", 200, "TicketOut", False),
+    ("post", "/admin/reset", 200, "LoadResult", False),
+    ("post", "/admin/load", 200, "LoadResult", False),
+]
+
+# Error statuses each route must document, from the plan's route table.
+DOCUMENTED_ERRORS: list[tuple[str, str, set[str]]] = [
+    ("get", "/customers/{customer_id}", {"404", "422"}),
+    ("get", "/customers/{customer_id}/orders", {"404", "422"}),
+    ("get", "/customers/{customer_id}/refunds", {"404", "422"}),
+    ("get", "/orders/{order_id}", {"404", "422"}),
+    ("post", "/orders/{order_id}/refunds", {"404", "409", "422"}),
+    ("patch", "/orders/{order_id}/shipping-address", {"404", "409", "422"}),
+    ("post", "/tickets", {"404", "409", "422"}),
+    ("get", "/tickets", {"422"}),
+    ("get", "/tickets/{ticket_id}", {"404", "422"}),
+    ("post", "/tickets/{ticket_id}/replies", {"404", "409", "422"}),
+    ("post", "/tickets/{ticket_id}/close", {"404", "422"}),
+    ("post", "/admin/load", {"422"}),
+]
+
+REQUEST_BODIES: list[tuple[str, str, str]] = [
+    ("post", "/orders/{order_id}/refunds", "RefundCreate"),
+    ("patch", "/orders/{order_id}/shipping-address", "AddressIn"),
+    ("post", "/tickets", "TicketCreate"),
+    ("post", "/tickets/{ticket_id}/replies", "ReplyCreate"),
+    ("post", "/admin/load", "StoreFixture"),
+]
+
+MODEL_FIELDS: list[tuple[str, set[str]]] = [
+    ("ErrorBody", {"code", "message"}),
+    ("HealthOut", {"status"}),
+    ("CustomerOut", {"id", "name", "email", "created_at", "addresses"}),
+    (
+        "OrderSummary",
+        {
+            "id",
+            "customer_id",
+            "status",
+            "placed_at",
+            "shipped_at",
+            "delivered_at",
+            "total_cents",
+            "refunded_cents",
+        },
+    ),
+    (
+        "OrderDetail",
+        {
+            "id",
+            "customer_id",
+            "status",
+            "placed_at",
+            "shipped_at",
+            "delivered_at",
+            "total_cents",
+            "refunded_cents",
+            "items",
+            "shipping_address",
+        },
+    ),
+    ("OrderItemOut", {"id", "sku", "name", "quantity", "unit_price_cents", "line_total_cents"}),
+    ("RefundOut", {"id", "order_id", "amount_cents", "reason", "approved_by", "created_at"}),
+    (
+        "TicketSummary",
+        {
+            "id",
+            "customer_id",
+            "order_id",
+            "status",
+            "reason",
+            "created_at",
+            "updated_at",
+            "closed_at",
+        },
+    ),
+    (
+        "TicketOut",
+        {
+            "id",
+            "customer_id",
+            "order_id",
+            "status",
+            "reason",
+            "created_at",
+            "updated_at",
+            "closed_at",
+            "summary",
+            "transcript",
+            "replies",
+        },
+    ),
+    ("TicketReplyOut", {"id", "body", "created_at"}),
+    (
+        "LoadResult",
+        {"customers", "addresses", "orders", "order_items", "refunds", "tickets", "ticket_replies"},
+    ),
+    ("RefundCreate", {"amount_cents", "reason", "approved_by"}),
+    ("AddressIn", {"line1", "line2", "city", "region", "postal_code", "country"}),
+    ("TicketCreate", {"customer_id", "order_id", "reason", "summary", "transcript"}),
+    ("ReplyCreate", {"body"}),
+]
+
+
+@pytest.fixture
+def openapi(offline_settings: Settings) -> dict[str, Any]:
+    schema: dict[str, Any] = create_app(offline_settings).openapi()
+    return schema
+
+
+def _operation(openapi: dict[str, Any], method: str, path: str) -> dict[str, Any]:
+    operation: dict[str, Any] = openapi["paths"][path][method]
+    return operation
+
+
+def _component(openapi: dict[str, Any], name: str) -> dict[str, Any]:
+    # FastAPI may suffix a model used in both directions with -Input/-Output.
+    components: dict[str, Any] = openapi["components"]["schemas"]
+    for candidate in (name, f"{name}-Output", f"{name}-Input"):
+        if candidate in components:
+            schema: dict[str, Any] = components[candidate]
+            return schema
+    raise AssertionError(f"{name} is not in the OpenAPI components: {sorted(components)}")
+
+
+def _ref_name(schema: dict[str, Any]) -> str:
+    ref = schema.get("$ref")
+    assert isinstance(ref, str), schema
+    name = ref.rsplit("/", 1)[-1]
+    return name.removesuffix("-Output").removesuffix("-Input")
+
+
+def _json_schema(response_or_body: dict[str, Any]) -> dict[str, Any]:
+    schema: dict[str, Any] = response_or_body["content"]["application/json"]["schema"]
+    return schema
+
+
+@pytest.mark.parametrize(("method", "path"), [(m, p) for m, p, *_ in SPEC_ROUTES])
+def test_every_spec_route_is_in_openapi(openapi: dict[str, Any], method: str, path: str) -> None:
+    assert path in openapi["paths"], sorted(openapi["paths"])
+    assert method in openapi["paths"][path]
+
+
+@pytest.mark.parametrize(("method", "path", "status"), [(m, p, s) for m, p, s, *_ in SPEC_ROUTES])
+def test_every_route_documents_its_success_status(
+    openapi: dict[str, Any], method: str, path: str, status: int
+) -> None:
+    successes = {
+        code for code in _operation(openapi, method, path)["responses"] if code.startswith("2")
+    }
+
+    assert successes == {str(status)}
+
+
+@pytest.mark.parametrize(("method", "path", "status"), [(m, p, s) for m, p, s, *_ in SPEC_ROUTES])
+def test_every_route_success_response_has_a_schema(
+    openapi: dict[str, Any], method: str, path: str, status: int
+) -> None:
+    response = _operation(openapi, method, path)["responses"][str(status)]
+
+    assert _json_schema(response)
+
+
+@pytest.mark.parametrize(("method", "path", "status", "model", "is_list"), SPEC_ROUTES)
+def test_every_route_success_response_uses_the_planned_model(
+    openapi: dict[str, Any], method: str, path: str, status: int, model: str, is_list: bool
+) -> None:
+    schema = _json_schema(_operation(openapi, method, path)["responses"][str(status)])
+
+    if is_list:
+        assert schema.get("type") == "array", schema
+        assert _ref_name(schema["items"]) == model
+    else:
+        assert _ref_name(schema) == model
+
+
+@pytest.mark.parametrize(("method", "path"), [(m, p) for m, p, *_ in SPEC_ROUTES])
+def test_error_responses_use_error_body_schema(
+    openapi: dict[str, Any], method: str, path: str
+) -> None:
+    responses = _operation(openapi, method, path)["responses"]
+    errors = {code: body for code, body in responses.items() if not code.startswith("2")}
+
+    for code, body in errors.items():
+        assert _json_schema(body) == {"$ref": ERROR_BODY_REF}, (code, body)
+
+
+@pytest.mark.parametrize(("method", "path", "expected"), DOCUMENTED_ERRORS)
+def test_route_documents_its_error_statuses(
+    openapi: dict[str, Any], method: str, path: str, expected: set[str]
+) -> None:
+    documented = set(_operation(openapi, method, path)["responses"])
+
+    assert expected <= documented
+
+
+def test_422_is_documented_as_error_body_not_http_validation_error(
+    openapi: dict[str, Any],
+) -> None:
+    components = openapi["components"]["schemas"]
+
+    assert "HTTPValidationError" not in components
+    assert "ValidationError" not in components
+    for method, path, *_ in SPEC_ROUTES:
+        responses = _operation(openapi, method, path)["responses"]
+        if "422" in responses:
+            assert _json_schema(responses["422"]) == {"$ref": ERROR_BODY_REF}
+
+
+def test_error_body_requires_code_and_message_strings(openapi: dict[str, Any]) -> None:
+    error_body = _component(openapi, "ErrorBody")
+
+    assert set(error_body["required"]) == {"code", "message"}
+    assert error_body["properties"]["code"]["type"] == "string"
+    assert error_body["properties"]["message"]["type"] == "string"
+
+
+@pytest.mark.parametrize(("model", "fields"), MODEL_FIELDS)
+def test_schema_has_the_planned_fields(
+    openapi: dict[str, Any], model: str, fields: set[str]
+) -> None:
+    assert set(_component(openapi, model)["properties"]) == fields
+
+
+@pytest.mark.parametrize(("method", "path", "model"), REQUEST_BODIES)
+def test_write_routes_take_the_planned_request_body(
+    openapi: dict[str, Any], method: str, path: str, model: str
+) -> None:
+    body = _operation(openapi, method, path)["requestBody"]
+
+    assert body["required"] is True
+    assert _ref_name(_json_schema(body)) == model
+
+
+def test_refund_amount_is_bounded_and_approver_is_agent_or_human(openapi: dict[str, Any]) -> None:
+    properties = _component(openapi, "RefundCreate")["properties"]
+
+    assert properties["amount_cents"]["minimum"] == 1
+    assert properties["amount_cents"]["maximum"] == MAX_DB_ID
+    assert sorted(properties["approved_by"]["enum"]) == ["agent", "human"]
+
+
+@pytest.mark.parametrize(("method", "path"), [(m, p) for m, p, *_ in SPEC_ROUTES if "{" in p])
+def test_path_ids_are_bounded_in_openapi(openapi: dict[str, Any], method: str, path: str) -> None:
+    parameters = [
+        parameter
+        for parameter in _operation(openapi, method, path)["parameters"]
+        if parameter["in"] == "path"
+    ]
+
+    assert parameters
+    for parameter in parameters:
+        assert parameter["schema"]["type"] == "integer"
+        assert parameter["schema"]["minimum"] == 1
+        assert parameter["schema"]["maximum"] == MAX_DB_ID
+
+
+def test_ticket_list_documents_an_optional_status_filter(openapi: dict[str, Any]) -> None:
+    parameters = {
+        parameter["name"]: parameter
+        for parameter in _operation(openapi, "get", "/tickets")["parameters"]
+    }
+
+    assert parameters["status"]["in"] == "query"
+    assert parameters["status"].get("required", False) is False
+    assert "open" in str(parameters["status"]["schema"])
+    assert "closed" in str(parameters["status"]["schema"])
+
+
+def test_docs_page_and_openapi_json_are_served(offline_settings: Settings) -> None:
+    client = TestClient(create_app(offline_settings))
+
+    assert client.get("/docs").status_code == 200
+    assert client.get("/openapi.json").status_code == 200
+
+
+def test_admin_routes_are_absent_from_openapi_when_disabled(
+    offline_settings_admin_disabled: Settings,
+) -> None:
+    paths = create_app(offline_settings_admin_disabled).openapi()["paths"]
+
+    assert not [path for path in paths if path.startswith("/admin")]
