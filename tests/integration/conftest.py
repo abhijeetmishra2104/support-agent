@@ -123,8 +123,23 @@ def exclusive_test_run(test_db_url: str) -> Iterator[None]:
     lock_engine.dispose()
 
 
+def _reset_database_time_zone(url: str) -> None:
+    # A run killed while a test had changed the database's default time zone would leave
+    # that default behind; clearing it means every run starts from the server's default.
+    name = _test_database_name(url)
+    engine = create_engine(
+        url, poolclass=NullPool, isolation_level="AUTOCOMMIT", connect_args={"connect_timeout": 5}
+    )
+    try:
+        with engine.connect() as connection:
+            connection.execute(text(f'ALTER DATABASE "{name}" RESET TimeZone'))
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture(scope="session")
 def migrated_engine(test_db_url: str, exclusive_test_run: None) -> Iterator[Engine]:
+    _reset_database_time_zone(test_db_url)
     engine = create_engine(test_db_url, connect_args={"connect_timeout": 5})
     with engine.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
