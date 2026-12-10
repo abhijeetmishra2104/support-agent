@@ -7,9 +7,18 @@ otherwise fail as a 500) plus the consistency rules the database cannot express.
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
+from datetime import UTC, datetime
 from typing import Annotated, Any, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    model_validator,
+)
 
 from backend.schemas.common import (
     MAX_DB_INT,
@@ -37,6 +46,23 @@ PositiveCents = Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
 Quantity = Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
 
 
+def check_utc_year_range(value: datetime) -> datetime:
+    """Reject a timestamp whose UTC form falls outside years 1 to 9999.
+
+    `9999-12-31T23:59:59-05:00` is a valid Python datetime, but in UTC it is in year 10000,
+    which neither Python nor Postgres can hold: converting it fails later as a 500.
+    """
+    try:
+        value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("must fall between years 1 and 9999 once converted to UTC") from None
+    return value
+
+
+# Every fixture timestamp uses this type, so the range rule cannot be missed on one field.
+FixtureTime = Annotated[AwareDatetime, AfterValidator(check_utc_year_range)]
+
+
 class FixtureModel(BaseModel):
     # No whitespace stripping: reads after a load must return exactly what was loaded.
     model_config = ConfigDict(extra="forbid")
@@ -46,7 +72,7 @@ class FixtureCustomer(FixtureModel):
     id: RowId
     name: Annotated[str, Field(min_length=1, max_length=200), NoNul]
     email: Annotated[str, Field(min_length=1, max_length=320), NoNul]
-    created_at: AwareDatetime
+    created_at: FixtureTime
 
 
 class FixturePostalAddress(FixtureModel):
@@ -67,9 +93,9 @@ class FixtureOrder(FixtureModel):
     id: RowId
     customer_id: RowId
     status: OrderStatus
-    placed_at: AwareDatetime
-    shipped_at: AwareDatetime | None = None
-    delivered_at: AwareDatetime | None = None
+    placed_at: FixtureTime
+    shipped_at: FixtureTime | None = None
+    delivered_at: FixtureTime | None = None
     shipping_address: FixturePostalAddress
 
     @model_validator(mode="after")
@@ -95,7 +121,7 @@ class FixtureRefund(FixtureModel):
     amount_cents: PositiveCents
     reason: RefundReason
     approved_by: RefundApprover
-    created_at: AwareDatetime
+    created_at: FixtureTime
 
 
 class FixtureTicket(FixtureModel):
@@ -106,9 +132,9 @@ class FixtureTicket(FixtureModel):
     reason: TicketReason
     summary: LongText
     transcript: TranscriptIn = Field(default_factory=list)
-    created_at: AwareDatetime
-    updated_at: AwareDatetime
-    closed_at: AwareDatetime | None = None
+    created_at: FixtureTime
+    updated_at: FixtureTime
+    closed_at: FixtureTime | None = None
 
     @model_validator(mode="after")
     def closed_at_matches_status(self) -> Self:
@@ -121,7 +147,7 @@ class FixtureTicketReply(FixtureModel):
     id: RowId
     ticket_id: RowId
     body: LongText
-    created_at: AwareDatetime
+    created_at: FixtureTime
 
 
 class StoreFixture(FixtureModel):
