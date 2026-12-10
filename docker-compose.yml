@@ -16,8 +16,9 @@ services:
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
-      # Over TCP and against `store`: while the init scripts run, Postgres listens only on
-      # its Unix socket, so this passes only once init is finished and the server is open.
+      # pg_isready only asks whether the server accepts connections; it ignores the user
+      # and database names. What matters is TCP (-h 127.0.0.1): while the init scripts
+      # run, Postgres listens only on its Unix socket, so this passes once init is done.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store"]
       interval: 2s
       timeout: 5s
