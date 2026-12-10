@@ -1,0 +1,98 @@
+import json
+import math
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import AfterValidator, Field, StringConstraints
+
+from backend.schemas.common import BodyId, InputModel, NoNul, OutputModel
+
+TicketStatus = Literal["open", "closed"]
+
+TicketReason = Annotated[str, Field(min_length=1, max_length=200), NoNul]
+LongText = Annotated[str, Field(min_length=1, max_length=5000), NoNul]
+
+# Transcript limits. Depth counts the transcript list itself as level 1. Size is the
+# compact JSON encoding in UTF-8 bytes, the closest stand-in for what Postgres stores.
+MAX_TRANSCRIPT_ENTRIES = 500
+MAX_TRANSCRIPT_DEPTH = 20
+MAX_TRANSCRIPT_BYTES = 256 * 1024
+
+# The transcript is stored exactly as sent. The input models strip whitespace from strings,
+# and without this override that would reach the transcript's keys too.
+VerbatimKey = Annotated[str, StringConstraints(strip_whitespace=False)]
+Transcript = list[dict[VerbatimKey, Any]]
+
+
+def _transcript_problem(value: Any, depth: int) -> str | None:
+    """Return why a transcript part cannot be stored, or None.
+
+    The messages never quote keys or values: transcript text is customer data and must
+    not come back as part of an error the agent reads.
+    """
+    if isinstance(value, str):
+        return "must not contain the NUL character (\\u0000)" if "\x00" in value else None
+    if isinstance(value, float) and not math.isfinite(value):
+        return "must not contain NaN or Infinity"
+    if not isinstance(value, dict | list):
+        return None
+    # Checked before descending, so a hostile 10,000-level transcript stops at level 21.
+    if depth > MAX_TRANSCRIPT_DEPTH:
+        return f"must not be nested more than {MAX_TRANSCRIPT_DEPTH} levels deep"
+    children: list[Any] = [*value.keys(), *value.values()] if isinstance(value, dict) else value
+    for child in children:
+        problem = _transcript_problem(child, depth + 1)
+        if problem:
+            return problem
+    return None
+
+
+def check_transcript(transcript: Transcript) -> Transcript:
+    """Reject transcripts Postgres cannot store as JSONB, or that are unreasonably large."""
+    problem = _transcript_problem(transcript, depth=1)
+    if problem:
+        raise ValueError(f"the transcript {problem}")
+    size = len(json.dumps(transcript, separators=(",", ":"), ensure_ascii=False).encode())
+    if size > MAX_TRANSCRIPT_BYTES:
+        raise ValueError(f"the transcript must be at most {MAX_TRANSCRIPT_BYTES} bytes as JSON")
+    return transcript
+
+
+TranscriptIn = Annotated[
+    Transcript, Field(max_length=MAX_TRANSCRIPT_ENTRIES), AfterValidator(check_transcript)
+]
+
+
+class TicketCreate(InputModel):
+    customer_id: BodyId
+    order_id: BodyId | None = None
+    reason: TicketReason
+    summary: LongText
+    transcript: TranscriptIn = Field(default_factory=list)
+
+
+class ReplyCreate(InputModel):
+    body: LongText
+
+
+class TicketReplyOut(OutputModel):
+    id: int
+    body: str
+    created_at: datetime
+
+
+class TicketSummary(OutputModel):
+    id: int
+    customer_id: int
+    order_id: int | None
+    status: TicketStatus
+    reason: str
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+
+
+class TicketOut(TicketSummary):
+    summary: str
+    transcript: Transcript
+    replies: list[TicketReplyOut]
