@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, pool
 
 import backend.models  # noqa: F401  # registers every table on Base.metadata
 from backend.config import load_settings
+from backend.db import utc_session_connect_args
 from backend.models.base import Base
 
 config = context.config
@@ -35,7 +36,15 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    engine = create_engine(database_url(), poolclass=pool.NullPool, hide_parameters=True)
+    url = database_url()
+    # Same UTC session as the app, so a migration that reads or backfills timestamps sees
+    # them exactly as the routes will.
+    engine = create_engine(
+        url,
+        poolclass=pool.NullPool,
+        hide_parameters=True,
+        connect_args=utc_session_connect_args(url),
+    )
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

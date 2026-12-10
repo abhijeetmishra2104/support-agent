@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 from fastapi import Request
 from sqlalchemy import Engine, create_engine, event
-from sqlalchemy.engine import ExceptionContext
+from sqlalchemy.engine import ExceptionContext, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 
@@ -13,9 +13,30 @@ def make_engine(database_url: str) -> Engine:
     # the app (and its OpenAPI schema) works without a database. Bound parameters carry
     # customer data (addresses, reasons, transcripts), so they are kept out of error
     # messages and logs.
-    engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        connect_args=utc_session_connect_args(database_url),
+    )
     event.listen(engine, "handle_error", _withhold_server_message)
     return engine
+
+
+def utc_session_connect_args(database_url: str) -> dict[str, str]:
+    """Connection arguments that start every session in UTC.
+
+    Fixture timestamps are validated to fit years 1 to 9999 in UTC, but psycopg converts a
+    timestamptz into the session's time zone on read, so under a server or database
+    default east of UTC the latest valid instant would land in year 10000 and fail to load.
+    Sending the setting as a startup option overrides those defaults without an extra
+    round trip. Options already in the URL are kept, because connect_args replaces them.
+    """
+    existing = make_url(database_url).query.get("options")
+    if isinstance(existing, tuple):
+        existing = " ".join(existing)
+    pinned = "-c TimeZone=UTC"
+    return {"options": f"{existing} {pinned}" if existing else pinned}
 
 
 def _withhold_server_message(context: ExceptionContext) -> None:
