@@ -17,6 +17,15 @@ LongText = Annotated[str, Field(min_length=1, max_length=5000), NoNul]
 MAX_TRANSCRIPT_ENTRIES = 500
 MAX_TRANSCRIPT_DEPTH = 20
 MAX_TRANSCRIPT_BYTES = 256 * 1024
+# Postgres jsonb stores numbers as numeric and writes them back without exponents, so
+# `1e308` (6 bytes sent) comes back as 309 digits and slips past the size cap. Within
+# these bounds every number stays short and survives the round trip unchanged.
+MAX_TRANSCRIPT_NUMBER = 10**15
+MIN_TRANSCRIPT_FRACTION = 1e-6
+NUMBER_RANGE_PROBLEM = (
+    "must only contain numbers from -10^15 to 10^15, and a non-zero decimal must be at "
+    "least 10^-6 in size"
+)
 
 # The transcript is stored exactly as sent. The input models strip whitespace from strings,
 # and without this override that would reach the transcript's keys too.
@@ -32,8 +41,8 @@ def _transcript_problem(value: Any, depth: int) -> str | None:
     """
     if isinstance(value, str):
         return "must not contain the NUL character (\\u0000)" if "\x00" in value else None
-    if isinstance(value, float) and not math.isfinite(value):
-        return "must not contain NaN or Infinity"
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return _number_problem(value)
     if not isinstance(value, dict | list):
         return None
     # Checked before descending, so a hostile 10,000-level transcript stops at level 21.
@@ -44,6 +53,18 @@ def _transcript_problem(value: Any, depth: int) -> str | None:
         problem = _transcript_problem(child, depth + 1)
         if problem:
             return problem
+    return None
+
+
+def _number_problem(value: int | float) -> str | None:
+    """The messages never quote the number, for the same reason as transcript text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "must not contain NaN or Infinity"
+    size = abs(value)
+    if size > MAX_TRANSCRIPT_NUMBER:
+        return NUMBER_RANGE_PROBLEM
+    if isinstance(value, float) and 0 < size < MIN_TRANSCRIPT_FRACTION:
+        return NUMBER_RANGE_PROBLEM
     return None
 
 
