@@ -16,3 +16,4 @@
 - 2026-12-10: The backend connects as a least-privilege `store` role that owns only the store database, not as the Postgres superuser: a bug or injection in the store cannot reach the agent's database.
 - 2026-12-10: Postgres error messages are withheld (replaced by SQLSTATE and schema names) and SQL parameters hidden, not logged as reported: Postgres quotes row data in its messages, and that would put customer data in logs.
 - 2026-12-10: Docker images are pinned by tag and digest, not by tag alone: a re-pushed tag cannot change what gets built.
+- 2026-12-10: Store sessions are pinned to UTC with a `-c TimeZone=UTC` startup option on every connection, not left to the server or database default: psycopg reads `timestamptz` in the session zone, so under a zone east of UTC the latest valid fixture instant would land in year 10000 and fail to read back.

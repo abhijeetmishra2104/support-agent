@@ -99,7 +99,8 @@ stays. `/admin/reset`, `/admin/load` and `python -m backend.seed [--if-empty]` a
 3. `backend` waits for that, then runs `alembic upgrade head`, `python -m backend.seed
    --if-empty` and `exec uvicorn`. It runs as a non-root user, receives only the two
    variables it needs (no `env_file`, so it never sees the OpenAI key), and both ports are
-   bound to `127.0.0.1`. The image copies only the lock files and `backend/`.
+   bound to `127.0.0.1`. The image copies only `pyproject.toml`, `uv.lock`,
+   `.python-version` and `backend/`.
 
 ## Seed scenarios
 
@@ -136,7 +137,7 @@ without bound, into a 422 before any write.
 - **Transcripts** (`POST /tickets` and fixtures alike, `backend/schemas/tickets.py`): at most 500 entries, 20 levels deep (checked before descending, so a 10,000-level body stops early), 256 KiB as compact UTF-8 JSON; no NaN or Infinity.
 - **Transcript numbers.** Integers and floats must be within ±10^15, and a non-zero float at least 10^-6 in size; `true` and `false` are not numbers here. Postgres `jsonb` writes numbers back without exponents, so `1e308` (6 bytes sent) would come back as 309 digits and defeat the size cap.
 - **Lone surrogates.** A JSON escape such as `\ud800` decodes to half a UTF-16 pair that UTF-8 cannot hold. The validator looks for it explicitly and returns one fixed message, never the encoder's error text.
-- **Timestamps.** Fixture timestamps must carry a time zone and stay within years 1 to 9999 once converted to UTC. `9999-12-31T23:59:59-05:00` is in year 10000 in UTC and is rejected. One shared validator (`FixtureTime`) covers every fixture timestamp.
+- **Timestamps.** Fixture timestamps must carry a time zone and stay within years 1 to 9999 once converted to UTC. `9999-12-31T23:59:59-05:00` is in year 10000 in UTC and is rejected. One shared validator (`FixtureTime`) covers every fixture timestamp. Store sessions run in UTC whatever the server's default time zone (`make_engine` sends `-c TimeZone=UTC` at connection start), so every validated timestamp reads back.
 - **422 message caps.** At most 10 errors, each location part cut to 80 characters, the whole message to 2,000 characters, then "and N more errors". The fixture consistency report stops at 1,500 characters. Messages never quote keys, values or numbers from the request, and an unexpected field's name is not echoed (it could be an instruction aimed at the agent).
 - **Hidden SQL parameters and withheld server messages** (`backend/db.py`). The engine uses `hide_parameters=True`, and a `handle_error` hook replaces the text Postgres reports (which can quote row data, such as a duplicate key) with the SQLSTATE and the table, column and constraint names. Logs keep what a debugger needs and no customer data.
 
