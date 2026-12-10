@@ -50,7 +50,11 @@ def _withhold_server_message(context: ExceptionContext) -> None:
     """
     original = context.original_exception
     sqlstate = getattr(original, "sqlstate", None)
-    # Errors without a SQLSTATE (connection failures, driver errors) never quote row data.
+    # Only server-reported errors are rewritten. Errors without a SQLSTATE pass through
+    # unchanged: connection failures quote no row data, but psycopg's client-side
+    # conversion errors can quote the value they failed to load or dump (for example a
+    # timestamp outside the range Python can hold). With sessions pinned to UTC, valid
+    # fixture timestamps no longer reach that path; other conversion failures still could.
     if sqlstate is None:
         return
     description = _describe_server_error(original, sqlstate)
