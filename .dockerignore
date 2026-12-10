@@ -1,0 +1,17 @@
+# Keep secrets, local environments and build noise out of every image.
+.env
+.env.*
+!.env.example
+.venv
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+node_modules
+web/node_modules
+web/dist
+evals/results
+.DS_Store
