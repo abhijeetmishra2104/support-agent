@@ -1,10 +1,12 @@
 """`StoreFixture` rejects data Postgres cannot store, so a bad fixture is a 422 and not a 500.
 
-Covers NUL characters in text, transcript limits (the same as for `POST /tickets`), the
-largest allowed row ID and orders that cost nothing. Each negative test changes one thing
-in a fixture that the matching positive test proves valid.
+Covers NUL characters in text, transcript limits (the same as for `POST /tickets`, including
+the number range and lone surrogates), the largest allowed row ID and orders that cost
+nothing. Each negative test changes one thing in a fixture that the matching positive test
+proves valid.
 """
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -136,6 +138,61 @@ def test_transcript_with_nul_is_rejected(transcript: list[dict[str, Any]]) -> No
 @pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
 def test_transcript_with_a_non_finite_number_is_rejected(number: float) -> None:
     assert_rejected(with_transcript([{"role": "agent", "meta": {"scores": [1.0, number]}}]))
+
+
+# Numbers stay within +/-1e15 and a non-zero float is at least 1e-6 in size, so each one
+# survives the round trip through jsonb unchanged.
+OUT_OF_RANGE_NUMBERS: list[Any] = [
+    1e308,
+    -1e308,
+    1e16,
+    10**16,
+    10**15 + 1,
+    -(10**15) - 1,
+    math.nextafter(1e15, math.inf),
+    1e-300,
+    -1e-300,
+    math.nextafter(1e-6, 0.0),
+]
+IN_RANGE_VALUES: list[Any] = [0, 0.0, 1e15, -1e15, 10**15, -(10**15), 123.456, 1e-6, -1e-6]
+NON_NUMBERS: list[Any] = [True, False, None]
+
+
+def _number_at(value: Any, place: str) -> list[dict[str, Any]]:
+    if place == "nested":
+        return [{"role": "agent", "meta": {"scores": [1, [value]]}}]
+    return [{"role": "agent", "score": value}]
+
+
+@pytest.mark.parametrize("place", ["top_level", "nested"])
+@pytest.mark.parametrize("number", OUT_OF_RANGE_NUMBERS, ids=repr)
+def test_transcript_with_a_number_out_of_range_is_rejected(number: Any, place: str) -> None:
+    assert_rejected(with_transcript(_number_at(number, place)))
+
+
+@pytest.mark.parametrize("place", ["top_level", "nested"])
+@pytest.mark.parametrize("value", IN_RANGE_VALUES + NON_NUMBERS, ids=repr)
+def test_transcript_with_a_number_in_range_is_accepted(value: Any, place: str) -> None:
+    fixture = accepted(with_transcript(_number_at(value, place)))
+
+    assert fixture.model_dump()["tickets"][0]["transcript"] == _number_at(value, place)
+
+
+# A lone UTF-16 surrogate cannot be encoded as UTF-8, so Postgres could never store it.
+LONE_SURROGATE_TRANSCRIPTS: dict[str, list[dict[str, Any]]] = {
+    "high_half_in_value": [{"role": "customer", "content": "bad\ud800"}],
+    "low_half_in_value": [{"role": "customer", "content": "\udc00bad"}],
+    "low_half_in_key": [{"role": "customer", "me\udc00ta": 1}],
+    "high_half_in_key": [{"role": "customer", "\ud800": 1}],
+    "nested_value": [{"role": "agent", "meta": {"tool": {"args": ["fine", "x\ud800"]}}}],
+}
+
+
+@pytest.mark.parametrize(
+    "transcript", LONE_SURROGATE_TRANSCRIPTS.values(), ids=LONE_SURROGATE_TRANSCRIPTS.keys()
+)
+def test_transcript_with_a_lone_surrogate_is_rejected(transcript: list[dict[str, Any]]) -> None:
+    assert_rejected(with_transcript(transcript))
 
 
 @pytest.mark.parametrize("through", ["objects", "arrays"])

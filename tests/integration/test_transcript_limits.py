@@ -267,3 +267,131 @@ def test_transcript_rejected_for_size_does_not_echo_its_content(
     message = assert_rejected_without_change(client, migrated_engine, send, json.dumps(transcript))
 
     assert "ECHO-MARKER-91b2" not in message
+
+
+# --- Number range ----------------------------------------------------------------------
+# Numbers are kept within +/-1e15, and a non-zero float must be at least 1e-6 in size, so
+# every number survives the round trip through Postgres's jsonb unchanged. Values are
+# raw JSON text, so integers and floats reach the store exactly as a client wrote them.
+
+OUT_OF_RANGE_NUMBERS = [
+    pytest.param("1e308", id="huge_float"),
+    pytest.param("-1e308", id="huge_negative_float"),
+    pytest.param("1e16", id="float_1e16"),
+    pytest.param("10000000000000000", id="integer_10_pow_16"),
+    pytest.param("1000000000000001", id="integer_one_above_1e15"),
+    pytest.param("-1000000000000001", id="integer_one_below_minus_1e15"),
+    pytest.param("1000000000000000.1", id="float_just_above_1e15"),
+    pytest.param("1e-300", id="tiny_float"),
+    pytest.param("-1e-300", id="tiny_negative_float"),
+    pytest.param("9.999999999999997e-07", id="float_just_below_1e-6"),
+]
+IN_RANGE_NUMBERS = [
+    pytest.param("0", id="integer_zero"),
+    pytest.param("0.0", id="float_zero"),
+    pytest.param("1e15", id="float_1e15"),
+    pytest.param("-1e15", id="float_minus_1e15"),
+    pytest.param("1000000000000000", id="integer_10_pow_15"),
+    pytest.param("-1000000000000000", id="integer_minus_10_pow_15"),
+    pytest.param("123.456", id="ordinary_float"),
+    pytest.param("1e-6", id="float_1e-6"),
+    pytest.param("-1e-6", id="float_minus_1e-6"),
+    pytest.param("true", id="true"),
+    pytest.param("false", id="false"),
+    pytest.param("null", id="null"),
+]
+NUMBER_PLACES = [
+    pytest.param('[{{"role": "agent", "score": {}}}]', id="top_level"),
+    pytest.param('[{{"role": "agent", "meta": {{"scores": [1, [{}]]}}}}]', id="nested"),
+]
+
+
+def _number_spellings(number_json: str) -> set[str]:
+    """Ways a message could quote the number: as sent, and as Python would print it."""
+    value = json.loads(number_json)
+    return {number_json, str(value), repr(value), json.dumps(value)}
+
+
+@pytest.mark.parametrize("place", NUMBER_PLACES)
+@pytest.mark.parametrize("number_json", OUT_OF_RANGE_NUMBERS)
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_with_a_number_out_of_range_is_rejected(
+    client: TestClient, migrated_engine: Engine, send: Sender, number_json: str, place: str
+) -> None:
+    assert_rejected_without_change(client, migrated_engine, send, place.format(number_json))
+
+
+@pytest.mark.parametrize("number_json", OUT_OF_RANGE_NUMBERS)
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_rejected_for_a_number_does_not_quote_the_number(
+    client: TestClient, migrated_engine: Engine, send: Sender, number_json: str
+) -> None:
+    transcript_json = f'[{{"role": "agent", "score": {number_json}}}]'
+
+    message = assert_rejected_without_change(client, migrated_engine, send, transcript_json)
+
+    for spelling in _number_spellings(number_json):
+        assert spelling not in message
+
+
+@pytest.mark.parametrize("place", NUMBER_PLACES)
+@pytest.mark.parametrize("number_json", IN_RANGE_NUMBERS)
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_with_a_number_in_range_is_accepted(
+    client: TestClient, send: Sender, number_json: str, place: str
+) -> None:
+    transcript_json = place.format(number_json)
+
+    response = send(client, transcript_json)
+
+    assert response.status_code in (200, 201), response.text
+    assert _stored_transcript(client, response) == json.loads(transcript_json)
+
+
+# --- Lone surrogates -------------------------------------------------------------------
+# A JSON `\ud800` escape decodes to half of a UTF-16 pair, which cannot be encoded as
+# UTF-8 and so cannot be stored. It must be a 422 with a fixed message, never the
+# encoder's error, which names the codec, the character and its position.
+
+LONE_SURROGATE_CASES: dict[str, str] = {
+    "high_half_in_value": '[{"role": "customer", "content": "bad\\ud800"}]',
+    "low_half_in_value": '[{"role": "customer", "content": "\\udc00bad"}]',
+    "low_half_in_key": '[{"role": "customer", "me\\udc00ta": 1}]',
+    "high_half_in_key": '[{"role": "customer", "\\ud800": 1}]',
+    "nested_value": '[{"role": "agent", "meta": {"tool": {"args": ["fine", "x\\ud800"]}}}]',
+}
+LONE_SURROGATE_TRANSCRIPTS = [
+    pytest.param(transcript_json, id=name) for name, transcript_json in LONE_SURROGATE_CASES.items()
+]
+ENCODER_WORDS = ("codec", "surrogate", "position", "ud800", "udc00")
+
+
+@pytest.mark.parametrize("transcript_json", LONE_SURROGATE_TRANSCRIPTS)
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_with_a_lone_surrogate_is_rejected(
+    client: TestClient, migrated_engine: Engine, send: Sender, transcript_json: str
+) -> None:
+    assert_rejected_without_change(client, migrated_engine, send, transcript_json)
+
+
+@pytest.mark.parametrize("transcript_json", LONE_SURROGATE_TRANSCRIPTS)
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_rejected_for_a_lone_surrogate_does_not_repeat_the_encoder_error(
+    client: TestClient, migrated_engine: Engine, send: Sender, transcript_json: str
+) -> None:
+    message = assert_rejected_without_change(client, migrated_engine, send, transcript_json)
+
+    for word in ENCODER_WORDS:
+        assert word not in message.lower()
+
+
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_rejected_for_a_lone_surrogate_gets_one_fixed_message(
+    client: TestClient, migrated_engine: Engine, send: Sender
+) -> None:
+    messages = {
+        assert_rejected_without_change(client, migrated_engine, send, transcript_json)
+        for transcript_json in LONE_SURROGATE_CASES.values()
+    }
+
+    assert len(messages) == 1, messages
