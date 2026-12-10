@@ -19,6 +19,7 @@ from tests.integration.factories import (
     count_rows,
     load,
     normalise_times,
+    parse_time,
     row,
 )
 
@@ -438,3 +439,47 @@ def test_fixture_order_with_a_free_item_and_a_paid_one_is_accepted(client: TestC
     load(client, data)
 
     assert client.get("/orders/1001").json()["total_cents"] == 1
+
+
+# --- Timestamps must stay within years 1 to 9999 once converted to UTC -------------------
+# Each value below is written inside that range but falls outside it in UTC, which neither
+# Python nor Postgres can hold; the in-range values are the same edges written in UTC.
+
+LATEST_IN_RANGE = "9999-12-31T23:59:59Z"
+EARLIEST_IN_RANGE = "0001-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize(
+    "created_at",
+    ["9999-12-31T23:59:59-05:00", "0001-01-01T00:00:00+05:00"],
+    ids=["after_year_9999", "before_year_1"],
+)
+def test_fixture_timestamp_outside_years_1_to_9999_in_utc_is_rejected_and_leaves_data_unchanged(
+    client: TestClient, migrated_engine: Engine, created_at: str
+) -> None:
+    load(client, rich_fixture())
+    before = {t: count_rows(migrated_engine, t) for t in STORE_TABLES}
+    customer_before = client.get("/customers/1").json()
+    data = FixtureBuilder().customer(1, name="Replacement", email="new@example.com").build()
+    data["customers"][0]["created_at"] = created_at
+
+    assert_error(client.post("/admin/load", json=data), 422, "invalid_input")
+
+    assert {t: count_rows(migrated_engine, t) for t in STORE_TABLES} == before
+    assert client.get("/customers/1").json() == customer_before
+
+
+@pytest.mark.parametrize(
+    "created_at", [LATEST_IN_RANGE, EARLIEST_IN_RANGE], ids=["latest", "earliest"]
+)
+def test_fixture_timestamp_at_the_edge_of_years_1_to_9999_in_utc_loads_and_reads_back(
+    client: TestClient, created_at: str
+) -> None:
+    data = FixtureBuilder().customer(1).build()
+    data["customers"][0]["created_at"] = created_at
+
+    load(client, data)
+
+    response = client.get("/customers/1")
+    assert response.status_code == 200, response.text
+    assert parse_time(response.json()["created_at"]) == parse_time(created_at)
