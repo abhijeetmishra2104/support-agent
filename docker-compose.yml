@@ -1,0 +1,58 @@
+services:
+  db:
+    # pgvector on Postgres 18; the agent's memory (feature 06) needs the vector extension.
+    # Pinned by digest (multi-arch index) as well as tag, so a re-pushed tag changes nothing.
+    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+    environment:
+      # Local development credentials only; the port is bound to loopback. The superuser
+      # is for migrations' test database and admin work; the backend connects as `store`.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      # Postgres 18+ images keep data under /var/lib/postgresql/<major>/docker, so the
+      # volume mounts the parent directory.
+      - pgdata:/var/lib/postgresql
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # pg_isready only asks whether the server accepts connections; it ignores the user
+      # and database names. What matters is TCP (-h 127.0.0.1): while the init scripts
+      # run, Postgres listens only on its Unix socket, so this passes once init is done.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    # A database hiccup during start-up (migrate, seed) exits the container; retry it.
+    restart: on-failure
+    # Explicit variables instead of env_file: .env, so the store never receives
+    # OPENAI_API_KEY or any other secret meant for the agent.
+    environment:
+      # The least-privilege `store` role (see docker/postgres/initdb): it owns the store
+      # database and cannot connect to the agent's.
+      STORE_DATABASE_URL: postgresql+psycopg://store:store@db:5432/store
+      ENABLE_ADMIN_ROUTES: ${ENABLE_ADMIN_ROUTES:-false}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      # The slim image has no curl, so the check uses Python's standard library.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  pgdata:
