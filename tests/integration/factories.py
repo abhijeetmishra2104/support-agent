@@ -304,7 +304,7 @@ def row(rows: list[dict[str, Any]], row_id: int) -> dict[str, Any]:
 
 # Transcript limits. The size is in bytes of the transcript serialised as JSON; 256 KB is
 # read as 256 KiB. The builders below stay valid whichever JSON separators the store uses
-# to measure size, and whether or not it counts the transcript list itself as a level.
+# to measure size. Depth counts the transcript list itself as level 1.
 MAX_TRANSCRIPT_ENTRIES = 500
 MAX_TRANSCRIPT_DEPTH = 20
 MAX_TRANSCRIPT_BYTES = 256 * 1024

@@ -4,8 +4,8 @@ The same rules apply to `POST /tickets` and to tickets in an `/admin/load` fixtu
 no NUL anywhere, no NaN or Infinity, at most 20 levels of nesting, at most 500 entries
 and at most 256 KiB serialised.
 
-Depth: the tests accept 20 levels counting the transcript list and reject 22, so they
-hold whether or not the store counts the list itself as a level.
+Depth: the transcript list itself is level 1. 20 levels are accepted and 21 rejected;
+22 is also rejected, so a store that miscounts by one level is caught either way.
 Size: the accepted transcript is at most 256 KiB and the rejected one above it with
 either compact or default JSON separators.
 """
@@ -193,6 +193,16 @@ def test_transcript_nested_to_the_limit_is_accepted(
     client: TestClient, send: Sender, through: str
 ) -> None:
     assert_accepted_verbatim(client, send, nested_transcript(MAX_TRANSCRIPT_DEPTH, through=through))
+
+
+@pytest.mark.parametrize("through", ["objects", "arrays"])
+@pytest.mark.parametrize("send", SENDERS)
+def test_transcript_nested_one_level_beyond_the_limit_is_rejected(
+    client: TestClient, migrated_engine: Engine, send: Sender, through: str
+) -> None:
+    transcript = nested_transcript(MAX_TRANSCRIPT_DEPTH + 1, through=through)
+
+    assert_rejected_without_change(client, migrated_engine, send, json.dumps(transcript))
 
 
 @pytest.mark.parametrize("through", ["objects", "arrays"])

@@ -144,6 +144,12 @@ def test_transcript_nested_to_the_limit_is_accepted(through: str) -> None:
 
 
 @pytest.mark.parametrize("through", ["objects", "arrays"])
+def test_transcript_nested_one_level_beyond_the_limit_is_rejected(through: str) -> None:
+    # The transcript list itself is level 1, so 21 levels is one too many.
+    assert_rejected(with_transcript(nested_transcript(MAX_TRANSCRIPT_DEPTH + 1, through=through)))
+
+
+@pytest.mark.parametrize("through", ["objects", "arrays"])
 def test_transcript_nested_beyond_the_limit_is_rejected(through: str) -> None:
     assert_rejected(with_transcript(nested_transcript(MAX_TRANSCRIPT_DEPTH + 2, through=through)))
 
