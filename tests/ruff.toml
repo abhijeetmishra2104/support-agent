@@ -1,7 +1,0 @@
-# Tests are written before the modules they import exist. Ruff decides whether an import is
-# first-party by looking for the module on disk, so without this list `agent.llm` would sort
-# as third-party until it is written and then flip. Naming the packages keeps the order fixed.
-extend = "../pyproject.toml"
-
-[lint.isort]
-known-first-party = ["agent", "backend", "evals", "tests"]

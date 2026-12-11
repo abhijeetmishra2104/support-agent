@@ -54,6 +54,10 @@ def ensure_database_exists(url: str) -> None:
             ).scalar()
             if exists is None:
                 create_database(connection, name)
+            # Postgres lets every role connect to a new database. Revoking on every run,
+            # not only after creating, also closes a database made before this rule; a
+            # second REVOKE is a no-op. The name passed safe_test_database_name above.
+            connection.execute(text(f'REVOKE CONNECT ON DATABASE "{name}" FROM PUBLIC'))
     except OperationalError:
         pytest.exit(UNREACHABLE_MESSAGE)
     finally:
