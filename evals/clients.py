@@ -28,7 +28,7 @@ STORE_TIMEOUT_SECONDS: Final = 10.0
 class EvalApiError(Exception):
     """A service call failed: no answer, an unexpected status, or a body we cannot read."""
 
-    def __init__(self, what: str, status_code: int | None = None, code: str | None = None):
+    def __init__(self, what: str, status_code: int | None = None, code: str | None = None) -> None:
         super().__init__(_describe(what, status_code, code))
         self.status_code = status_code
         self.code = code
