@@ -44,7 +44,8 @@ _REFUND_CONFLICTS = frozenset(
 )
 _ADDRESS_CONFLICTS = frozenset({"order_cancelled", "address_change_after_shipping"})
 _TICKET_CONFLICTS = frozenset({"order_customer_mismatch"})
-_NOTE_CONFLICTS = frozenset({"ticket_closed"})
+# note_limit: the store keeps at most 20 notes per ticket.
+_NOTE_CONFLICTS = frozenset({"ticket_closed", "note_limit"})
 _NO_CONFLICTS: frozenset[str] = frozenset()
 
 _CUSTOMER = TypeAdapter(CustomerView)

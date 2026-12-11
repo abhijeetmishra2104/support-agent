@@ -190,12 +190,52 @@ def add_handoff_record(
     ticket_id: int,
     trigger: str,
     action: str,
+    note: str | None = None,
 ) -> None:
     """Record an escalation in the conversation, in the caller's transaction, so it is saved
-    together with the ticket row it describes."""
-    item = {"type": "handoff", "ticket_id": ticket_id, "trigger": trigger, "action": action}
+    together with the ticket row it describes. `note` is the note body sent to the store, if
+    one was; it is kept so the next escalation can tell whether it would repeat it."""
+    item = {
+        "type": "handoff",
+        "ticket_id": ticket_id,
+        "trigger": trigger,
+        "action": action,
+        "note": note,
+    }
     session.add(Message(conversation_id=conversation_id, kind="handoff", item=item))
     session.flush()
+
+
+def handoffs_since_last_user_message(session: Session, conversation_id: int) -> int:
+    """How many escalations the current turn has made: a turn starts with the customer's
+    message, so these are the handoff records saved after the latest one."""
+    latest_user = (
+        select(func.max(Message.id))
+        .where(Message.conversation_id == conversation_id, Message.kind == "user")
+        .scalar_subquery()
+    )
+    query = select(func.count()).where(
+        Message.conversation_id == conversation_id,
+        Message.kind == "handoff",
+        Message.id > func.coalesce(latest_user, 0),
+    )
+    return session.scalar(query) or 0
+
+
+def last_note(session: Session, conversation_id: int, ticket_id: int) -> str | None:
+    """The body of the last note this conversation sent to the ticket, if any."""
+    query = (
+        select(Message.item["note"].astext)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.kind == "handoff",
+            Message.item["ticket_id"].as_integer() == ticket_id,
+            Message.item["note"].astext.is_not(None),
+        )
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
+    return session.scalar(query)
 
 
 def close_ticket_row(session: Session, row_id: int) -> None:

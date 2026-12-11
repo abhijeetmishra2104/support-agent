@@ -6,8 +6,9 @@ customer wants, why the agent stopped and a next step. They come from a separate
 must answer in a strict JSON schema, and are then checked twice, against the schema and for
 grounding (agent/grounding.py): every number, email and phone number in them must come from
 the tool results or the customer's own data. If the call fails or either check fails, code
-writes the sentences instead, so an escalation is never lost because the summary failed. What the agent checked and tried is always built by code from the tool
-results, so the model cannot misstate a policy decision.
+writes the sentences instead, so an escalation is never lost because the summary failed.
+What the agent checked and tried is always built by code from the tool results, so the
+model cannot misstate a policy decision.
 
 While the ticket is open the conversation is escalated. The state lives in one place, the
 `conversation_tickets` row, and is read from the database on every check. A second
@@ -32,6 +33,8 @@ from agent.conversations import (
     add_handoff_record,
     add_ticket_row,
     close_ticket_row,
+    handoffs_since_last_user_message,
+    last_note,
     lock_conversation,
     open_ticket,
     stored_items,
@@ -574,10 +577,25 @@ class ConversationHandoff:
         row = open_ticket(session, self._conversation_id)
         if row is None:
             return None
-        if not self._add_note(row.ticket_id, note_body(request.trigger, reason)):
-            close_ticket_row(session, row.id)
+        body = self._new_note(session, row.ticket_id, note_body(request.trigger, reason))
+        if body is not None:
+            sent = self._add_note(row.ticket_id, body)
+            if sent == "closed":
+                close_ticket_row(session, row.id)
+                return None
+            if sent == "full":
+                body = None
+        return self._record(session, row.ticket_id, request.trigger, "noted", note=body)
+
+    def _new_note(self, session: Session, ticket_id: int, body: str) -> str | None:
+        """`body`, or None if it should not be sent: at most one note per turn, and never the
+        same note twice in a row, so a customer asking again and again cannot flood the
+        person's ticket."""
+        if handoffs_since_last_user_message(session, self._conversation_id):
             return None
-        return self._record(session, row.ticket_id, request.trigger, "noted")
+        if body == last_note(session, self._conversation_id, ticket_id):
+            return None
+        return body
 
     def _create(
         self,
@@ -620,22 +638,31 @@ class ConversationHandoff:
         ticket_id: int,
         trigger: EscalationTrigger,
         action: Literal["created", "noted"],
+        note: str | None = None,
     ) -> EscalationResult:
         """Save the escalation as a "handoff" entry of the transcript, and return it."""
         add_handoff_record(
-            session, self._conversation_id, ticket_id=ticket_id, trigger=trigger, action=action
+            session,
+            self._conversation_id,
+            ticket_id=ticket_id,
+            trigger=trigger,
+            action=action,
+            note=note,
         )
         return EscalationResult(ticket_id=ticket_id, action=action)
 
-    def _add_note(self, ticket_id: int, body: str) -> bool:
-        """False if the ticket is closed or gone, so a new one should be opened."""
+    def _add_note(self, ticket_id: int, body: str) -> Literal["sent", "full", "closed"]:
+        """ "closed" if the ticket is closed or gone, so a new one should be opened; "full"
+        if it has as many notes as the store keeps, which still leaves the case with the
+        person."""
         try:
             self._store.add_ticket_note(ticket_id, body=body)
-        except StoreConflict:  # ticket_closed: a person closed it since the last sync
-            return False
+        except StoreConflict as conflict:
+            # ticket_closed: a person closed it since the last sync.
+            return "full" if conflict.code == "note_limit" else "closed"
         except StoreNotFound:
-            return False
-        return True
+            return "closed"
+        return "sent"
 
     def _summary(
         self,
