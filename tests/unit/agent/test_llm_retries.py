@@ -141,6 +141,64 @@ def test_permanent_error_after_a_transient_one_stops_retrying() -> None:
     assert sleep.calls == [1.0]
 
 
+# An exception the model client does not classify (a bug, or an SDK error type we did not
+# expect) is not a model outage: it is recorded and logged like any attempt, then raised.
+
+
+class UnexpectedClientError(Exception):
+    pass
+
+
+def test_unexpected_model_error_is_recorded_as_a_failed_attempt() -> None:
+    records: list[ModelCallRecord] = []
+    model = ScriptedModel([UnexpectedClientError(CUSTOMER_TEXT), text_reply("never reached")])
+
+    with pytest.raises(UnexpectedClientError):
+        complete_with_retries(
+            model, _request(), on_call=records.append, sleep=RecordingSleep(), clock=StepClock()
+        )
+
+    assert records == [
+        ModelCallRecord(
+            model=FAKE_MODEL,
+            attempt=1,
+            status="error",
+            error_type="UnexpectedClientError",
+            input_tokens=None,
+            output_tokens=None,
+            cached_input_tokens=None,
+            latency_ms=CALL_LATENCY_MS,
+            tools_requested=[],
+            request_id=None,
+        )
+    ]
+
+
+def test_unexpected_model_error_is_raised_unchanged_and_not_retried() -> None:
+    sleep = RecordingSleep()
+    error = UnexpectedClientError("boom")
+    model = ScriptedModel([error, text_reply("never reached")])
+
+    with pytest.raises(UnexpectedClientError) as raised:
+        complete_with_retries(model, _request(), on_call=lambda _: None, sleep=sleep)
+
+    assert raised.value is error
+    assert len(model.requests) == 1
+    assert sleep.calls == []
+
+
+def test_unexpected_model_error_is_logged_with_its_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    model = ScriptedModel([UnexpectedClientError("boom")])
+
+    with caplog.at_level(logging.INFO), pytest.raises(UnexpectedClientError):
+        complete_with_retries(model, _request(), on_call=lambda _: None, sleep=RecordingSleep())
+
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("agent")]
+    assert any("UnexpectedClientError" in line and FAKE_MODEL in line for line in lines)
+
+
 def test_successful_call_record_carries_tokens_latency_tools_and_request_id() -> None:
     model = ScriptedModel(
         [

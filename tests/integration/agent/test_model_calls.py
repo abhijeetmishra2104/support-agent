@@ -8,11 +8,13 @@ from sqlalchemy import Engine, text
 from tests.agent_fakes import (
     CALL_LATENCY_MS,
     FAKE_MODEL,
+    FakeStore,
     ScriptedModel,
     text_reply,
     tool_request,
     transient,
 )
+from tests.integration.agent.conftest import AgentClientFactory
 
 COLUMNS = (
     "conversation_id",
@@ -166,3 +168,28 @@ def test_rows_belong_to_the_conversation_that_made_the_call(
 
     assert len(_rows(agent_migrated_engine, first)) == 1
     assert len(_rows(agent_migrated_engine, second)) == 2
+
+
+def test_unexpected_model_error_still_writes_an_error_row(
+    agent_client_factory: AgentClientFactory,
+    fake_store: FakeStore,
+    scripted_model: ScriptedModel,
+    agent_migrated_engine: Engine,
+) -> None:
+    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    scripted_model.extend([RuntimeError("disk full on 10.0.0.5")])
+    conversation_id = _start(client)
+
+    response = client.post(
+        f"/conversations/{conversation_id}/messages",
+        params={"stream": "false"},
+        json={"content": "Where is my order?"},
+    )
+
+    assert response.status_code == 500
+    rows = _rows(agent_migrated_engine, conversation_id)
+    assert [(r["attempt"], r["status"], r["error_type"]) for r in rows] == [
+        (1, "error", "RuntimeError")
+    ]
+    assert rows[0]["input_tokens"] is None
+    assert rows[0]["latency_ms"] == CALL_LATENCY_MS

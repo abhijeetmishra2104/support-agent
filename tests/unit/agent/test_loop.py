@@ -1,10 +1,11 @@
 """The tool-calling loop, run with a scripted model and a fake store (AC1, AC2, AC5, AC6)."""
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from typing import Any
 
 import httpx2
+import pytest
 
 from agent.llm import HistoryItem, ModelRequest, ModelResponse, assistant_item, user_item
 from agent.loop import (
@@ -401,3 +402,216 @@ def test_failure_after_one_tool_round_leaves_saved_tool_items_paired() -> None:
     assert harness.kinds() == ["user", "tool_call", "tool_result", "assistant"]
     assert _unpaired_call_ids(harness.recorder.items) == set()
     assert harness.recorder.items[-1] == assistant_item(FAILURE_MESSAGE)
+
+
+def test_whitespace_only_model_output_returns_failure_message() -> None:
+    harness = Harness(text_reply(" \n\t "))
+
+    events = harness.run()
+
+    assert events == [ReplyEvent(text=FAILURE_MESSAGE, outcome="model_failure")]
+    assert harness.recorder.items == [user_item(QUESTION), assistant_item(FAILURE_MESSAGE)]
+
+
+# A round cut short: the turn is closed (the client went away) or something escapes while a
+# round is in progress. Whatever ran is saved, and every saved call still has an output, so
+# the conversation can be replayed on the next turn.
+
+NOT_RUN = {"ok": False, "error": "not_run", "message": "The tool call was not run."}
+
+
+def _two_order_lookups() -> ModelResponse:
+    return tool_request(
+        ("get_order", {"order_id": 1001}),
+        ("get_order", {"order_id": 1002}),
+        call_ids=["c1", "c2"],
+    )
+
+
+def _outputs(batch: Sequence[HistoryItem]) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (item.item["call_id"], json.loads(item.item["output"]))
+        for item in batch
+        if item.kind == "tool_result"
+    ]
+
+
+def _close_after(harness: Harness, count: int) -> list[TurnEvent]:
+    """Take `count` events, then close the turn the way a dropped stream does."""
+    events = harness.events()
+    assert isinstance(events, Generator)
+    taken = [next(events) for _ in range(count)]
+    events.close()
+    return taken
+
+
+@pytest.mark.parametrize(
+    ("taken", "ran"),
+    [(1, []), (2, ["c1"]), (3, ["c1"]), (4, ["c1", "c2"])],
+    ids=["at-first-call", "at-first-result", "at-second-call", "at-second-result"],
+)
+def test_closing_the_turn_mid_round_saves_the_round_with_every_call_paired(
+    taken: int, ran: list[str]
+) -> None:
+    asking = _two_order_lookups()
+    harness = Harness(asking, text_reply("never reached"))
+
+    _close_after(harness, taken)
+
+    assert len(harness.recorder.batches) == 2
+    round_batch = harness.recorder.batches[1]
+    assert [item.item for item in round_batch if item.kind != "tool_result"] == (
+        asking.output_items
+    )
+    outputs = _outputs(round_batch)
+    assert [call_id for call_id, _ in outputs] == ["c1", "c2"]
+    for call_id, output in outputs:
+        if call_id in ran:
+            assert output["ok"] is True
+        else:
+            assert output == NOT_RUN
+    assert _unpaired_call_ids(harness.recorder.items) == set()
+
+
+def test_closing_the_turn_at_a_tool_call_does_not_run_that_call() -> None:
+    harness = Harness(_two_order_lookups(), text_reply("never reached"))
+
+    _close_after(harness, 3)
+
+    assert harness.store.requests == ["/orders/1001"]
+
+
+def test_closing_the_turn_mid_round_saves_no_reply_and_calls_the_model_no_more() -> None:
+    harness = Harness(_two_order_lookups(), text_reply("never reached"))
+
+    _close_after(harness, 2)
+
+    assert "assistant" not in harness.kinds()
+    assert len(harness.model.requests) == 1
+
+
+def test_closing_mid_round_after_a_completed_round_saves_each_round_once() -> None:
+    harness = Harness(
+        tool_request(("list_orders", {}), call_ids=["c0"]),
+        _two_order_lookups(),
+        text_reply("never reached"),
+    )
+
+    _close_after(harness, 3)  # round 1: call, result; round 2: first call
+
+    batch_kinds = [[item.kind for item in batch] for batch in harness.recorder.batches]
+    assert batch_kinds == [
+        ["user"],
+        ["tool_call", "tool_result"],
+        ["tool_call", "tool_call", "tool_result", "tool_result"],
+    ]
+    assert _outputs(harness.recorder.batches[2]) == [("c1", NOT_RUN), ("c2", NOT_RUN)]
+
+
+def _interrupting_transport(store: FakeStore, interrupted_path: str) -> httpx2.MockTransport:
+    """The store answers normally until `interrupted_path`, where Ctrl-C lands mid-request.
+
+    KeyboardInterrupt is not an Exception, so run_tool's catch-all does not stop it: it is
+    the one failure that really escapes a tool call."""
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == interrupted_path:
+            raise KeyboardInterrupt
+        return store.transport.handle_request(request)
+
+    return httpx2.MockTransport(handle)
+
+
+def test_interrupt_during_a_tool_call_saves_the_round_then_is_raised() -> None:
+    store = default_store()
+    harness = Harness(
+        _two_order_lookups(),
+        text_reply("never reached"),
+        store_transport=_interrupting_transport(store, "/orders/1002"),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        harness.run()
+
+    assert store.requests == ["/orders/1001"]
+    assert len(harness.recorder.batches) == 2
+    outputs = dict(_outputs(harness.recorder.batches[1]))
+    assert outputs["c1"]["ok"] is True
+    assert outputs["c1"]["data"]["id"] == 1001
+    assert outputs["c2"] == NOT_RUN
+    assert _unpaired_call_ids(harness.recorder.items) == set()
+
+
+# At most five tool calls run in one round; the rest are answered without running.
+
+TOO_MANY = {
+    "ok": False,
+    "error": "too_many_tool_calls",
+    "message": "Too many tool calls in one step; this call was not run.",
+}
+ORDER_IDS = [1001, 1002, 1003, 1004, 1005, 1006, 1007]
+
+
+def _order_lookups(count: int) -> ModelResponse:
+    return tool_request(
+        *[("get_order", {"order_id": order_id}) for order_id in ORDER_IDS[:count]],
+        call_ids=[f"c{n}" for n in range(1, count + 1)],
+    )
+
+
+def test_tool_call_cap_per_round_is_five() -> None:
+    from agent.loop import MAX_TOOL_CALLS_PER_ROUND
+
+    assert MAX_TOOL_CALLS_PER_ROUND == 5
+
+
+def test_only_the_first_five_tool_calls_in_a_round_reach_the_store() -> None:
+    harness = Harness(_order_lookups(7), text_reply("Here is what I found."))
+
+    harness.run()
+
+    assert harness.store.requests == [f"/orders/{order_id}" for order_id in ORDER_IDS[:5]]
+
+
+def test_tool_calls_beyond_five_are_answered_as_not_run() -> None:
+    harness = Harness(_order_lookups(7), text_reply("Here is what I found."))
+
+    events = harness.run()
+
+    results = [e for e in events if isinstance(e, ToolResultEvent)]
+    assert [e.call_id for e in results] == [f"c{n}" for n in range(1, 8)]
+    assert [(e.ok, e.error) for e in results[5:]] == [(False, "too_many_tool_calls")] * 2
+    assert all(e.error != "too_many_tool_calls" for e in results[:5])
+    second = harness.model.requests[1]
+    assert _output_of(second, "c6") == TOO_MANY
+    assert _output_of(second, "c7") == TOO_MANY
+    assert events[-1] == ReplyEvent(text="Here is what I found.", outcome="answered")
+
+
+def test_tool_calls_beyond_five_still_get_call_events_in_order() -> None:
+    harness = Harness(_order_lookups(7), text_reply("Done."))
+
+    events = harness.run()
+
+    calls = [e.call_id for e in events if isinstance(e, ToolCallEvent)]
+    assert calls == [f"c{n}" for n in range(1, 8)]
+
+
+def test_capped_round_saves_every_call_with_an_output() -> None:
+    harness = Harness(_order_lookups(7), text_reply("Done."))
+
+    harness.run()
+
+    assert harness.kinds().count("tool_call") == 7
+    assert harness.kinds().count("tool_result") == 7
+    assert _unpaired_call_ids(harness.recorder.items) == set()
+
+
+def test_exactly_five_tool_calls_in_a_round_all_run() -> None:
+    harness = Harness(_order_lookups(5), text_reply("Done."))
+
+    events = harness.run()
+
+    assert len(harness.store.requests) == 5
+    errors = [e.error for e in events if isinstance(e, ToolResultEvent)]
+    assert "too_many_tool_calls" not in errors

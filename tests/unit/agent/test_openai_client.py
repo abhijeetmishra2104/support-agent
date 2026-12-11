@@ -167,6 +167,14 @@ def test_request_sends_tools_as_top_level_function_definitions() -> None:
     assert _sent_json(recorder)["tools"] == [GET_ORDER_TOOL]
 
 
+def test_request_asks_for_encrypted_reasoning_content() -> None:
+    # With store=False the API keeps no reasoning state, so it must be returned encrypted
+    # to be replayed on the next call.
+    _, recorder = _call(_ok(_body([MESSAGE_ITEM])))
+
+    assert _sent_json(recorder)["include"] == ["reasoning.encrypted_content"]
+
+
 def test_request_replays_history_instead_of_using_server_state() -> None:
     _, recorder = _call(_ok(_body([MESSAGE_ITEM])))
 
@@ -220,6 +228,34 @@ def test_every_output_item_is_kept_in_order_for_replay() -> None:
         "message",
         "function_call",
     ]
+    assert response.output_items[0]["encrypted_content"] == "opaque-state"
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [
+        {"type": "reasoning", "id": "rs_2", "summary": []},
+        {"type": "reasoning", "id": "rs_2", "summary": [], "encrypted_content": None},
+    ],
+    ids=["missing", "null"],
+)
+def test_reasoning_item_without_encrypted_content_is_not_kept_for_replay(
+    reasoning: dict[str, Any],
+) -> None:
+    # Replaying it would make every later call in the conversation fail.
+    response, _ = _call(_ok(_body([reasoning, MESSAGE_ITEM, FUNCTION_CALL_ITEM])))
+
+    assert [item["type"] for item in response.output_items] == ["message", "function_call"]
+    assert response.text == "Your order was delivered."
+    assert [call.call_id for call in response.tool_calls] == ["call_1"]
+
+
+def test_only_the_reasoning_items_without_encrypted_content_are_dropped() -> None:
+    bare = {"type": "reasoning", "id": "rs_2", "summary": []}
+
+    response, _ = _call(_ok(_body([REASONING_ITEM, bare, FUNCTION_CALL_ITEM])))
+
+    assert [item.get("id") for item in response.output_items] == ["rs_1", "fc_1"]
     assert response.output_items[0]["encrypted_content"] == "opaque-state"
 
 
