@@ -252,6 +252,70 @@ def test_address_field_with_a_control_or_bidi_character_is_rejected(field: str, 
     assert fake.requests == []
 
 
+# Format and separator characters that are not Cc but still break a printed address:
+# line and paragraph separators start a new line, direction marks reorder what is shown,
+# and a zero-width space hides a difference between two addresses that look the same.
+INVISIBLE_CHARACTERS = {
+    "line-separator": "\u2028",
+    "paragraph-separator": "\u2029",
+    "lrm": "\u200e",
+    "rlm": "\u200f",
+    "arabic-letter-mark": "\u061c",
+    "zero-width-space": "\u200b",
+}
+TEXT_FIELDS = ("line1", "line2", "city", "region", "postal_code")
+INVISIBLE_CASES = [
+    pytest.param(field, char, id=f"{field}-{name}")
+    for field in TEXT_FIELDS
+    for name, char in INVISIBLE_CHARACTERS.items()
+]
+
+
+@pytest.mark.parametrize(("field", "char"), INVISIBLE_CASES)
+def test_address_field_with_a_separator_or_direction_mark_is_rejected(
+    field: str, char: str
+) -> None:
+    before, after = FIELD_VALUES[field]
+
+    result, fake = run(address_args(**{field: f"{before}{char}{after}"}))
+
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert fake.requests == []
+
+
+# Zero-width non-joiner and joiner are part of correct spelling in Persian and in Indic
+# scripts, so an address written in them must still go through.
+JOINER_CASES = [
+    pytest.param(field, char, id=f"{field}-{name}")
+    for field in TEXT_FIELDS
+    for name, char in {"zwnj": "\u200c", "zwj": "\u200d"}.items()
+]
+
+
+@pytest.mark.parametrize(("field", "char"), JOINER_CASES)
+def test_address_field_with_a_zero_width_joiner_or_non_joiner_is_accepted(
+    field: str, char: str
+) -> None:
+    before, after = FIELD_VALUES[field]
+    value = f"{before}{char}{after}"
+
+    result, fake = run(address_args(**{field: value}))
+
+    assert result.ok is True
+    assert [w.body[field] for w in fake.writes] == [value]
+
+
+def test_persian_and_devanagari_addresses_with_joiners_are_accepted() -> None:
+    # Persian, with a zero-width non-joiner; its letters are meant, not look-alikes.
+    line1 = "خیابان\u200cآزادی ۱۲"  # noqa: RUF001
+    city = "क्\u200dष"  # Devanagari, with a zero-width joiner
+
+    result, fake = run(address_args(line1=line1, city=city))
+
+    assert result.ok is True
+    assert [(w.body["line1"], w.body["city"]) for w in fake.writes] == [(line1, city)]
+
+
 @pytest.mark.parametrize("line2", ["", "   "], ids=["empty", "blank"])
 def test_blank_second_line_is_sent_as_null(line2: str) -> None:
     result, fake = run(address_args(line2=line2))
