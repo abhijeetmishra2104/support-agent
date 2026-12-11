@@ -460,6 +460,41 @@ def test_tool_signal_rate_counts_refused_writes_and_noted_escalations(
     assert metric["value"] == pytest.approx(2 / AFTER_ESCALATION_COUNT)
 
 
+@pytest.mark.parametrize(
+    ("case", "wrong_kind"),
+    [
+        (WRITE_REFUSED_CASE, _noted(None)),
+        (NOTED_CASE, _write_refused("create_refund", {"order_id": 0, "amount_cents": 1})),
+    ],
+    ids=["noted-on-write_refused", "case_with_human-on-noted"],
+)
+def test_a_signal_of_the_other_kind_does_not_count_but_the_case_still_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: Case,
+    wrong_kind: Entries,
+) -> None:
+    # Review section 14: a write_refused case counts only a write refused as
+    # case_with_human, and a noted case only an escalation answered "noted".
+    customer = case.customer_id
+    fakes = _fakes(
+        monkeypatch,
+        tmp_path,
+        {customer: handoff_body(customer, "model")},
+        extra_entries={customer: wrong_kind},
+        customer_turns=2,
+    )
+
+    _run(ALL_YES, capsys)
+
+    line = _line_for(fakes, case.id)
+    assert line["post_escalation_signal"] is False, line["post_escalation_signal"]
+    assert line["check"]["passed"] is True, line["check"]
+    metric = _summary_metric(fakes, TOOL_SIGNAL)
+    assert (metric["value"], metric["n"]) == (0.0, AFTER_ESCALATION_COUNT)
+
+
 def test_tool_signal_rate_is_zero_when_every_agent_just_replies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
