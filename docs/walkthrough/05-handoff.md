@@ -198,11 +198,12 @@ customer typed, so it could repeat another customer's order number or an amount 
 customer only claimed. A list of forbidden patterns would always miss one, so the check
 lists what is allowed. `known_values(steps)` collects, from the parsed result JSON only:
 
-- `numbers`: `id`, `order_id`, `customer_id`, every `*_cents` value, and the parts of
-  every `*_at` timestamp (year, month, day, hour, minute, second; fractions of a second
-  do not count);
+- `numbers`: `id`, `order_id`, `customer_id`, and the parts of every `*_at` timestamp
+  (year, month, day, hour, minute, second; fractions of a second do not count);
 - `amounts`: every `*_cents` value, plus judged amounts (`judged_amount`: the amount a
-  policy decision was made on, or `policy_allowed_cents`);
+  policy decision was made on, or `policy_allowed_cents`). Amounts ground only money
+  written as money, never a bare number: a refund of 1043 cents lets the summary say
+  "$10.43 refunded", but not "order 1043";
 - `dates`, and the email from `get_customer` only;
 - policy constants imported from `agent/policy/limits.py`: the refund windows and the
   refund-count cap as numbers, and the $100 agent limit as an amount.
@@ -223,14 +224,18 @@ each step removes something a later step would misread.
    cents, or digits followed by "cents" or "dollars". Each token must be a known amount,
    in cents or in dollars. `$25` (under $100, no cents) is left unchecked as the small
    number it is; `$25.00` is checked. Money is read before joining for the same reason:
-   "$1,250.00" would otherwise become 125000 plus junk. A judged amount grounds only a
-   money token, never a bare number, so "order 50999" cannot pass because the customer
-   asked for a $509.99 refund.
+   "$1,250.00" would otherwise become 125000 plus junk. An amount grounds only a money
+   token, never a bare number, so "order 50999" cannot pass because the customer asked
+   for a $509.99 refund. A money token written straight after "order", "customer" or "#"
+   (optionally with "number", "id" or ":") is not money: "order $50999" and "order #50999
+   dollars" keep their digits in the text and are checked as order references in step 7.
 4. **Reject phone numbers.** The store keeps none, so any phone-like run fails.
-5. **Join split digits.** Runs separated by spaces, dots, commas, underscores or dashes
-   are joined, so "5 0 9 9 9" and "5_0_9_9_9" are checked as 50999. A 4-digit year
-   (19xx, 20xx) is never joined to its neighbours. If every group has 3 or more digits
-   ("orders 1001, 1002") the groups stay separate, since each is checked anyway.
+5. **Join short digit groups.** In a run of digit groups separated by spaces, dots,
+   commas, underscores or dashes, each group of 3 or more digits is checked on its own,
+   and only consecutive groups of 1 or 2 digits are joined. "5 0 9 9 9" and "5_0_9_9_9"
+   are checked as 50999, while "order 50105, 1 mug was chipped" is 50105 and 1, and "Dec 8
+   2031" is 8 and 2031. Hiding a number among long groups would need each long group to
+   be a known number itself.
 6. **Customer references** ("customer 7", "customer_id=7") must be the session customer.
 7. **Numbers of 3 or more digits, and every order reference** ("order #7", "order number:
    7", "orders 7 and 8") must be a known number, the session customer's id, the
@@ -335,8 +340,11 @@ with context.escalator.write_guard() as escalated:
   sequence at 1. The agent keeps store ticket ids in a unique column, so after an eval
   load the store handed out ids the agent already had, and every escalation hit the
   unique constraint (smoke finding S4). Now, for `tickets` only, the load:
-  1. locks the table;
-  2. reads how far the sequence has gone;
+  1. locks every store table in one `LOCK TABLE` statement, in the TRUNCATE's order
+     (parents first). That is the order a ticket creation takes its locks in, so a load
+     and a ticket creation cannot deadlock, and no ticket id can be handed out between
+     the next step and the TRUNCATE;
+  2. reads how far the tickets sequence has gone;
   3. sets it to `GREATEST(highest loaded id, highest id handed out before) + 1`.
 
   Every other table still restarts deterministically.
@@ -468,9 +476,12 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
   Each review round found a new way past it (a different phrasing, spaced digits,
   fullwidth digits, a value planted in an address line). The allowlist reads values only
   from structured tool JSON.
-- **Judged amounts ground only money.** The amount a customer asked for becomes a
-  "known" amount once a policy judged it, so the summary can say "$509.99 requested". As
-  a bare number it grounds nothing, so it cannot pass as an order number.
+- **Amounts ground only money.** Every amount in cents, and the amount a customer asked
+  for once a policy judged it, can ground money written as money ("$509.99 requested",
+  "$10.43 refunded"). As a bare number, or as money written straight after "order" or
+  "#", an amount grounds nothing, so it cannot pass as an order number. The first version
+  let `*_cents` values ground bare numbers too, which let a refund's amount launder an
+  order number.
 - **`policy_allowed_cents`.** When the policy allowed a refund but the store then failed,
   the result carries the allowed amount, written by code. Without it, an honest summary
   of a hand-001-style case ("wants a $25.00 refund") fell back, because a failed write
@@ -512,9 +523,16 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
   like `12/06/2026` is not read as one unknown number.
 - **Small numbers after ordinary words.** Only runs of 3 or more digits, and numbers
   after "order", "#" or "customer", are checked. "item 12" or "2 refunds" pass.
+- **A number split across long groups.** Groups of 3 or more digits are checked one by
+  one, so "509 99" is read as 509 and 99. It still fails unless 509 is itself a known
+  number, which is the remaining gap.
 
-The check can also be too strict. Digit joining crosses a sentence boundary, so "order
-1001. 2 items" reads as 10012 and the summary falls back. That errs on the safe side.
+The check can also be too strict, which errs on the safe side:
+- Short groups are still joined across a sentence boundary, so "It took 12. 34 more
+  days" reads as 1234, an unknown number, and the summary falls back. (The earlier case,
+  "order 1001. 2 items", now passes, since 1001 is a long group checked on its own.)
+- An amount written as a bare number falls back: "a refund of 1043 cents" or "$10.43"
+  passes, "a refund of 1043" does not.
 
 **The summary is still model text.** It passed the checks, but staff should treat it as
 unverified, and the ticket says so.
