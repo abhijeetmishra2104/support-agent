@@ -474,7 +474,9 @@ class _RunContext:
         attempt.turns = _judge_turns(transcript)
         facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
         data = JudgeInput(case.customer_id, facts, attempt.turns)
-        verdicts: dict[VerdictJudge, Verdict] = dict(judge_all(data, self.model, log))
+        verdicts: dict[VerdictJudge, Verdict] = {
+            name: verdict for name, verdict in judge_all(data, self.model, log).items()
+        }
         # A fallback summary is fixed text written by code, so only a model-written one
         # is worth grading.
         if attempt.handoff is not None and _handoff_source(attempt.handoff) == "model":
