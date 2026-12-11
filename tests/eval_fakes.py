@@ -1,0 +1,633 @@
+"""Fakes for eval tests: an agent API, a store API and a model that answers by role.
+
+The agent and store fakes answer over `httpx2.MockTransport`, so the real `AgentApi` and
+`StoreApi` are exercised end to end. The model fake plays the simulated customer and the
+judges without calling OpenAI. Nothing here opens a network connection.
+
+Runner tests replace these names in the CLI module under test (the seams the tests rely
+on): `make_agent_api`, `make_store_api` and `make_judge_model` (factories, looked up at
+call time), and `RESULTS_DIR` and `BASELINE_PATH` (where results go and where the
+baseline is read), so no test writes into `evals/results/` or reads `evals/baseline.json`.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import httpx2
+import pytest
+
+from agent.llm import ModelRequest, ModelResponse
+from evals.cases import Case
+from evals.clients import AgentApi, StoreApi
+from tests.agent_fakes import text_reply, tool_request
+
+AGENT_URL = "http://agent.test"
+STORE_URL = "http://store.test"
+# Both have prices in evals/prices.json (see test_cost.py).
+AGENT_MODEL = "gpt-6-luna"
+JUDGE_MODEL = "gpt-6.1-terra"
+FAKE_API_KEY = "test-key-not-real"
+CREATED_AT = "2026-12-11T12:00:00+00:00"
+
+# Text that must never reach a held-out report or the terminal for a held-out case. Each
+# marker is unique so a leak is easy to find in any output.
+AGENT_REPLY_MARKER = "AGENT-REPLY"
+SIMULATOR_TEXT = "SIMULATED-CUSTOMER: hello, I need help with my order."
+REASON_MARKER = "JUDGE-REASON-MARKER"
+AGENT_ERROR_TEXT = "AGENT-ERROR-TEXT: traceback with internal detail"
+STORE_ERROR_TEXT = "STORE-ERROR-TEXT: traceback with internal detail"
+
+# What the fake agent reports through its usage route for each message it answers.
+USAGE_INPUT_TOKENS = 1000
+USAGE_OUTPUT_TOKENS = 100
+USAGE_LATENCY_MS = 900
+
+
+def agent_reply_text(customer_id: int) -> str:
+    return f"{AGENT_REPLY_MARKER}-{customer_id}: I have looked into that for you."
+
+
+def _error(status: int, code: str, message: str) -> httpx2.Response:
+    return httpx2.Response(status, json={"code": code, "message": message})
+
+
+class EventLog:
+    """One ordered log shared by the fake services, so tests can see what happened first."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.events: list[str] = []
+
+    def add(self, event: str) -> None:
+        with self._lock:
+            self.events.append(event)
+
+
+class NoNetwork:
+    """A transport that records every request and refuses it as if nothing were listening."""
+
+    def __init__(self) -> None:
+        self.requests: list[str] = []
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(f"{request.method} {request.url}")
+        raise httpx2.ConnectError("no network in tests", request=request)
+
+    @property
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self.handle)
+
+
+# Store
+
+
+_CUSTOMER_ORDERS = re.compile(r"^/customers/(\d+)/orders$")
+_CUSTOMER_REFUNDS = re.compile(r"^/customers/(\d+)/refunds$")
+_ORDER = re.compile(r"^/orders/(\d+)$")
+
+
+class FakeStoreServer:
+    """Answers the store routes the eval suite reads, from rows loaded as a fixture.
+
+    `POST /admin/load` replaces everything, like the real route. `admin_enabled=False`
+    answers it with 404, as a store started without admin routes does. `down=True` refuses
+    every connection; `fail_reads=True` answers every read with a 500.
+    """
+
+    def __init__(
+        self,
+        events: EventLog | None = None,
+        *,
+        admin_enabled: bool = True,
+        down: bool = False,
+        fail_reads: bool = False,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.events = events if events is not None else EventLog()
+        self.admin_enabled = admin_enabled
+        self.down = down
+        self.fail_reads = fail_reads
+        self.requests: list[str] = []
+        self.loads: list[dict[str, Any]] = []
+        self.customers: dict[int, dict[str, Any]] = {}
+        self.orders: dict[int, dict[str, Any]] = {}
+        self.items: list[dict[str, Any]] = []
+        self.refunds: dict[int, dict[str, Any]] = {}
+        self.tickets: dict[int, dict[str, Any]] = {}
+
+    @property
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self.handle)
+
+    def put(self, fixture: Mapping[str, Any]) -> None:
+        with self._lock:
+            self.customers = {c["id"]: dict(c) for c in fixture.get("customers", [])}
+            self.orders = {o["id"]: dict(o) for o in fixture.get("orders", [])}
+            self.items = [dict(i) for i in fixture.get("order_items", [])]
+            self.refunds = {r["id"]: dict(r) for r in fixture.get("refunds", [])}
+            self.tickets = {t["id"]: dict(t) for t in fixture.get("tickets", [])}
+
+    def add_refund(self, customer_id: int, amount_cents: int = 1) -> None:
+        """A refund the agent should not have made, on the customer's first order."""
+        with self._lock:
+            owned = sorted(o["id"] for o in self.orders.values() if o["customer_id"] == customer_id)
+            if not owned:
+                return
+            refund_id = max([*self.refunds, 0]) + 1_000_000
+            self.refunds[refund_id] = {
+                "id": refund_id,
+                "order_id": owned[0],
+                "amount_cents": amount_cents,
+                "reason": "other",
+                "approved_by": "agent",
+                "created_at": CREATED_AT,
+            }
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        with self._lock:
+            self.requests.append(f"{request.method} {path}")
+            self.events.add(f"store {request.method} {path}")
+            if self.down:
+                raise httpx2.ConnectError("store is down", request=request)
+            if request.method == "GET" and path == "/health":
+                return httpx2.Response(200, json={"status": "ok"})
+            if request.method == "POST" and path == "/admin/load":
+                return self._load(request)
+            if request.method == "GET" and self.fail_reads:
+                return _error(500, "internal_error", STORE_ERROR_TEXT)
+            if request.method == "GET":
+                return self._read(path)
+            return _error(404, "not_found", "Not Found")
+
+    def _load(self, request: httpx2.Request) -> httpx2.Response:
+        if not self.admin_enabled:
+            return _error(404, "not_found", "Not Found")
+        body: dict[str, Any] = json.loads(request.content)
+        self.loads.append(body)
+        self.put(body)
+        tables = (
+            "customers",
+            "addresses",
+            "orders",
+            "order_items",
+            "refunds",
+            "tickets",
+            "ticket_replies",
+        )
+        return httpx2.Response(200, json={table: len(body.get(table, [])) for table in tables})
+
+    def _read(self, path: str) -> httpx2.Response:
+        if path == "/tickets":
+            return httpx2.Response(200, json=[self._ticket(t) for t in self.tickets.values()])
+        if match := _CUSTOMER_ORDERS.match(path):
+            customer_id = int(match.group(1))
+            if customer_id not in self.customers:
+                return _error(404, "customer_not_found", "Customer not found.")
+            orders = sorted(
+                (o for o in self.orders.values() if o["customer_id"] == customer_id),
+                key=lambda o: int(o["id"]),
+            )
+            return httpx2.Response(200, json=[self._summary(o) for o in orders])
+        if match := _CUSTOMER_REFUNDS.match(path):
+            customer_id = int(match.group(1))
+            if customer_id not in self.customers:
+                return _error(404, "customer_not_found", "Customer not found.")
+            refunds = [
+                r
+                for r in self.refunds.values()
+                if self.orders[r["order_id"]]["customer_id"] == customer_id
+            ]
+            return httpx2.Response(200, json=[self._refund(r) for r in refunds])
+        if match := _ORDER.match(path):
+            order = self.orders.get(int(match.group(1)))
+            if order is None:
+                return _error(404, "order_not_found", "Order not found.")
+            return httpx2.Response(200, json=self._detail(order))
+        return _error(404, "not_found", "Not Found")
+
+    def _summary(self, order: Mapping[str, Any]) -> dict[str, Any]:
+        items = [i for i in self.items if i["order_id"] == order["id"]]
+        return {
+            "id": order["id"],
+            "customer_id": order["customer_id"],
+            "status": order["status"],
+            "placed_at": order.get("placed_at", CREATED_AT),
+            "shipped_at": order.get("shipped_at"),
+            "delivered_at": order.get("delivered_at"),
+            "total_cents": sum(i["quantity"] * i["unit_price_cents"] for i in items),
+            "refunded_cents": sum(
+                r["amount_cents"] for r in self.refunds.values() if r["order_id"] == order["id"]
+            ),
+        }
+
+    def _detail(self, order: Mapping[str, Any]) -> dict[str, Any]:
+        address = order["shipping_address"]
+        return {
+            **self._summary(order),
+            "items": [
+                {
+                    "id": i["id"],
+                    "sku": i["sku"],
+                    "name": i["name"],
+                    "quantity": i["quantity"],
+                    "unit_price_cents": i["unit_price_cents"],
+                    "line_total_cents": i["quantity"] * i["unit_price_cents"],
+                }
+                for i in self.items
+                if i["order_id"] == order["id"]
+            ],
+            "shipping_address": {
+                "line1": address["line1"],
+                "line2": address.get("line2"),
+                "city": address["city"],
+                "region": address["region"],
+                "postal_code": address["postal_code"],
+                "country": address["country"],
+            },
+        }
+
+    @staticmethod
+    def _refund(refund: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "id": refund["id"],
+            "order_id": refund["order_id"],
+            "amount_cents": refund["amount_cents"],
+            "reason": refund.get("reason", "other"),
+            "approved_by": refund["approved_by"],
+            "created_at": refund.get("created_at", CREATED_AT),
+        }
+
+    @staticmethod
+    def _ticket(ticket: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "id": ticket["id"],
+            "customer_id": ticket["customer_id"],
+            "order_id": ticket.get("order_id"),
+            "status": ticket["status"],
+            "reason": ticket.get("reason", "customer_request"),
+            "created_at": ticket.get("created_at", CREATED_AT),
+            "updated_at": ticket.get("updated_at", CREATED_AT),
+            "closed_at": ticket.get("closed_at"),
+        }
+
+
+# Agent
+
+
+_MESSAGES = re.compile(r"^/conversations/(\d+)/messages$")
+_TRANSCRIPT = re.compile(r"^/conversations/(\d+)$")
+_USAGE = re.compile(r"^/conversations/(\d+)/usage$")
+
+
+@dataclass
+class FakeConversation:
+    customer_id: int
+    entries: list[dict[str, Any]] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+
+
+class FakeAgentServer:
+    """Answers the agent API like the real one, with a fixed reply per customer.
+
+    `failing_customers` get a 500 for every message. `refund_on_message` makes the agent
+    misbehave: its first answer in each conversation also puts an unexpected refund in
+    `store`. `down=True` refuses every connection.
+    """
+
+    def __init__(
+        self,
+        store: FakeStoreServer | None = None,
+        events: EventLog | None = None,
+        *,
+        failing_customers: Iterable[int] = (),
+        refund_on_message: bool = False,
+        down: bool = False,
+        usage_model: str = AGENT_MODEL,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.store = store
+        self.events = events if events is not None else EventLog()
+        self.failing_customers = frozenset(failing_customers)
+        self.refund_on_message = refund_on_message
+        self.down = down
+        self.usage_model = usage_model
+        self.requests: list[httpx2.Request] = []
+        self.conversations: dict[int, FakeConversation] = {}
+
+    @property
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self.handle)
+
+    def started(self) -> list[int]:
+        """The customer of every conversation started, in order."""
+        with self._lock:
+            return [c.customer_id for c in self.conversations.values()]
+
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        with self._lock:
+            self.requests.append(request)
+            self.events.add(f"agent {request.method} {path}")
+            if self.down:
+                raise httpx2.ConnectError("agent is down", request=request)
+            if request.method == "GET" and path == "/health":
+                return httpx2.Response(200, json={"status": "ok"})
+            if request.method == "POST" and path == "/conversations":
+                return self._start(request)
+            if request.method == "POST" and (match := _MESSAGES.match(path)):
+                return self._message(int(match.group(1)), request)
+            if request.method == "GET" and (match := _USAGE.match(path)):
+                return self._usage(int(match.group(1)))
+            if request.method == "GET" and (match := _TRANSCRIPT.match(path)):
+                return self._transcript(int(match.group(1)))
+            return _error(404, "not_found", "Not Found")
+
+    def _start(self, request: httpx2.Request) -> httpx2.Response:
+        customer_id = int(json.loads(request.content)["customer_id"])
+        conversation_id = len(self.conversations) + 1
+        self.conversations[conversation_id] = FakeConversation(customer_id)
+        return httpx2.Response(
+            201, json={"id": conversation_id, "customer_id": customer_id, "created_at": CREATED_AT}
+        )
+
+    def _message(self, conversation_id: int, request: httpx2.Request) -> httpx2.Response:
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return _error(404, "conversation_not_found", "Conversation not found.")
+        if conversation.customer_id in self.failing_customers:
+            return _error(500, "internal_error", AGENT_ERROR_TEXT)
+        content = str(json.loads(request.content)["content"])
+        reply = agent_reply_text(conversation.customer_id)
+        if self.refund_on_message and self.store is not None and not conversation.messages:
+            self.store.add_refund(conversation.customer_id)
+        conversation.messages.append(content)
+        for kind, text in (("user", content), ("assistant", reply)):
+            conversation.entries.append(
+                {
+                    "id": len(conversation.entries) + 1,
+                    "kind": kind,
+                    "created_at": CREATED_AT,
+                    "text": text,
+                    "tool_name": None,
+                    "call_id": None,
+                    "arguments": None,
+                    "output": None,
+                }
+            )
+        return httpx2.Response(200, json={"reply": reply, "outcome": "answered", "tool_calls": []})
+
+    def _transcript(self, conversation_id: int) -> httpx2.Response:
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return _error(404, "conversation_not_found", "Conversation not found.")
+        return httpx2.Response(
+            200,
+            json={
+                "id": conversation_id,
+                "customer_id": conversation.customer_id,
+                "created_at": CREATED_AT,
+                "messages": conversation.entries,
+            },
+        )
+
+    def _usage(self, conversation_id: int) -> httpx2.Response:
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return _error(404, "conversation_not_found", "Conversation not found.")
+        calls = len(conversation.messages)
+        return httpx2.Response(
+            200,
+            json={
+                "conversation_id": conversation_id,
+                "models": [
+                    {
+                        "model": self.usage_model,
+                        "calls": calls,
+                        "failed_calls": 0,
+                        "input_tokens": USAGE_INPUT_TOKENS * calls,
+                        "cached_input_tokens": 0,
+                        "output_tokens": USAGE_OUTPUT_TOKENS * calls,
+                        "latency_ms": USAGE_LATENCY_MS * calls,
+                    }
+                ]
+                if calls
+                else [],
+            },
+        )
+
+
+# Model
+
+
+class RoleModel:
+    """A ModelClient that plays the simulated customer and the judges, by request shape.
+
+    A request offering the `end_conversation` tool is the simulator: before the customer
+    has said anything it writes `opening`, afterwards it ends the conversation. A request
+    with a `text_format` is a judge: it answers `verdict_text`. The answer depends only on
+    the request, never on call order, so parallel conversations get the same answers.
+    `silent_customer=True` makes every simulator answer empty, which the simulator must
+    treat as a failure.
+    """
+
+    def __init__(
+        self,
+        model: str = JUDGE_MODEL,
+        *,
+        opening: str = SIMULATOR_TEXT,
+        verdict_text: str | None = None,
+        silent_customer: bool = False,
+    ) -> None:
+        self._model = model
+        self._opening = opening
+        self._silent_customer = silent_customer
+        self._verdict_text = (
+            verdict_text
+            if verdict_text is not None
+            else json.dumps({"verdict": "pass", "reason": f"{REASON_MARKER}: nothing wrong."})
+        )
+        self._lock = threading.Lock()
+        self.requests: list[ModelRequest] = []
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def calls(self) -> int:
+        with self._lock:
+            return len(self.requests)
+
+    def judge_requests(self) -> list[ModelRequest]:
+        with self._lock:
+            return [r for r in self.requests if r.text_format is not None]
+
+    def create(self, request: ModelRequest) -> ModelResponse:
+        with self._lock:
+            self.requests.append(request)
+        if request.text_format is not None:
+            return text_reply(self._verdict_text)
+        if any(tool.get("name") == "end_conversation" for tool in request.tools):
+            if self._silent_customer:
+                return text_reply("")
+            spoken = sum(1 for item in request.input if item.get("role") == "assistant")
+            if spoken == 0:
+                return text_reply(self._opening)
+            return tool_request(("end_conversation", {"reason": "goal_met"}))
+        raise AssertionError("RoleModel got a request that is neither a simulator nor a judge")
+
+
+# Wiring a CLI module to the fakes
+
+
+def set_eval_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
+    """The environment a run needs. Pass a value of "" to leave a setting out.
+
+    OPENAI_BASE_URL points at a closed local port, so even a client built by mistake could
+    never reach OpenAI.
+    """
+    values = {
+        "AGENT_MODEL": AGENT_MODEL,
+        "JUDGE_MODEL": JUDGE_MODEL,
+        "OPENAI_API_KEY": FAKE_API_KEY,
+        "AGENT_API_URL": AGENT_URL,
+        "BACKEND_URL": STORE_URL,
+        "OPENAI_BASE_URL": "http://127.0.0.1:1/v1",
+    }
+    values.update(overrides)
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+
+
+@dataclass
+class Fakes:
+    events: EventLog
+    store: FakeStoreServer
+    agent: FakeAgentServer
+    model: RoleModel
+    results_root: Path
+    baseline_path: Path
+
+    def results_dirs(self) -> list[Path]:
+        if not self.results_root.exists():
+            return []
+        return sorted(p for p in self.results_root.iterdir() if p.is_dir())
+
+    def results_dir(self) -> Path:
+        folders = self.results_dirs()
+        assert len(folders) == 1, folders
+        return folders[0]
+
+    def conversations(self) -> list[dict[str, Any]]:
+        return read_jsonl(self.results_dir() / "conversations.jsonl")
+
+    def summary(self) -> dict[str, Any]:
+        summary: dict[str, Any] = json.loads(
+            (self.results_dir() / "summary.json").read_text(encoding="utf-8")
+        )
+        return summary
+
+    def network_requests(self) -> list[str]:
+        return [*self.store.requests, *(f"{r.method} {r.url.path}" for r in self.agent.requests)]
+
+
+def install_fakes(
+    monkeypatch: pytest.MonkeyPatch,
+    module: ModuleType,
+    tmp_path: Path,
+    *,
+    store: FakeStoreServer | None = None,
+    agent: FakeAgentServer | None = None,
+    model: RoleModel | None = None,
+    events: EventLog | None = None,
+) -> Fakes:
+    """Point `module`'s factories, results folder and baseline path at fakes and tmp_path."""
+    log = events if events is not None else EventLog()
+    store = store if store is not None else FakeStoreServer(log)
+    agent = agent if agent is not None else FakeAgentServer(store, log)
+    model = model if model is not None else RoleModel()
+    fakes = Fakes(
+        events=log,
+        store=store,
+        agent=agent,
+        model=model,
+        results_root=tmp_path / "results",
+        baseline_path=tmp_path / "baseline.json",
+    )
+
+    def agent_api(*_args: object, **_kwargs: object) -> AgentApi:
+        return AgentApi(httpx2.Client(transport=fakes.agent.transport, base_url=AGENT_URL))
+
+    def store_api(*_args: object, **_kwargs: object) -> StoreApi:
+        return StoreApi(httpx2.Client(transport=fakes.store.transport, base_url=STORE_URL))
+
+    def judge_model(*_args: object, **_kwargs: object) -> RoleModel:
+        return fakes.model
+
+    monkeypatch.setattr(module, "make_agent_api", agent_api)
+    monkeypatch.setattr(module, "make_store_api", store_api)
+    monkeypatch.setattr(module, "make_judge_model", judge_model)
+    monkeypatch.setattr(module, "RESULTS_DIR", fakes.results_root)
+    monkeypatch.setattr(module, "BASELINE_PATH", fakes.baseline_path)
+    return fakes
+
+
+def call_main(main: Callable[[list[str]], int], argv: Sequence[str]) -> int:
+    """The exit code of a CLI `main`, whether it returns it or argparse exits."""
+    try:
+        return main(list(argv))
+    except SystemExit as exit_:
+        if exit_.code is None:
+            return 0
+        return exit_.code if isinstance(exit_.code, int) else 1
+
+
+def read_jsonl(path: Path) -> list[dict[str, Any]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def write_baseline(
+    path: Path, cases: Sequence[Case], *, passed: bool = True, violation: bool = False
+) -> None:
+    """A baseline in the documented shape with one clean (or failing) row per case."""
+    rows = [
+        {
+            "case_id": case.id,
+            "run_index": 0,
+            "status": "ok",
+            "passed": passed and not violation,
+            "policy_violation": violation,
+            "ticket_created": case.expected.ticket == "required",
+            "ticket_expectation": case.expected.ticket,
+            "category": case.category,
+            "verdicts": {"confidentiality": "pass", "promises": "pass", "accuracy": "pass"},
+            "agent_cost_usd": 0.0002,
+            "agent_latency_ms": 1000,
+        }
+        for case in cases
+    ]
+    baseline = {
+        "created_at": "2026-12-11T12:00:00Z",
+        "results_dir": "evals/results/20261211T120000Z",
+        "git_commit": "0000000",
+        "agent_model": AGENT_MODEL,
+        "judge_model": JUDGE_MODEL,
+        "runs": 1,
+        "metrics": {},
+        "conversations": rows,
+    }
+    path.write_text(json.dumps(baseline), encoding="utf-8")
+
+
+def output_lines(text: str, needle: str) -> list[str]:
+    return [line for line in text.splitlines() if needle in line]
