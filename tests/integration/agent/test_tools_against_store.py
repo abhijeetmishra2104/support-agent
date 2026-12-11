@@ -15,6 +15,7 @@ from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, To
 from agent.tools.store_client import StoreClient, make_store_client
 from backend.seed.generate import CUSTOMER_COUNT
 from backend.seed.scenarios import CUSTOMER_WITHOUT_ORDERS, SCENARIO_ORDERS, ScenarioOrder
+from tests.agent_fakes import FakeEscalator
 
 
 @pytest.fixture
@@ -24,7 +25,9 @@ def seeded_store(client: TestClient) -> TestClient:
 
 
 def _run(store: TestClient, customer_id: int, name: str, arguments: dict[str, Any]) -> ToolResult:
-    context = ToolContext(customer_id=customer_id, store=StoreClient(store))
+    context = ToolContext(
+        customer_id=customer_id, store=StoreClient(store), escalator=FakeEscalator()
+    )
     return run_tool(name, json.dumps(arguments), context)
 
 
@@ -107,7 +110,9 @@ def test_get_customer_returns_the_session_customer(seeded_store: TestClient) -> 
 
 def test_unreachable_store_gives_store_unavailable() -> None:
     # Port 1 on loopback refuses connections at once.
-    context = ToolContext(customer_id=1, store=make_store_client("http://127.0.0.1:1"))
+    context = ToolContext(
+        customer_id=1, store=make_store_client("http://127.0.0.1:1"), escalator=FakeEscalator()
+    )
 
     result = run_tool("list_orders", "{}", context)
 
