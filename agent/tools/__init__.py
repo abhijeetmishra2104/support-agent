@@ -3,6 +3,9 @@
 run_tool is where model output meets our code, so it trusts nothing: the tool name must be
 registered, the arguments must be one JSON object of bounded size, and each handler
 validates its own fields. Every outcome, including a crash, becomes a ToolResult.
+
+While a person has the case, tools that change an order are refused here, in code, before
+anything else about the call is looked at.
 """
 
 import json
@@ -11,6 +14,7 @@ from typing import Any
 
 from agent.tools.addresses import CHANGE_SHIPPING_ADDRESS
 from agent.tools.base import (
+    CASE_WITH_HUMAN,
     INVALID_ARGUMENTS,
     TOOL_FAILED,
     UNKNOWN_TOOL,
@@ -48,10 +52,15 @@ def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
     tool = _BY_NAME.get(name)
     if tool is None:
         return UNKNOWN_TOOL
-    parsed = _parse_arguments(arguments)
-    if parsed is None:
-        return INVALID_ARGUMENTS
     try:
+        # Before the arguments are even parsed: an escalated conversation gets the same
+        # answer for every write, and the store is never asked. If the state cannot be
+        # read, the exception below makes it TOOL_FAILED, so the write fails closed.
+        if tool.writes and context.escalator.is_escalated():
+            return CASE_WITH_HUMAN
+        parsed = _parse_arguments(arguments)
+        if parsed is None:
+            return INVALID_ARGUMENTS
         return tool.handler(parsed, context)
     except Exception:
         # The model gets a fixed message; the traceback goes to the log for us.

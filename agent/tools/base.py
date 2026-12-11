@@ -112,6 +112,8 @@ class Tool:
     description: str
     parameters: dict[str, Any]
     handler: Handler
+    # True for tools that change an order. run_tool refuses them while a person has the case.
+    writes: bool = False
 
     def definition(self) -> dict[str, Any]:
         """The Responses API function tool. Strict mode makes the model's arguments follow
@@ -181,6 +183,10 @@ INVALID_AMOUNT = error_result(
     "invalid_amount", "The refund amount was not a whole number of US cents greater than zero."
 )
 UNKNOWN_TOOL = error_result("unknown_tool", "There is no tool with that name.")
+CASE_WITH_HUMAN = error_result(
+    "case_with_human",
+    "This conversation has been passed to a person who is reviewing the case. Nothing was changed.",
+)
 TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
 # Results the loop gives calls it does not run, so every saved call still has an output.
 TOOL_NOT_RUN = error_result("not_run", "The tool call was not run.")

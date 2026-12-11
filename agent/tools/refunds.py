@@ -158,4 +158,5 @@ CREATE_REFUND = Tool(
         "additionalProperties": False,
     },
     handler=create_refund,
+    writes=True,
 )
