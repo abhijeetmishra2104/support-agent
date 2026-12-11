@@ -534,16 +534,53 @@ def test_a_model_requested_escalation_shows_a_handoff_entry(
     _assert_handoff(entry, fake_store.tickets[0]["id"], "model_requested", "created")
 
 
-def test_the_handoff_entry_sits_between_the_customer_message_and_the_reply(
+def test_a_model_requested_handoff_entry_comes_after_its_escalate_result(
     agent_client: TestClient, scripted_model: ScriptedModel
 ) -> None:
+    # Review fix R8: the entry follows the call that caused it.
     conversation_id = _escalated_conversation(agent_client, scripted_model)
 
-    kinds = _kinds(agent_client, conversation_id)
+    messages = _transcript(agent_client, conversation_id)["messages"]
 
-    assert kinds[0] == "user"
-    assert kinds[-1] == "assistant"
-    assert kinds.count("handoff") == 1
+    assert [m["kind"] for m in messages] == [
+        "user",
+        "tool_call",
+        "tool_result",
+        "tool_call",
+        "tool_result",
+        "handoff",
+        "assistant",
+    ]
+    assert (messages[3]["tool_name"], messages[4]["tool_name"]) == (
+        "escalate_to_human",
+        "escalate_to_human",
+    )
+
+
+def test_a_handoff_entry_follows_its_escalate_result_even_mid_round(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    scripted_model.extend(
+        [
+            tool_request(
+                ("escalate_to_human", ESCALATE),
+                ("get_order", {"order_id": 1001}),
+                call_ids=["c_esc", "c_order"],
+            ),
+            summary_reply(),
+            text_reply("A person will review it."),
+        ]
+    )
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Get me a person, and where is order 1001?")
+
+    messages = _transcript(agent_client, conversation_id)["messages"]
+
+    kinds = [(m["kind"], m["call_id"]) for m in messages]
+    handoff_at = [k for k, _ in kinds].index("handoff")
+    escalate_result_at = kinds.index(("tool_result", "c_esc"))
+    assert handoff_at > escalate_result_at
+    assert kinds[-1][0] == "assistant"
 
 
 def test_an_automatic_escalation_shows_a_handoff_entry_before_the_hand_off_message(
@@ -795,3 +832,60 @@ def test_an_escalation_turn_logs_each_call_with_its_own_purpose(
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("model call")]
     assert sum("purpose=turn" in line for line in lines) == 3
     assert sum("purpose=handoff" in line for line in lines) == 1
+
+
+# R8: the escalating round's own failures do not count towards the next escalation
+
+
+def _escalate_with_a_failing_read(model: ScriptedModel) -> None:
+    """One round: escalate, then a get_order that fails; then the agent answers."""
+    model.extend(
+        [
+            tool_request(
+                ("escalate_to_human", {"reason_code": "unresolved", "order_id": None}),
+                ("get_order", {"order_id": 1001}),
+            ),
+            summary_reply(),
+            text_reply("A person will help you."),
+        ]
+    )
+
+
+def _one_failing_read(model: ScriptedModel) -> None:
+    model.extend(
+        [tool_request(("get_order", {"order_id": 1001})), text_reply("I can't see it now.")]
+    )
+
+
+def test_a_failure_in_the_escalating_round_does_not_count_while_the_ticket_is_open(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["get_order"] = "500"
+    conversation_id = _start(agent_client)
+    _escalate_with_a_failing_read(scripted_model)
+    _turn(agent_client, conversation_id, "Get me a person. Where is order 1001?")
+    _one_failing_read(scripted_model)
+
+    body = _turn(agent_client, conversation_id, "Where is order 1001 now?")
+
+    assert body["outcome"] == "answered"
+    assert len(fake_store.tickets) == 1
+    assert fake_store.tickets[0]["notes"] == []
+    assert len(_handoffs(agent_client, conversation_id)) == 1
+
+
+def test_a_failure_in_the_escalating_round_does_not_count_after_the_ticket_closes(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["get_order"] = "500"
+    conversation_id = _start(agent_client)
+    _escalate_with_a_failing_read(scripted_model)
+    _turn(agent_client, conversation_id, "Get me a person. Where is order 1001?")
+    fake_store.close_ticket(fake_store.tickets[0]["id"])
+    _one_failing_read(scripted_model)
+
+    body = _turn(agent_client, conversation_id, "Where is order 1001 now?")
+
+    assert body["outcome"] == "answered"
+    assert len(fake_store.tickets) == 1
+    assert _transcript(agent_client, conversation_id)["status"] == "open"
