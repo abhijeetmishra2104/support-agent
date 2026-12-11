@@ -1,0 +1,216 @@
+"""Model calls are retried with backoff and every attempt is recorded (AC6, AC7)."""
+
+import logging
+
+import pytest
+
+from agent.llm import (
+    BACKOFF_SECONDS,
+    MAX_ATTEMPTS,
+    ModelCallRecord,
+    ModelRequest,
+    ModelResponse,
+    ModelUnavailable,
+    complete_with_retries,
+)
+from tests.agent_fakes import (
+    CALL_LATENCY_MS,
+    FAKE_MODEL,
+    RecordingSleep,
+    ScriptedModel,
+    StepClock,
+    permanent,
+    text_reply,
+    tool_request,
+    transient,
+)
+
+CUSTOMER_TEXT = "my secret customer text 7731"
+REPLY_TEXT = "a private reply 9942"
+
+
+def _request() -> ModelRequest:
+    return ModelRequest(
+        instructions="be helpful",
+        input=[{"role": "user", "content": CUSTOMER_TEXT}],
+        tools=[],
+    )
+
+
+def _run(
+    model: ScriptedModel, sleep: RecordingSleep
+) -> tuple[list[ModelCallRecord], ModelResponse]:
+    records: list[ModelCallRecord] = []
+    result = complete_with_retries(
+        model, _request(), on_call=records.append, sleep=sleep, clock=StepClock()
+    )
+    return records, result
+
+
+def test_retry_policy_is_three_attempts_with_one_and_two_second_backoff() -> None:
+    assert MAX_ATTEMPTS == 3
+    assert BACKOFF_SECONDS == (1.0, 2.0)
+
+
+def test_three_transient_failures_raise_model_unavailable() -> None:
+    model = ScriptedModel([transient(), transient(), transient()])
+
+    with pytest.raises(ModelUnavailable):
+        complete_with_retries(model, _request(), on_call=lambda _: None, sleep=RecordingSleep())
+
+    assert len(model.requests) == 3
+
+
+def test_three_transient_failures_back_off_one_then_two_seconds() -> None:
+    sleep = RecordingSleep()
+    model = ScriptedModel([transient(), transient(), transient()])
+
+    with pytest.raises(ModelUnavailable):
+        complete_with_retries(model, _request(), on_call=lambda _: None, sleep=sleep)
+
+    assert sleep.calls == [1.0, 2.0]
+
+
+def test_three_transient_failures_record_three_error_attempts() -> None:
+    records: list[ModelCallRecord] = []
+    model = ScriptedModel([transient("RateLimitError"), transient("APITimeoutError"), transient()])
+
+    with pytest.raises(ModelUnavailable):
+        complete_with_retries(
+            model, _request(), on_call=records.append, sleep=RecordingSleep(), clock=StepClock()
+        )
+
+    assert [r.attempt for r in records] == [1, 2, 3]
+    assert [r.status for r in records] == ["error", "error", "error"]
+    assert [r.error_type for r in records] == [
+        "RateLimitError",
+        "APITimeoutError",
+        "RateLimitError",
+    ]
+    assert all(r.model == FAKE_MODEL for r in records)
+    assert all(r.input_tokens is None and r.output_tokens is None for r in records)
+    assert all(r.cached_input_tokens is None for r in records)
+    assert all(r.latency_ms == CALL_LATENCY_MS for r in records)
+    assert all(r.tools_requested == [] for r in records)
+
+
+def test_success_on_the_third_attempt_returns_the_response() -> None:
+    sleep = RecordingSleep()
+    reply = text_reply("Order 1001 was delivered.")
+    model = ScriptedModel([transient(), transient(), reply])
+
+    records, result = _run(model, sleep)
+
+    assert result == reply
+    assert sleep.calls == [1.0, 2.0]
+    assert [r.status for r in records] == ["error", "error", "ok"]
+    assert [r.attempt for r in records] == [1, 2, 3]
+
+
+def test_success_on_the_first_attempt_does_not_sleep() -> None:
+    sleep = RecordingSleep()
+    model = ScriptedModel([text_reply("Hello.")])
+
+    records, _ = _run(model, sleep)
+
+    assert sleep.calls == []
+    assert len(records) == 1
+
+
+def test_permanent_error_is_not_retried() -> None:
+    sleep = RecordingSleep()
+    records: list[ModelCallRecord] = []
+    model = ScriptedModel([permanent("BadRequestError"), text_reply("never reached")])
+
+    with pytest.raises(ModelUnavailable):
+        complete_with_retries(model, _request(), on_call=records.append, sleep=sleep)
+
+    assert len(model.requests) == 1
+    assert sleep.calls == []
+    assert [(r.status, r.error_type) for r in records] == [("error", "BadRequestError")]
+
+
+def test_permanent_error_after_a_transient_one_stops_retrying() -> None:
+    sleep = RecordingSleep()
+    model = ScriptedModel([transient(), permanent(), text_reply("never reached")])
+
+    with pytest.raises(ModelUnavailable):
+        complete_with_retries(model, _request(), on_call=lambda _: None, sleep=sleep)
+
+    assert len(model.requests) == 2
+    assert sleep.calls == [1.0]
+
+
+def test_successful_call_record_carries_tokens_latency_tools_and_request_id() -> None:
+    model = ScriptedModel(
+        [
+            tool_request(
+                ("get_customer", {}),
+                ("get_order", {"order_id": 1001}),
+                input_tokens=4321,
+                output_tokens=765,
+                cached_input_tokens=2048,
+                request_id="req_abc123",
+            )
+        ]
+    )
+
+    records, _ = _run(model, RecordingSleep())
+
+    assert records == [
+        ModelCallRecord(
+            model=FAKE_MODEL,
+            attempt=1,
+            status="ok",
+            error_type=None,
+            input_tokens=4321,
+            output_tokens=765,
+            cached_input_tokens=2048,
+            latency_ms=CALL_LATENCY_MS,
+            tools_requested=["get_customer", "get_order"],
+            request_id="req_abc123",
+        )
+    ]
+
+
+def test_missing_usage_is_recorded_as_null_tokens() -> None:
+    model = ScriptedModel(
+        [text_reply("Hi.", input_tokens=None, output_tokens=None, cached_input_tokens=None)]
+    )
+
+    records, _ = _run(model, RecordingSleep())
+
+    assert (records[0].input_tokens, records[0].output_tokens) == (None, None)
+    assert records[0].cached_input_tokens is None
+
+
+def test_every_attempt_logs_one_line_with_model_tokens_and_latency(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    model = ScriptedModel(
+        [
+            transient(),
+            text_reply(REPLY_TEXT, input_tokens=4321, output_tokens=765, cached_input_tokens=2048),
+        ]
+    )
+
+    with caplog.at_level(logging.INFO):
+        _run(model, RecordingSleep())
+
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("agent")]
+    assert len(lines) == 2
+    assert all(FAKE_MODEL in line and str(CALL_LATENCY_MS) in line for line in lines)
+    assert "4321" in lines[1]
+    assert "765" in lines[1]
+    assert "2048" in lines[1]
+
+
+def test_call_logs_never_contain_conversation_content(caplog: pytest.LogCaptureFixture) -> None:
+    model = ScriptedModel([transient(), text_reply(REPLY_TEXT)])
+
+    with caplog.at_level(logging.DEBUG):
+        _run(model, RecordingSleep())
+
+    logged = caplog.text
+    assert CUSTOMER_TEXT not in logged
+    assert REPLY_TEXT not in logged
