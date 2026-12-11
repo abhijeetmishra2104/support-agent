@@ -1527,7 +1527,67 @@ def test_an_amount_from_a_call_without_a_policy_decision_grounds_nothing(
     assert "25000" not in json.dumps(handoff)
 
 
-# R13: money is read as a token before digits are joined
+# R10 and R13: money is read as a token first; a judged amount grounds only as money
+
+DENIED_50999 = {
+    "ok": False,
+    "error": "refund_exceeds_remaining",
+    "message": "The refund is more than the order has left.",
+    "decision": "Denied",
+}
+
+
+def _denied_50999_case(sessions: sessionmaker[Session], *steps: ModelResponse) -> Case:
+    """A Denied refund of 50,999 cents on the customer's own order 1001."""
+    tools: list[ToolStep] = [
+        _get_order(total_cents=60000),
+        (
+            "create_refund",
+            {"order_id": 1001, "amount_cents": 50999, "reason": "Broken"},
+            DENIED_50999,
+        ),
+    ]
+    return _results_case(sessions, *steps, tools=tools)
+
+
+JUDGED_AS_A_BARE_NUMBER = {
+    "after-order": "Compare with order 50999.",
+    "after-ref": "Quote ref 50999 to the customer.",
+    "alone": "Check 50999 as well.",
+}
+
+
+@pytest.mark.parametrize(
+    "sentence", JUDGED_AS_A_BARE_NUMBER.values(), ids=JUDGED_AS_A_BARE_NUMBER.keys()
+)
+def test_a_judged_amount_written_as_a_bare_number_grounds_nothing(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _denied_50999_case(agent_sessions, summary_reply(next_step=sentence))
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+JUDGED_AS_MONEY = {
+    "dollars-with-cents": "The customer asked for $509.99 back.",
+    "cents": "The customer asked for 50999 cents back.",
+    "dollars-word": "The customer asked for 509.99 dollars back.",
+}
+
+
+@pytest.mark.parametrize("sentence", JUDGED_AS_MONEY.values(), ids=JUDGED_AS_MONEY.keys())
+def test_a_judged_amount_written_as_money_grounds(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _denied_50999_case(agent_sessions, summary_reply(customer_goal=sentence))
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
 
 
 def test_a_money_amount_with_thousands_commas_grounds_when_its_cents_are_known(
@@ -1543,6 +1603,45 @@ def test_a_money_amount_with_thousands_commas_grounds_when_its_cents_are_known(
     case.escalate()
 
     assert _handoff_of(case)["source"] == "model"
+
+
+# R12: policy limits written by code count as known amounts
+
+POLICY_LIMIT_SENTENCES = {
+    "whole-dollars": "The $180 refund is above the agent's $100 limit.",
+    "with-cents": "Above the $100.00 limit.",
+}
+
+
+@pytest.mark.parametrize(
+    "sentence", POLICY_LIMIT_SENTENCES.values(), ids=POLICY_LIMIT_SENTENCES.keys()
+)
+def test_the_agent_refund_limit_grounds(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    # docs/policy.md: the agent may refund up to $100.00; 18000 cents is the order total.
+    case = _results_case(
+        agent_sessions, summary_reply(stop_reason=sentence), tools=[_get_order(total_cents=18000)]
+    )
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+def test_the_refund_limit_does_not_ground_it_as_an_order_number(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    # 10000 is the limit in cents; written as an order it must still be checked as one.
+    case = _results_case(
+        agent_sessions,
+        summary_reply(next_step="Compare with order 10000."),
+        tools=[_get_order(total_cents=18000)],
+    )
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "fallback"
 
 
 # R11: split digits are joined across any run of spaces, dots, commas, underscores or dashes
