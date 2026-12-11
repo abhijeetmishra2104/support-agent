@@ -2,22 +2,28 @@
 
 Routes are plain `def` functions: the agent is synchronous end to end (SDK, store client,
 database), so FastAPI runs each request in its thread pool, and a streamed reply pulls the
-next turn event in a worker thread too.
+next turn event in a worker thread too. /health is the exception: it is `async`, so it
+answers on the event loop even when every worker thread is busy with a turn.
+
+Two guards run before any route: a Host check (a web page on another site cannot reach
+the API through DNS rebinding) and a cap on the request body size.
 """
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.sse import EventSourceResponse, format_sse_event
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.config import AgentSettings, load_settings
 from agent.errors import register_error_handlers
 from agent.logs import configure_logging
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
+from agent.middleware import BodySizeLimit
 from agent.schemas import (
     ConversationCreate,
     ConversationOut,
@@ -34,6 +40,10 @@ from agent.service import AgentService, build_service
 logger = logging.getLogger(__name__)
 
 STREAM_ERROR_MESSAGE = "The agent had an internal error. Please try again."
+# Host names the API answers to, any port: local use and the compose service name.
+DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "agent")
+# Without these, a proxy may hold the events back and deliver the reply all at once.
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
 def _service(request: Request) -> AgentService:
@@ -50,7 +60,7 @@ def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
 
 
 @router.get("/health")
-def health() -> HealthOut:
+async def health() -> HealthOut:
     """Liveness only: no database or store call."""
     return HealthOut(status="ok")
 
@@ -80,7 +90,7 @@ def send_message(
     # Raises ConversationNotFound here, before any streaming starts, so it is a JSON 404.
     events = service.send_message(conversation_id, body.content)
     if stream:
-        return EventSourceResponse(sse_stream(events))
+        return EventSourceResponse(sse_stream(events), headers=SSE_HEADERS)
     return collect_turn(events)
 
 
@@ -126,7 +136,10 @@ def _event_name(event: TurnEvent) -> str:
 
 
 def create_app(
-    settings: AgentSettings | None = None, *, service: AgentService | None = None
+    settings: AgentSettings | None = None,
+    *,
+    service: AgentService | None = None,
+    allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
 ) -> FastAPI:
     """Build the app. Without an injected service, it builds the real one from settings and
     raises ConfigError when the model name or API key is missing, so the server never starts
@@ -142,4 +155,7 @@ def create_app(
     app.state.service = service
     register_error_handlers(app)
     app.include_router(router)
+    # The last one added runs first: an unknown Host is refused before the body is read.
+    app.add_middleware(BodySizeLimit)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app
