@@ -1,4 +1,8 @@
-"""Every model call writes a model_calls row with tokens and latency (AC7)."""
+"""Every model call writes a model_calls row with tokens and latency (AC7).
+
+Since feature 05 each row also says what the call was for: "turn" for the agent loop,
+"handoff" for the summary call made when a conversation is escalated.
+"""
 
 from typing import Any
 
@@ -10,6 +14,7 @@ from tests.agent_fakes import (
     FAKE_MODEL,
     FakeStore,
     ScriptedModel,
+    summary_reply,
     text_reply,
     tool_request,
     transient,
@@ -28,6 +33,7 @@ COLUMNS = (
     "latency_ms",
     "tools_requested",
     "request_id",
+    "purpose",
 )
 
 
@@ -96,6 +102,7 @@ def test_one_turn_writes_one_row_per_model_call_with_exact_tokens_and_latency(
             "latency_ms": CALL_LATENCY_MS,
             "tools_requested": ["list_orders"],
             "request_id": "req_first",
+            "purpose": "turn",
         },
         {
             "conversation_id": conversation_id,
@@ -109,6 +116,7 @@ def test_one_turn_writes_one_row_per_model_call_with_exact_tokens_and_latency(
             "latency_ms": CALL_LATENCY_MS,
             "tools_requested": [],
             "request_id": "req_second",
+            "purpose": "turn",
         },
     ]
 
@@ -130,6 +138,8 @@ def test_three_failures_write_three_error_rows(
     assert all(r["latency_ms"] == CALL_LATENCY_MS for r in rows)
     assert all(r["tools_requested"] == [] for r in rows)
     assert all(r["conversation_id"] == conversation_id for r in rows)
+    # A model outage escalates with the code-written fallback: no summary call is made.
+    assert all(r["purpose"] == "turn" for r in rows)
 
 
 def test_retried_call_that_succeeds_writes_every_attempt(
@@ -144,15 +154,40 @@ def test_retried_call_that_succeeds_writes_every_attempt(
     assert [(r["attempt"], r["status"]) for r in rows] == [(1, "error"), (2, "error"), (3, "ok")]
 
 
-def test_tool_limit_turn_writes_eleven_rows(
+def test_tool_limit_turn_writes_eleven_turn_rows_and_one_handoff_row(
     agent_client: TestClient, scripted_model: ScriptedModel, agent_migrated_engine: Engine
 ) -> None:
     scripted_model.extend(tool_request(("list_orders", {})) for _ in range(11))
+    scripted_model.extend([summary_reply()])
     conversation_id = _start(agent_client)
 
     _send(agent_client, conversation_id, "Keep going.")
 
-    assert len(_rows(agent_migrated_engine, conversation_id)) == 11
+    rows = _rows(agent_migrated_engine, conversation_id)
+    assert [r["purpose"] for r in rows] == ["turn"] * 11 + ["handoff"]
+
+
+def test_the_summary_call_of_an_escalation_is_stored_as_a_handoff_row(
+    agent_client: TestClient, scripted_model: ScriptedModel, agent_migrated_engine: Engine
+) -> None:
+    scripted_model.extend(
+        [
+            tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": None})),
+            summary_reply(),
+            text_reply("A person will review your request."),
+        ]
+    )
+    conversation_id = _start(agent_client)
+
+    _send(agent_client, conversation_id, "I want a person.")
+
+    rows = _rows(agent_migrated_engine, conversation_id)
+    assert [(r["purpose"], r["request_id"]) for r in rows] == [
+        ("turn", "req_tools"),
+        ("handoff", "req_summary"),
+        ("turn", "req_text"),
+    ]
+    assert all(r["model"] == FAKE_MODEL for r in rows)
 
 
 def test_rows_belong_to_the_conversation_that_made_the_call(

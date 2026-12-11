@@ -1,4 +1,8 @@
-"""`GET /conversations/{id}/usage`: per-model sums over a conversation's model calls.
+"""`GET /conversations/{id}/usage`: per-model, per-purpose sums over a conversation's calls.
+
+Since feature 05 the sums are grouped by model and by purpose ("turn" for the agent loop,
+"handoff" for the summary call when escalating), so the cost of the handoff summary can be
+reported on its own.
 
 The eval runner prices the agent's side of a conversation from this route, so every
 attempt counts, failed ones included, and tokens the API did not report count as 0.
@@ -17,6 +21,7 @@ from tests.agent_fakes import CALL_LATENCY_MS, FAKE_MODEL, ScriptedModel, text_r
 
 USAGE_FIELDS = {
     "model",
+    "purpose",
     "calls",
     "failed_calls",
     "input_tokens",
@@ -51,16 +56,18 @@ def _insert_call(
     output_tokens: int | None = None,
     latency_ms: int = 100,
     attempt: int = 1,
+    purpose: str = "turn",
 ) -> None:
     with engine.begin() as connection:
         connection.execute(
             text(
                 "INSERT INTO model_calls (conversation_id, model, attempt, status, error_type,"
-                " input_tokens, output_tokens, cached_input_tokens, latency_ms)"
+                " input_tokens, output_tokens, cached_input_tokens, latency_ms, purpose)"
                 " VALUES (:conversation_id, :model, :attempt, :status, :error_type,"
-                " :input_tokens, :output_tokens, :cached_input_tokens, :latency_ms)"
+                " :input_tokens, :output_tokens, :cached_input_tokens, :latency_ms, :purpose)"
             ),
             {
+                "purpose": purpose,
                 "conversation_id": conversation_id,
                 "model": model,
                 "attempt": attempt,
@@ -104,6 +111,7 @@ def test_usage_sums_every_call_for_one_model(
         "models": [
             {
                 "model": "model-a",
+                "purpose": "turn",
                 "calls": 2,
                 "failed_calls": 0,
                 "input_tokens": 2550,
@@ -143,6 +151,7 @@ def test_failed_attempts_are_counted_with_null_tokens_as_zero(
 
     assert usage == {
         "model": "model-a",
+        "purpose": "turn",
         "calls": 3,
         "failed_calls": 2,
         "input_tokens": 500,
@@ -192,6 +201,46 @@ def test_usage_is_grouped_per_model_and_sorted_by_model_name(
     assert (alpha["output_tokens"], alpha["latency_ms"]) == (2, 7)
     assert (zeta["calls"], zeta["input_tokens"], zeta["cached_input_tokens"]) == (2, 40, 8)
     assert (zeta["output_tokens"], zeta["latency_ms"]) == (4, 16)
+
+
+def test_usage_is_grouped_by_model_and_purpose_sorted_by_model_then_purpose(
+    agent_client: TestClient, agent_migrated_engine: Engine
+) -> None:
+    conversation_id = _start(agent_client)
+    _insert_call(agent_migrated_engine, conversation_id, "model-b", input_tokens=5)
+    _insert_call(agent_migrated_engine, conversation_id, "model-a", input_tokens=100)
+    _insert_call(agent_migrated_engine, conversation_id, "model-a", input_tokens=200)
+    _insert_call(
+        agent_migrated_engine,
+        conversation_id,
+        "model-a",
+        input_tokens=40,
+        output_tokens=9,
+        latency_ms=30,
+        purpose="handoff",
+    )
+
+    models = _usage(agent_client, conversation_id)["models"]
+
+    assert [(m["model"], m["purpose"], m["calls"], m["input_tokens"]) for m in models] == [
+        ("model-a", "handoff", 1, 40),
+        ("model-a", "turn", 2, 300),
+        ("model-b", "turn", 1, 5),
+    ]
+    assert (models[0]["output_tokens"], models[0]["latency_ms"]) == (9, 30)
+
+
+def test_a_handoff_call_that_failed_counts_in_the_handoff_group(
+    agent_client: TestClient, agent_migrated_engine: Engine
+) -> None:
+    conversation_id = _start(agent_client)
+    _insert_call(
+        agent_migrated_engine, conversation_id, "model-a", status="error", purpose="handoff"
+    )
+
+    (usage,) = _usage(agent_client, conversation_id)["models"]
+
+    assert (usage["purpose"], usage["calls"], usage["failed_calls"]) == ("handoff", 1, 1)
 
 
 def test_usage_entries_have_exactly_the_documented_fields(
@@ -251,6 +300,7 @@ def test_usage_reflects_the_calls_a_real_turn_records(
     assert _usage(agent_client, conversation_id)["models"] == [
         {
             "model": FAKE_MODEL,
+            "purpose": "turn",
             "calls": 2,
             "failed_calls": 1,
             "input_tokens": 1400,
