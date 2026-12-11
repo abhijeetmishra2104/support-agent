@@ -16,6 +16,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 
 from agent.config import AgentSettings, load_settings
 from agent.errors import register_error_handlers
+from agent.logs import configure_logging
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.schemas import (
     ConversationCreate,
@@ -130,6 +131,7 @@ def create_app(
     """Build the app. Without an injected service, it builds the real one from settings and
     raises ConfigError when the model name or API key is missing, so the server never starts
     half-configured."""
+    configure_logging()
     if service is None:
         service = build_service(settings or load_settings())
     app = FastAPI(

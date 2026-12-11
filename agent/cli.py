@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from agent.config import ConfigError, load_settings
+from agent.logs import configure_logging
 from agent.loop import ReplyEvent, ToolCallEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, build_service
 from agent.tools.store_client import StoreUnavailable, validate_id
@@ -69,6 +70,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--customer", type=_customer_id, required=True, help="the signed-in customer's id"
     )
     args = parser.parse_args(argv)
+    configure_logging()
     try:
         chat(build_service(load_settings()), args.customer)
     except ConfigError as error:
