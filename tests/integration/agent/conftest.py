@@ -47,7 +47,10 @@ if TYPE_CHECKING:
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AGENT_ALEMBIC_INI = REPO_ROOT / "agent" / "alembic.ini"
 DEFAULT_AGENT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/agent_test"
-AGENT_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls")
+AGENT_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls", "conversation_tickets")
+# conversation_tickets references conversations, so CASCADE empties it and restarts its ids
+# along with the tables named here.
+TRUNCATED_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls")
 TODAY = date(2026, 12, 11)
 # The agent app only answers requests for its own host names.
 AGENT_BASE_URL = "http://localhost"
@@ -81,7 +84,7 @@ def clean_agent_db(agent_migrated_engine: Engine) -> None:
     with agent_migrated_engine.begin() as connection:
         # A leaked open transaction would make TRUNCATE wait forever; fail fast instead.
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        connection.execute(text(f"TRUNCATE {', '.join(AGENT_TABLES)} RESTART IDENTITY CASCADE"))
+        connection.execute(text(f"TRUNCATE {', '.join(TRUNCATED_TABLES)} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture(scope="session")

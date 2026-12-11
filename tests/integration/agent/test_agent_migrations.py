@@ -223,3 +223,130 @@ def test_deleting_a_conversation_deletes_its_messages_and_model_calls(
         ).scalar_one()
 
     assert remaining == 0
+
+
+# Feature 05: conversation tickets and the purpose of each model call
+
+
+def _insert_ticket_row(
+    connection: Connection, conversation_id: int, ticket_id: int, *, closed: bool = False
+) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO conversation_tickets (conversation_id, ticket_id, closed_at) "
+            "VALUES (:conversation_id, :ticket_id, CASE WHEN :closed THEN now() END)"
+        ),
+        {"conversation_id": conversation_id, "ticket_id": ticket_id, "closed": closed},
+    )
+
+
+def test_conversation_tickets_has_the_planned_columns(agent_migrated_engine: Engine) -> None:
+    columns = {
+        c["name"]: c for c in inspect(agent_migrated_engine).get_columns("conversation_tickets")
+    }
+
+    assert set(columns) == {"id", "conversation_id", "ticket_id", "created_at", "closed_at"}
+    assert columns["ticket_id"]["nullable"] is False
+    assert columns["conversation_id"]["nullable"] is False
+    assert columns["closed_at"]["nullable"] is True
+
+
+def test_one_open_ticket_per_conversation_is_enforced_by_a_partial_unique_index(
+    agent_migrated_engine: Engine,
+) -> None:
+    indexes = {
+        i["name"]: i for i in inspect(agent_migrated_engine).get_indexes("conversation_tickets")
+    }
+    index = indexes["uq_conversation_tickets_one_open"]
+
+    assert index["unique"] is True
+    assert index["column_names"] == ["conversation_id"]
+    where = str(index.get("dialect_options", {}).get("postgresql_where", "")).lower()
+    assert "closed_at is null" in where
+
+
+def test_a_second_open_ticket_row_for_a_conversation_is_rejected(
+    agent_migrated_engine: Engine,
+) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_ticket_row(connection, conversation_id, 1)
+        _insert_ticket_row(connection, conversation_id, 2)
+
+
+def test_a_closed_ticket_row_and_an_open_one_may_coexist(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_ticket_row(connection, conversation_id, 1, closed=True)
+        _insert_ticket_row(connection, conversation_id, 2, closed=True)
+        _insert_ticket_row(connection, conversation_id, 3)
+        count = connection.execute(text("SELECT count(*) FROM conversation_tickets")).scalar_one()
+
+    assert count == 3
+
+
+def test_two_conversations_may_each_have_an_open_ticket(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        _insert_ticket_row(connection, _insert_conversation(connection, 1), 1)
+        _insert_ticket_row(connection, _insert_conversation(connection, 2), 2)
+
+
+def test_a_store_ticket_is_linked_to_one_conversation_only(agent_migrated_engine: Engine) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        _insert_ticket_row(connection, _insert_conversation(connection, 1), 5, closed=True)
+        _insert_ticket_row(connection, _insert_conversation(connection, 1), 5, closed=True)
+
+
+def test_deleting_a_conversation_deletes_its_ticket_rows(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_ticket_row(connection, conversation_id, 1)
+        connection.execute(
+            text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id}
+        )
+        remaining = connection.execute(
+            text("SELECT count(*) FROM conversation_tickets")
+        ).scalar_one()
+
+    assert remaining == 0
+
+
+def test_model_call_purpose_defaults_to_turn(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_model_call(connection, conversation_id)
+        purpose = connection.execute(text("SELECT purpose FROM model_calls")).scalar_one()
+
+    assert purpose == "turn"
+
+
+def test_model_call_purpose_accepts_handoff(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_model_call(connection, conversation_id, purpose="handoff")
+        purpose = connection.execute(text("SELECT purpose FROM model_calls")).scalar_one()
+
+    assert purpose == "handoff"
+
+
+@pytest.mark.parametrize("purpose", ["judge", "", "TURN"])
+def test_database_rejects_an_unknown_model_call_purpose(
+    agent_migrated_engine: Engine, purpose: str
+) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_model_call(connection, conversation_id, purpose=purpose)
+
+
+def test_downgrading_one_step_removes_the_handoff_schema_and_upgrade_restores_it(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(agent_alembic_config, "-1")
+        assert "conversation_tickets" not in _table_names(agent_migrated_engine)
+        columns = {c["name"] for c in inspect(agent_migrated_engine).get_columns("model_calls")}
+        assert "purpose" not in columns
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+    assert _table_names(agent_migrated_engine) == set(AGENT_TABLES) | {"alembic_version"}
