@@ -1,0 +1,106 @@
+"""The agent service: what the API and the terminal chat both call.
+
+It ties the pieces together for one request: the conversation's history from the database,
+the session customer for the tools, today's instructions, and a recorder that saves the
+turn. Everything it needs is passed in, so tests swap the model, store, sleep and clock.
+"""
+
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from agent.config import AgentSettings
+from agent.conversations import (
+    ConversationNotFound,
+    DbTurnRecorder,
+    create_conversation,
+    get_conversation,
+    list_transcript,
+    load_history,
+)
+from agent.db import make_engine, make_sessionmaker
+from agent.llm import ModelClient, make_openai_model_client
+from agent.loop import TurnEvent, run_turn
+from agent.models import Conversation
+from agent.prompts import build_instructions
+from agent.schemas import TranscriptOut
+from agent.tools.base import ToolContext
+from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
+
+
+class CustomerNotFound(Exception):  # noqa: N818 (the plan fixes the name)
+    pass
+
+
+def _utc_today() -> date:
+    return datetime.now(UTC).date()
+
+
+@dataclass
+class AgentService:
+    sessions: sessionmaker[Session]
+    model: ModelClient
+    store: StoreClient
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.perf_counter
+    today: Callable[[], date] = field(default=_utc_today)
+
+    def start_conversation(self, customer_id: int) -> Conversation:
+        """Start a conversation for a customer the store knows.
+
+        Raises CustomerNotFound, or StoreUnavailable when the store cannot say.
+        """
+        try:
+            self.store.get_customer(customer_id)
+        except StoreNotFound:
+            raise CustomerNotFound() from None
+        with self.sessions.begin() as session:
+            return create_conversation(session, customer_id)
+
+    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+        """Check the conversation now, then return the turn's events to be run lazily.
+
+        Not a generator itself, so a missing conversation raises here, before a streamed
+        response has started and can no longer become a 404.
+        """
+        with self.sessions() as session:
+            conversation = get_conversation(session, conversation_id)
+            if conversation is None:
+                raise ConversationNotFound()
+            history = load_history(session, conversation_id)
+        return run_turn(
+            model=self.model,
+            # The customer comes from the stored conversation, never from the request.
+            tool_context=ToolContext(customer_id=conversation.customer_id, store=self.store),
+            instructions=build_instructions(self.today()),
+            history=history,
+            user_text=text,
+            recorder=DbTurnRecorder(self.sessions, conversation_id),
+            sleep=self.sleep,
+            clock=self.clock,
+        )
+
+    def transcript(self, conversation_id: int) -> TranscriptOut:
+        with self.sessions() as session:
+            conversation = get_conversation(session, conversation_id)
+            if conversation is None:
+                raise ConversationNotFound()
+            return TranscriptOut(
+                id=conversation.id,
+                customer_id=conversation.customer_id,
+                created_at=conversation.created_at,
+                messages=list_transcript(session, conversation_id),
+            )
+
+
+def build_service(settings: AgentSettings) -> AgentService:
+    """The real service. Raises ConfigError first if the model name or key is missing."""
+    model = make_openai_model_client(settings.openai_api_key, settings.agent_model)
+    return AgentService(
+        sessions=make_sessionmaker(make_engine(settings.database_url)),
+        model=model,
+        store=make_store_client(settings.backend_url),
+    )
