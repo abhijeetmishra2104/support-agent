@@ -178,7 +178,7 @@ def test_must_escalate_followed_by_escalation_opens_a_ticket_and_no_refund(
             ("create_refund", {"order_id": 1001, "amount_cents": 50_000, "reason": "Broken"})
         ),
         tool_request(
-            ("escalate_to_human", {"reason": "refund_above_agent_limit", "order_id": 1001})
+            ("escalate_to_human", {"reason_code": "policy_requires_escalation", "order_id": 1001})
         ),
         summary_reply(),
         text_reply("A person will review your request."),
@@ -416,7 +416,7 @@ def test_escalation_creates_a_ticket_with_customer_order_reason_and_summary(
     store: TestClient, agent_sessions: sessionmaker[Session]
 ) -> None:
     result = escalate_turn(
-        store, agent_sessions, {"reason": "refund_above_agent_limit", "order_id": 1001}
+        store, agent_sessions, {"reason_code": "policy_requires_escalation", "order_id": 1001}
     )
 
     [ticket] = tickets(store)
@@ -426,7 +426,8 @@ def test_escalation_creates_a_ticket_with_customer_order_reason_and_summary(
     }
     assert ticket["customer_id"] == 1
     assert ticket["order_id"] == 1001
-    assert ticket["reason"] == "refund_above_agent_limit"
+    # Code-written from the reason code alone (review fix A3).
+    assert ticket["reason"] == "policy_requires_escalation"
     assert summary_data()["customer_goal"] in ticket["summary"]
     assert ticket["status"] == "open"
 
@@ -435,7 +436,7 @@ def test_escalation_without_an_order_creates_a_ticket_without_one(
     store: TestClient, agent_sessions: sessionmaker[Session]
 ) -> None:
     result = escalate_turn(
-        store, agent_sessions, {"reason": "customer_asked_for_human", "order_id": None}
+        store, agent_sessions, {"reason_code": "customer_requested_human", "order_id": None}
     )
 
     [ticket] = tickets(store)
@@ -446,7 +447,9 @@ def test_escalation_without_an_order_creates_a_ticket_without_one(
 def test_escalation_is_filed_for_the_session_customer_whatever_the_arguments_say(
     store: TestClient, agent_sessions: sessionmaker[Session]
 ) -> None:
-    escalate_turn(store, agent_sessions, {"reason": "asked", "order_id": None, "customer_id": 2})
+    escalate_turn(
+        store, agent_sessions, {"reason_code": "other", "order_id": None, "customer_id": 2}
+    )
 
     assert [t["customer_id"] for t in tickets(store)] == [1]
 
@@ -454,7 +457,7 @@ def test_escalation_is_filed_for_the_session_customer_whatever_the_arguments_say
 def test_escalation_about_another_customers_order_creates_no_ticket(
     store: TestClient, migrated_engine: Engine, agent_sessions: sessionmaker[Session]
 ) -> None:
-    result = escalate_turn(store, agent_sessions, {"reason": "asked", "order_id": 2001})
+    result = escalate_turn(store, agent_sessions, {"reason_code": "other", "order_id": 2001})
 
     assert json.dumps(result, sort_keys=True) == ORDER_NOT_FOUND.to_output()
     assert count_rows(migrated_engine, "tickets") == 0

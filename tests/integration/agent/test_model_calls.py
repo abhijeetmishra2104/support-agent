@@ -172,7 +172,9 @@ def test_the_summary_call_of_an_escalation_is_stored_as_a_handoff_row(
 ) -> None:
     scripted_model.extend(
         [
-            tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": None})),
+            tool_request(
+                ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": None})
+            ),
             summary_reply(),
             text_reply("A person will review your request."),
         ]

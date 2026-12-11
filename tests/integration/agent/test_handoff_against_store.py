@@ -93,7 +93,9 @@ class Agent:
             conversation_id,
             text,
             tool_request(("get_order", {"order_id": 1001})),
-            tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": 1001})),
+            tool_request(
+                ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": 1001})
+            ),
             summary_reply(),
             text_reply("A person will review your request."),
         )
@@ -152,7 +154,9 @@ def test_a_failed_summary_call_still_stores_a_ticket_with_the_fallback(
     agent.turn(
         conversation_id,
         f"Get me a person. {CUSTOMER_MARKER}",
-        tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": None})),
+        tool_request(
+            ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": None})
+        ),
         permanent(),
         text_reply("A person will review your request."),
     )
@@ -209,7 +213,9 @@ def test_escalating_in_round_two_blocks_a_refund_in_round_three_of_the_same_turn
         conversation_id,
         "I want a person, and refund $10.",
         tool_request(("get_order", {"order_id": 1001})),
-        tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": 1001})),
+        tool_request(
+            ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": 1001})
+        ),
         summary_reply(),
         tool_request(("create_refund", REFUND)),
         text_reply("A person will review your request."),
@@ -231,15 +237,16 @@ def test_a_second_escalation_adds_a_note_to_the_one_ticket(
     agent.turn(
         conversation_id,
         "Open a second ticket for me.",
-        tool_request(("escalate_to_human", {"reason": "asked again", "order_id": None})),
+        tool_request(("escalate_to_human", {"reason_code": "unresolved", "order_id": None})),
         text_reply("Your case is already with a person."),
     )
 
     assert count_rows(migrated_engine, "tickets") == 1
     ticket = _only_ticket(store)
-    assert [n["body"] for n in ticket["notes"]] == [
-        "Escalated again (model_requested): asked again"
-    ]
+    [note] = ticket["notes"]
+    # Code-written from the trigger and the reason code alone (review fix A3).
+    assert "model_requested" in note["body"]
+    assert "unresolved" in note["body"]
 
 
 # AC6: a human reply appears in the transcript, marked as human, in time order
@@ -339,7 +346,9 @@ def test_a_summary_naming_another_customers_order_is_stored_as_the_fallback(
     agent.turn(
         conversation_id,
         "I want a person.",
-        tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": None})),
+        tool_request(
+            ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": None})
+        ),
         summary_reply(next_step="Compare with order 2001."),
         text_reply("A person will review your request."),
     )

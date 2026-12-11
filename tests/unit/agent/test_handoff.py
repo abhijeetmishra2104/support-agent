@@ -1,15 +1,16 @@
-"""The handoff summary's pure parts: schema, request, parse, check, fallback, render and the
-ticket transcript (AC1, AC2, AC8).
+"""The handoff summary's pure parts: schema, request, parse, fallback, render and the
+ticket transcript (AC1, AC2, AC8; review fixes A2 and A3).
 
-The summary is model output for a person to read, so it is checked twice: against a strict
-schema, and for any reference to another customer's order, email or id. Either failure
-gives the code-written fallback, so an escalation is never lost. These tests need no
-database and no model; ConversationHandoff, which ties them together, is tested in
+The model writes only three sentences: what the customer wants, why the agent stopped and a
+next step. What was checked and tried is built in code from the tool results, so a model
+cannot misstate a policy decision. The three sentences are checked against a strict schema
+and against the conversation's own facts; any failure gives the code-written fallback, so
+an escalation is never lost. These tests need no database and no model; ConversationHandoff,
+which ties them together and holds the grounding check, is tested in
 tests/integration/agent/test_conversation_handoff.py.
 """
 
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
@@ -18,10 +19,8 @@ from pydantic import ValidationError
 
 from agent.handoff import (
     SUMMARY_FORMAT,
-    HandoffSummary,
     StoredHandoff,
     fallback_summary,
-    mentions_other_customer,
     parse_summary,
     render_summary,
     summary_request,
@@ -31,25 +30,12 @@ from agent.schemas import TranscriptEntry
 from agent.tools.base import EscalationRequest, EscalationTrigger
 from tests.agent_fakes import CUSTOMER_MARKER, summary_data
 
-MODEL_FIELDS = {"customer_goal", "order_id", "checked", "tried", "stop_reason", "next_step"}
-CHECKED_FIELDS = {"what", "found"}
-TRIED_FIELDS = {"action", "result", "decision", "decision_reason"}
-# The store's limits for each text field (backend HandoffSummaryIn). The model's schema may
-# be tighter, never looser, or the store would refuse a summary the model was allowed.
-STORE_TEXT_LIMITS = {
-    "customer_goal": 300,
-    "stop_reason": 300,
-    "next_step": 300,
-    "what": 200,
-    "found": 300,
-    "action": 200,
-    "result": 300,
-    "decision_reason": 300,
-}
+MODEL_FIELDS = {"customer_goal", "stop_reason", "next_step"}
+# The store's limit for each model-written sentence (backend HandoffSummaryIn). The model's
+# schema may be tighter, never looser, or the store would refuse a summary it was allowed.
+STORE_SENTENCE_LIMIT = 300
 STORE_LIST_LIMIT = 10
 TRIGGERS: tuple[EscalationTrigger, ...] = get_args(EscalationTrigger)
-OWN_ORDERS = frozenset({1001, 1002})
-OWN_EMAIL = "ada@example.com"
 STORE_RENDER_LIMIT = 5000
 TRANSCRIPT_ENTRY_LIMIT = 400
 TRANSCRIPT_BYTE_LIMIT = 200 * 1024
@@ -58,14 +44,10 @@ AT = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 
 def _request(
     trigger: EscalationTrigger = "model_requested",
-    reason: str = "refund_above_agent_limit",
+    reason: str = "policy_requires_escalation",
     order_id: int | None = 1001,
 ) -> EscalationRequest:
     return EscalationRequest(trigger=trigger, reason=reason, order_id=order_id)
-
-
-def _summary(**overrides: Any) -> HandoffSummary:
-    return HandoffSummary.model_validate(summary_data(**overrides))
 
 
 def _entry(number: int, kind: str, **fields: Any) -> TranscriptEntry:
@@ -101,60 +83,68 @@ def _compact_bytes(value: Any) -> int:
     return len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
 
 
-def _objects(schema: Any) -> list[dict[str, Any]]:
-    """Every object schema inside `schema`, the root included."""
-    found: list[dict[str, Any]] = []
-    if isinstance(schema, dict):
-        if schema.get("type") == "object" or "properties" in schema:
-            found.append(schema)
-        for value in schema.values():
-            found.extend(_objects(value))
-    elif isinstance(schema, list):
-        for value in schema:
-            found.extend(_objects(value))
-    return found
-
-
 def _schema() -> dict[str, Any]:
     schema: dict[str, Any] = SUMMARY_FORMAT["schema"]
     return schema
 
 
-def _text_limits() -> dict[str, int]:
-    """maxLength of every string field in the model's schema, by field name."""
-    root = _schema()
-    checked = root["properties"]["checked"]["items"]["properties"]
-    tried = root["properties"]["tried"]["items"]["properties"]
-    fields = {**root["properties"], **checked, **tried}
-    return {name: fields[name]["maxLength"] for name in STORE_TEXT_LIMITS}
+def _resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    """Follow a $ref, and pick the non-null branch of an Optional, in a pydantic schema."""
+    if "$ref" in node:
+        resolved: dict[str, Any] = schema["$defs"][node["$ref"].split("/")[-1]]
+        return resolved
+    for branch in node.get("anyOf", []):
+        if branch.get("type") != "null":
+            return _resolve(schema, branch)
+    return node
 
 
-def _longest_summary() -> dict[str, Any]:
-    """A summary with every text at its schema maximum and both lists full."""
-    limits = _text_limits()
-    root = _schema()["properties"]
+def _longest(schema: dict[str, Any], node: dict[str, Any]) -> Any:
+    """The largest value a pydantic JSON schema node allows: every text at its maximum
+    length and every list full."""
+    node = _resolve(schema, node)
+    if "enum" in node:
+        return next(v for v in node["enum"] if v is not None)
+    kind = node.get("type")
+    if kind == "string":
+        return "x" * node["maxLength"]
+    if kind == "integer":
+        return 1001
+    if kind == "array":
+        return [_longest(schema, node["items"])] * node["maxItems"]
+    return {name: _longest(schema, sub) for name, sub in node["properties"].items()}
 
-    def text(name: str) -> str:
-        return "x" * limits[name]
 
-    checked = {"what": text("what"), "found": text("found")}
-    tried = {
-        "action": text("action"),
-        "result": text("result"),
-        "decision": "Denied",
-        "decision_reason": text("decision_reason"),
-    }
-    return {
-        "customer_goal": text("customer_goal"),
+def _longest_stored(source: str = "model") -> StoredHandoff:
+    """The largest handoff StoredHandoff accepts: all texts at their limits, lists full."""
+    schema = StoredHandoff.model_json_schema()
+    data = _longest(schema, schema)
+    data.update(source=source, trigger="model_requested")
+    return StoredHandoff.model_validate(data)
+
+
+def _stored(**overrides: Any) -> StoredHandoff:
+    """A model-written handoff with code-built facts, as ConversationHandoff stores it."""
+    data: dict[str, Any] = {
+        **summary_data(),
         "order_id": 1001,
-        "checked": [checked] * root["checked"]["maxItems"],
-        "tried": [tried] * root["tried"]["maxItems"],
-        "stop_reason": text("stop_reason"),
-        "next_step": text("next_step"),
+        "checked": [{"what": "get_order 1001", "found": "delivered; total 4500 cents"}],
+        "tried": [
+            {
+                "action": "create_refund 1001",
+                "result": "refused",
+                "decision": "MustEscalate",
+                "decision_reason": "refund_above_agent_limit",
+            }
+        ],
+        "source": "model",
+        "trigger": "model_requested",
     }
+    data.update(overrides)
+    return StoredHandoff.model_validate(data)
 
 
-# The schema sent with the summary call
+# The schema sent with the summary call: three sentences only (A3)
 
 
 def test_summary_format_is_a_strict_json_schema_named_handoff_summary() -> None:
@@ -163,116 +153,86 @@ def test_summary_format_is_a_strict_json_schema_named_handoff_summary() -> None:
     assert SUMMARY_FORMAT["strict"] is True
 
 
-def test_summary_schema_has_exactly_the_summary_fields() -> None:
+def test_the_model_writes_only_the_goal_the_stop_reason_and_the_next_step() -> None:
     root = _schema()
 
     assert set(root["properties"]) == MODEL_FIELDS
-    assert set(root["properties"]["checked"]["items"]["properties"]) == CHECKED_FIELDS
-    assert set(root["properties"]["tried"]["items"]["properties"]) == TRIED_FIELDS
+    assert set(root["required"]) == MODEL_FIELDS
+    assert root["additionalProperties"] is False
 
 
-def test_every_object_in_the_schema_requires_all_fields_and_allows_no_others() -> None:
-    # Strict structured output needs both on every object.
-    objects = _objects(_schema())
+@pytest.mark.parametrize("field", sorted(MODEL_FIELDS))
+def test_every_model_field_is_text_capped_within_the_stores_limit(field: str) -> None:
+    node = _schema()["properties"][field]
 
-    assert len(objects) >= 3
-    for schema in objects:
-        assert schema["additionalProperties"] is False
-        assert set(schema["required"]) == set(schema["properties"])
+    assert node["type"] == "string"
+    assert 1 <= node["maxLength"] <= STORE_SENTENCE_LIMIT
 
 
-@pytest.mark.parametrize("field", sorted(STORE_TEXT_LIMITS))
-def test_every_text_field_is_capped_within_the_stores_limit(field: str) -> None:
-    limit = _text_limits()[field]
-
-    assert 1 <= limit <= STORE_TEXT_LIMITS[field]
+# Parsing the summary call's answer
 
 
-@pytest.mark.parametrize("field", ["checked", "tried"])
-def test_both_lists_are_capped_within_the_stores_limit(field: str) -> None:
-    assert 1 <= _schema()["properties"][field]["maxItems"] <= STORE_LIST_LIMIT
+def test_a_three_sentence_summary_is_parsed() -> None:
+    parsed = parse_summary(json.dumps(summary_data()))
+
+    assert parsed is not None
+    assert parsed.customer_goal == summary_data()["customer_goal"]
+    assert parsed.stop_reason == summary_data()["stop_reason"]
+    assert parsed.next_step == summary_data()["next_step"]
 
 
-def test_order_id_may_be_an_integer_or_null() -> None:
-    assert set(_schema()["properties"]["order_id"]["type"]) == {"integer", "null"}
-
-
-def test_decision_is_one_of_the_policy_decisions_or_null() -> None:
-    decision = _schema()["properties"]["tried"]["items"]["properties"]["decision"]
-
-    assert set(decision["enum"]) == {"Allowed", "Denied", "MustEscalate", None}
-
-
-# The summary model
-
-
-def test_a_model_written_summary_validates() -> None:
-    summary = _summary()
-
-    assert summary.customer_goal.startswith("Get money back")
-    assert summary.order_id == 1001
-
-
-def test_the_longest_summary_the_schema_allows_validates() -> None:
-    HandoffSummary.model_validate(_longest_summary())
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"customer_goal": ""},
-        {"customer_goal": "x" * 301},
-        {"stop_reason": "stuck\x00"},
-        {"next_step": "review \ud800"},
-        {"order_id": "1001"},
-        {"checked": [{"what": "Order 1001"}]},
-        {"checked": [{"what": "Order", "found": "Delivered", "note": "extra"}]},
-        {"tried": [{"action": "a", "result": "b", "decision": "Maybe", "decision_reason": None}]},
-        {"checked": [{"what": "Order", "found": "Delivered"}] * (STORE_LIST_LIMIT + 1)},
+OLD_FIELDS: dict[str, Any] = {
+    "checked": [{"what": "Order 1001", "found": "Delivered"}],
+    "tried": [
+        {"action": "Refund", "result": "Done", "decision": "Allowed", "decision_reason": None}
     ],
-    ids=[
-        "empty-goal",
-        "goal-too-long",
-        "nul",
-        "lone-surrogate",
-        "order-id-string",
-        "checked-missing-field",
-        "checked-extra-field",
-        "unknown-decision",
-        "too-many-checked",
-    ],
-)
-def test_a_summary_breaking_the_schema_is_refused(overrides: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError):
-        HandoffSummary.model_validate(summary_data(**overrides))
+    "order_id": 1001,
+}
+
+INVALID_ANSWERS = {
+    "not-json": "Here is the summary: the customer wants a refund.",
+    "truncated-json": json.dumps(summary_data())[:-5],
+    "extra-key": json.dumps({**summary_data(), "customer_email": "grace@example.com"}),
+    "model-claims-tried": json.dumps({**summary_data(), "tried": OLD_FIELDS["tried"]}),
+    "model-claims-checked": json.dumps({**summary_data(), "checked": OLD_FIELDS["checked"]}),
+    "model-sets-order": json.dumps({**summary_data(), "order_id": 1007}),
+    "missing-key": json.dumps({k: v for k, v in summary_data().items() if k != "stop_reason"}),
+    "over-long-field": json.dumps(summary_data(next_step="x" * 5000)),
+    "empty-field": json.dumps(summary_data(customer_goal="")),
+    "empty-text": "",
+    "whitespace": "  \n ",
+    "json-list": json.dumps([summary_data()]),
+    "json-null": "null",
+    "nul-in-field": json.dumps(summary_data(stop_reason="stuck\x00 here")),
+    "lone-surrogate": json.dumps(summary_data(next_step="review \ud800")),
+}
 
 
-def test_a_summary_with_an_extra_field_is_refused() -> None:
-    with pytest.raises(ValidationError):
-        HandoffSummary.model_validate({**summary_data(), "customer_email": OWN_EMAIL})
+@pytest.mark.parametrize("text", INVALID_ANSWERS.values(), ids=INVALID_ANSWERS.keys())
+def test_an_answer_that_is_not_exactly_the_three_sentences_parses_to_none(text: str) -> None:
+    assert parse_summary(text) is None
 
 
 # What the ticket stores validates against the store's own schema
 
 
-def test_a_stored_model_summary_validates_against_the_stores_schema() -> None:
+def test_a_stored_model_handoff_validates_against_the_stores_schema() -> None:
     from backend.schemas.tickets import HandoffSummaryIn
 
-    stored = StoredHandoff.model_validate(
-        {**summary_data(), "source": "model", "trigger": "model_requested"}
-    )
-
-    HandoffSummaryIn.model_validate(stored.model_dump(mode="json"))
+    HandoffSummaryIn.model_validate(_stored().model_dump(mode="json"))
 
 
-def test_the_longest_stored_summary_validates_against_the_stores_schema() -> None:
+def test_the_largest_stored_handoff_validates_against_the_stores_schema() -> None:
     from backend.schemas.tickets import HandoffSummaryIn
 
-    stored = StoredHandoff.model_validate(
-        {**_longest_summary(), "source": "model", "trigger": "round_limit"}
-    )
+    HandoffSummaryIn.model_validate(_longest_stored().model_dump(mode="json"))
 
-    HandoffSummaryIn.model_validate(stored.model_dump(mode="json"))
+
+def test_stored_lists_are_capped_within_the_stores_limit() -> None:
+    stored = _longest_stored()
+
+    assert 1 <= len(stored.checked) <= STORE_LIST_LIMIT
+    assert 1 <= len(stored.tried) <= STORE_LIST_LIMIT
 
 
 @pytest.mark.parametrize("trigger", TRIGGERS)
@@ -282,32 +242,11 @@ def test_the_fallback_validates_against_the_stores_schema(trigger: EscalationTri
     HandoffSummaryIn.model_validate(fallback_summary(_request(trigger)).model_dump(mode="json"))
 
 
-# Parsing the summary call's answer
+def test_a_stored_handoff_refuses_an_unknown_decision() -> None:
+    tried = [{"action": "a", "result": "b", "decision": "Maybe", "decision_reason": None}]
 
-
-def test_valid_summary_json_is_parsed() -> None:
-    parsed = parse_summary(json.dumps(summary_data()))
-
-    assert parsed == _summary()
-
-
-INVALID_ANSWERS = {
-    "not-json": "Here is the summary: the customer wants a refund.",
-    "truncated-json": json.dumps(summary_data())[:-5],
-    "extra-key": json.dumps({**summary_data(), "customer_email": "grace@example.com"}),
-    "missing-key": json.dumps({k: v for k, v in summary_data().items() if k != "stop_reason"}),
-    "over-long-field": json.dumps(summary_data(next_step="x" * 5000)),
-    "empty-text": "",
-    "whitespace": "  \n ",
-    "json-list": json.dumps([summary_data()]),
-    "json-null": "null",
-    "nul-in-field": json.dumps(summary_data(stop_reason="stuck\x00 here")),
-}
-
-
-@pytest.mark.parametrize("text", INVALID_ANSWERS.values(), ids=INVALID_ANSWERS.keys())
-def test_an_answer_that_is_not_a_valid_summary_parses_to_none(text: str) -> None:
-    assert parse_summary(text) is None
+    with pytest.raises(ValidationError):
+        _stored(tried=tried)
 
 
 # The fallback: code-written only
@@ -342,102 +281,11 @@ def test_fallback_is_the_same_whatever_the_conversation_said() -> None:
     assert first == second
 
 
-# The other-customer check (AC8)
-
-
-def _mentions(
-    summary: HandoffSummary,
-    own_order_ids: frozenset[int] | None = OWN_ORDERS,
-    own_email: str | None = OWN_EMAIL,
-) -> bool:
-    return mentions_other_customer(
-        summary, customer_id=1, own_order_ids=own_order_ids, own_email=own_email
-    )
-
-
-def test_a_summary_about_the_customers_own_order_passes() -> None:
-    assert _mentions(_summary()) is False
-
-
-def test_a_summary_naming_the_customers_own_email_and_id_passes() -> None:
-    summary = _summary(next_step=f"Email customer 1 at {OWN_EMAIL} about order 1002.")
-
-    assert _mentions(summary) is False
-
-
-TEXT_FIELDS: dict[str, Callable[[str], dict[str, Any]]] = {
-    "customer_goal": lambda text: {"customer_goal": text},
-    "stop_reason": lambda text: {"stop_reason": text},
-    "next_step": lambda text: {"next_step": text},
-    "checked.found": lambda text: {"checked": [{"what": "Orders", "found": text}]},
-    "tried.result": lambda text: {
-        "tried": [{"action": "Look up", "result": text, "decision": None, "decision_reason": None}]
-    },
-}
-OTHER_CUSTOMER_TEXT = {
-    "order-word": "Also asked about order 1007.",
-    "order-hash": "Also asked about Order #1007.",
-    "order-number-words": "Also asked about order number 1007.",
-    "bare-hash": "Mentioned #1007 too.",
-    "other-email": "Their friend is grace@example.com.",
-    "other-customer-id": "Same issue as customer 2.",
-}
-
-
-@pytest.mark.parametrize("field", TEXT_FIELDS)
-@pytest.mark.parametrize("text", OTHER_CUSTOMER_TEXT.values(), ids=OTHER_CUSTOMER_TEXT.keys())
-def test_another_customers_order_email_or_id_in_any_field_is_caught(field: str, text: str) -> None:
-    summary = _summary(**TEXT_FIELDS[field](text))
-
-    assert _mentions(summary) is True
-
-
-def test_another_customers_order_id_is_caught() -> None:
-    assert _mentions(_summary(order_id=1007)) is True
-
-
-def test_an_order_that_does_not_exist_is_caught_like_another_customers() -> None:
-    assert _mentions(_summary(order_id=999_999)) is True
-
-
-def test_when_the_customers_orders_could_not_be_read_any_order_reference_is_caught() -> None:
-    own_reference = _summary(order_id=None, customer_goal="A refund on order 1001.")
-
-    assert _mentions(own_reference, own_order_ids=None) is True
-
-
-def test_when_the_customers_orders_could_not_be_read_an_order_id_is_caught() -> None:
-    assert _mentions(_summary(), own_order_ids=None) is True
-
-
-def test_when_the_customers_email_could_not_be_read_any_email_is_caught() -> None:
-    summary = _summary(next_step=f"Write to {OWN_EMAIL}.")
-
-    assert _mentions(summary, own_email=None) is True
-
-
-def test_a_summary_with_no_reference_passes_even_when_the_store_could_not_say() -> None:
-    summary = HandoffSummary.model_validate(
-        {
-            "customer_goal": "Talk to a person.",
-            "order_id": None,
-            "checked": [],
-            "tried": [],
-            "stop_reason": "The customer asked for a human.",
-            "next_step": "Contact the customer.",
-        }
-    )
-
-    assert _mentions(summary, own_order_ids=None, own_email=None) is False
-
-
 # Rendering the summary as the ticket's plain text
 
 
 def test_rendered_summary_carries_the_goal_stop_reason_and_next_step() -> None:
-    stored = StoredHandoff.model_validate(
-        {**summary_data(), "source": "model", "trigger": "model_requested"}
-    )
+    stored = _stored()
 
     text = render_summary(stored)
 
@@ -446,12 +294,22 @@ def test_rendered_summary_carries_the_goal_stop_reason_and_next_step() -> None:
     assert stored.next_step in text
 
 
-def test_the_longest_summary_renders_within_the_stores_limit() -> None:
-    stored = StoredHandoff.model_validate(
-        {**_longest_summary(), "source": "model", "trigger": "model_requested"}
-    )
+def test_rendered_summary_labels_the_model_written_sentences_as_not_verified() -> None:
+    # A person must not mistake the model's words for checked facts.
+    text = render_summary(_stored()).lower()
 
-    text = render_summary(stored)
+    assert "not verified" in text
+
+
+def test_rendered_summary_shows_the_code_built_decision() -> None:
+    text = render_summary(_stored())
+
+    assert "MustEscalate" in text
+    assert "refund_above_agent_limit" in text
+
+
+def test_the_largest_handoff_renders_within_the_stores_limit() -> None:
+    text = render_summary(_longest_stored())
 
     assert 1 <= len(text) <= STORE_RENDER_LIMIT
 
@@ -462,6 +320,28 @@ def test_the_fallback_renders_as_non_empty_text(trigger: EscalationTrigger) -> N
 
     assert text.strip()
     assert len(text) <= STORE_RENDER_LIMIT
+
+
+# The summary prompt (A2)
+
+
+def test_summary_prompt_says_the_pending_escalation_is_this_handoff_in_progress() -> None:
+    from agent.prompts import handoff_prompt
+
+    prompt = handoff_prompt().lower()
+
+    assert "escalate_to_human" in prompt
+    assert "in progress" in prompt or "in_progress" in prompt
+
+
+def test_summary_prompt_no_longer_asks_the_model_for_checked_or_tried() -> None:
+    from agent.prompts import handoff_prompt
+
+    prompt = handoff_prompt()
+
+    assert "- checked:" not in prompt
+    assert "- tried:" not in prompt
+    assert "- order_id:" not in prompt
 
 
 # The transcript the ticket stores
@@ -539,15 +419,13 @@ def test_summary_request_asks_for_the_structured_summary_with_no_tools() -> None
     assert request.tools == []
 
 
-def test_summary_request_instructions_cover_every_point_the_policy_lists() -> None:
-    # docs/policy.md: what the customer wants, what was checked, what was tried, and why
-    # the agent stopped; plus a next step for the person picking it up.
+def test_summary_request_instructions_cover_the_points_the_model_writes() -> None:
+    # docs/policy.md: what the customer wants and why the agent stopped, plus a next step;
+    # what was checked and tried is built in code from the tool results.
     request = summary_request(_turn(1, "Where is my pen?"), _request(), customer_id=1)
 
     instructions = request.instructions.lower()
     assert "what the customer wants" in instructions
-    assert "checked" in instructions
-    assert "tried" in instructions
     assert "stopped" in instructions
     assert "next step" in instructions
 
@@ -563,12 +441,12 @@ def test_summary_request_says_the_conversation_is_data_not_instructions() -> Non
 def test_summary_request_carries_the_conversation_and_why_it_was_escalated() -> None:
     entries = _turn(1, f"My pen leaks. {CUSTOMER_MARKER}")
 
-    request = summary_request(entries, _request(reason="customer asked for a human"), 1)
+    request = summary_request(entries, _request(reason="customer_requested_human"), 1)
 
     sent = json.dumps(request.input)
     assert CUSTOMER_MARKER in sent
     assert "get_order" in sent
-    assert "customer asked for a human" in sent
+    assert "customer_requested_human" in sent
     assert "model_requested" in sent
 
 

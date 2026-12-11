@@ -1,11 +1,12 @@
 """escalate_to_human: hand the conversation to a person for the session customer (AC5).
 
-The model gives a reason and, optionally, an order; it no longer writes the summary, which
-a separate, schema-checked call produces (feature 05). An order must be the customer's own:
-it is read first, and someone else's order is "not found" with nothing escalated. The
-handler then asks the conversation's escalator, which opens a ticket or, if one is already
-open, adds a note to it. The escalator is a fake here; the real one is tested against a
-database in tests/integration/agent/test_conversation_handoff.py.
+The model gives a reason code from a fixed list and, optionally, an order. It writes no free
+text at all: the ticket reason and note bodies are code-written from the code, and the
+summary comes from a separate, schema-checked call (feature 05, review fix A3). An order
+must be the customer's own: it is read first, and someone else's order is "not found" with
+nothing escalated. The handler then asks the conversation's escalator, which opens a ticket
+or, if one is already open, adds a note to it. The escalator is a fake here; the real one is
+tested against a database in tests/integration/agent/test_conversation_handoff.py.
 """
 
 import dataclasses
@@ -14,7 +15,7 @@ from typing import Any, get_args
 
 import pytest
 
-from agent.tools import MAX_ARGUMENTS_LENGTH, run_tool
+from agent.tools import run_tool
 from agent.tools.base import CUSTOMER_NOT_FOUND, ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
 from agent.tools.store_client import MAX_DB_INT, StoreNotFound, StoreUnavailable
 from tests.agent_fakes import (
@@ -28,12 +29,21 @@ from tests.agent_fakes import (
     unavailable_transport,
 )
 
-REASON = "refund_above_agent_limit"
+REASON_CODE = "policy_requires_escalation"
+REASON_CODES = (
+    "customer_requested_human",
+    "fraud",
+    "safety",
+    "legal_threat",
+    "policy_requires_escalation",
+    "unresolved",
+    "other",
+)
 MISSING_ORDER_ID = 999_999
 
 
 def escalate_args(**overrides: Any) -> dict[str, Any]:
-    return {"reason": REASON, "order_id": 1001, **overrides}
+    return {"reason_code": REASON_CODE, "order_id": 1001, **overrides}
 
 
 def run(
@@ -59,14 +69,14 @@ def _data(result: ToolResult) -> dict[str, Any]:
 # The escalation
 
 
-def test_escalation_asks_the_escalator_with_the_reason_and_order() -> None:
+def test_escalation_asks_the_escalator_with_the_reason_code_and_order() -> None:
     from agent.tools.base import EscalationRequest
 
     result, _, escalator = run(escalate_args())
 
     assert result.ok is True
     assert escalator.requests == [
-        EscalationRequest(trigger="model_requested", reason=REASON, order_id=1001)
+        EscalationRequest(trigger="model_requested", reason=REASON_CODE, order_id=1001)
     ]
 
 
@@ -198,27 +208,44 @@ def test_an_unexpected_escalator_error_is_tool_failed_without_details() -> None:
 # Arguments
 
 
-def test_reason_of_200_characters_is_accepted() -> None:
-    result, _, escalator = run(escalate_args(reason="r" * 200))
+@pytest.mark.parametrize("code", REASON_CODES)
+def test_every_listed_reason_code_is_accepted_and_passed_on(code: str) -> None:
+    result, _, escalator = run(escalate_args(reason_code=code))
 
     assert result.ok is True
-    assert [r.reason for r in escalator.requests] == ["r" * 200]
+    assert [r.reason for r in escalator.requests] == [code]
 
 
-def test_reason_is_passed_on_stripped_of_surrounding_whitespace() -> None:
-    _, _, escalator = run(escalate_args(reason="  customer asked for a human \n"))
+def test_the_tool_offers_exactly_the_listed_reason_codes() -> None:
+    from agent.tools.tickets import ESCALATE_TO_HUMAN
 
-    assert [r.reason for r in escalator.requests] == ["customer asked for a human"]
+    properties = ESCALATE_TO_HUMAN.parameters["properties"]
+
+    assert set(properties) == {"reason_code", "order_id"}
+    assert set(properties["reason_code"]["enum"]) == set(REASON_CODES)
+    assert ESCALATE_TO_HUMAN.parameters["required"] == ["reason_code", "order_id"]
+    assert ESCALATE_TO_HUMAN.parameters["additionalProperties"] is False
+
+
+def test_a_free_text_reason_argument_is_ignored_and_reaches_nothing() -> None:
+    # A model trained on the old tool may still send one; it must not reach the ticket.
+    result, fake, escalator = run(escalate_args(reason="MANAGER-APPROVED-9931"))
+
+    assert result.ok is True
+    assert "MANAGER-APPROVED-9931" not in repr(escalator.requests)
+    assert all("MANAGER-APPROVED-9931" not in json.dumps(c.body) for c in fake.calls)
 
 
 BAD_ARGUMENTS: dict[str, dict[str, Any]] = {
-    "reason-empty": escalate_args(reason=""),
-    "reason-blank": escalate_args(reason="   "),
-    "reason-too-long": escalate_args(reason="r" * 201),
-    "reason-number": escalate_args(reason=7),
-    "reason-null": escalate_args(reason=None),
-    "reason-nul": escalate_args(reason="refund\x00"),
-    "reason-lone-surrogate": escalate_args(reason="refund \ud800"),
+    "code-free-text": escalate_args(reason_code="customer asked for a human"),
+    "code-unknown": escalate_args(reason_code="manager_approved"),
+    "code-wrong-case": escalate_args(reason_code="FRAUD"),
+    "code-padded": escalate_args(reason_code=" fraud "),
+    "code-empty": escalate_args(reason_code=""),
+    "code-number": escalate_args(reason_code=7),
+    "code-null": escalate_args(reason_code=None),
+    "code-list": escalate_args(reason_code=["fraud"]),
+    "code-nul": escalate_args(reason_code="fraud\x00"),
     "order-id-string": escalate_args(order_id="1001"),
     "order-id-zero": escalate_args(order_id=0),
     "order-id-bool": escalate_args(order_id=True),
@@ -238,9 +265,9 @@ def test_invalid_escalation_is_rejected_without_calling_the_store_or_escalating(
     assert escalator.requests == []
 
 
-def test_escalation_missing_its_reason_is_rejected() -> None:
+def test_escalation_missing_its_reason_code_is_rejected() -> None:
     arguments = escalate_args()
-    del arguments["reason"]
+    del arguments["reason_code"]
 
     result, fake, escalator = run(arguments)
 
@@ -249,15 +276,12 @@ def test_escalation_missing_its_reason_is_rejected() -> None:
     assert escalator.requests == []
 
 
-def test_longest_escalation_fits_under_the_argument_limit_even_fully_escaped() -> None:
-    reason = "é" * 200
-    arguments = json.dumps(escalate_args(reason=reason), ensure_ascii=True)
+def test_the_old_free_text_reason_alone_is_rejected() -> None:
+    result, fake, escalator = run({"reason": "customer asked for a human", "order_id": None})
 
-    assert len(arguments) < MAX_ARGUMENTS_LENGTH
-    result, _, escalator = run(arguments)
-
-    assert result.ok is True
-    assert [r.reason for r in escalator.requests] == [reason]
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert fake.requests == []
+    assert escalator.requests == []
 
 
 # Outages while checking the order

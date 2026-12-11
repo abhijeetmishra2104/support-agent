@@ -134,7 +134,9 @@ def test_read_tools_still_work_when_escalated(name: str, arguments: dict[str, An
 def test_escalate_to_human_still_works_when_escalated_and_adds_a_note() -> None:
     escalator = FakeEscalator(escalated=True)
 
-    result, _ = _run("escalate_to_human", {"reason": "asked again", "order_id": None}, escalator)
+    result, _ = _run(
+        "escalate_to_human", {"reason_code": "unresolved", "order_id": None}, escalator
+    )
 
     assert result.ok is True
     assert json.loads(result.to_output())["data"]["action"] == "noted"

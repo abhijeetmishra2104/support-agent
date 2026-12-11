@@ -59,7 +59,7 @@ SHIPPED_ADDRESS_CHANGE = {
     "postal_code": "62701",
     "country": "US",
 }
-ESCALATE = {"reason": "customer asked for a human", "order_id": None}
+ESCALATE = {"reason_code": "customer_requested_human", "order_id": None}
 NOT_RUN = {"ok": False, "error": "not_run", "message": "The tool call was not run."}
 
 
@@ -574,7 +574,9 @@ def test_escalate_to_human_gets_the_rounds_unsaved_items() -> None:
 def test_escalating_in_round_two_blocks_a_refund_in_round_three() -> None:
     harness = Harness(
         tool_request(("get_order", {"order_id": 1001})),
-        tool_request(("escalate_to_human", {"reason": "customer asked", "order_id": 1001})),
+        tool_request(
+            ("escalate_to_human", {"reason_code": "customer_requested_human", "order_id": 1001})
+        ),
         tool_request(("create_refund", REFUND), call_ids=["c3"]),
         text_reply("A person is reviewing your case."),
     )

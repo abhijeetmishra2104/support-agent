@@ -249,19 +249,13 @@ CUSTOMER_MARKER = "CUSTOMER-TYPED-7f3c"
 
 
 def summary_data(**overrides: Any) -> dict[str, Any]:
-    """A valid model-written handoff summary for customer 1 about their order 1001."""
+    """A valid model-written handoff summary for customer 1 about their order 1001.
+
+    The model writes only these three sentences; what was checked and tried is built in code
+    from the tool results (feature 05 review fix A3).
+    """
     data: dict[str, Any] = {
         "customer_goal": "Get money back for a damaged fountain pen on order 1001.",
-        "order_id": 1001,
-        "checked": [{"what": "Order 1001", "found": "Delivered 5 days ago; $45.00 paid."}],
-        "tried": [
-            {
-                "action": "Refund $150 on order 1001",
-                "result": "Not made",
-                "decision": "MustEscalate",
-                "decision_reason": "Above the $100 the agent may approve.",
-            }
-        ],
         "stop_reason": "The refund needs a person's approval.",
         "next_step": "Review the refund request for order 1001.",
     }
@@ -521,6 +515,11 @@ class FakeStore:
         self.write_conflict: str | None = None
         self.write_failure: WriteFailure | None = None
         self.failures: dict[RouteName, UnavailableKind] = {}
+        # The id the next created ticket gets; tests set it to an id no other number in the
+        # test can be mistaken for.
+        self.next_ticket_id = 1
+        # The store refuses notes past this many per ticket with 409 note_limit.
+        self.note_limit = 20
         self._reply_ids = itertools.count(1)
         self._note_ids = itertools.count(1)
         self.transport = httpx2.MockTransport(self._handle)
@@ -729,8 +728,10 @@ class FakeStore:
         if order_id is not None and self.orders[order_id]["customer_id"] != customer_id:
             return _error(409, "order_customer_mismatch", "The order is another customer's.")
         now = _timestamp(0)
+        ticket_id = self.next_ticket_id
+        self.next_ticket_id += 1
         ticket = {
-            "id": len(self.tickets) + 1,
+            "id": ticket_id,
             "customer_id": customer_id,
             "order_id": order_id,
             "status": "open",
@@ -756,6 +757,8 @@ class FakeStore:
         ticket = found[0]
         if ticket["status"] == "closed":
             return _error(409, "ticket_closed", f"Ticket {ticket_id} is closed.")
+        if len(ticket["notes"]) >= self.note_limit:
+            return _error(409, "note_limit", f"Ticket {ticket_id} has too many notes.")
         ticket["notes"].append(
             {"id": next(self._note_ids), "body": body["body"], "created_at": _timestamp(0)}
         )

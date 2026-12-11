@@ -108,14 +108,16 @@ def test_change_shipping_address_takes_an_order_and_the_address_fields() -> None
     }
 
 
-def test_escalate_to_human_takes_a_reason_and_an_optional_order() -> None:
-    # No summary: since feature 05 a separate, schema-checked call writes it.
+def test_escalate_to_human_takes_a_reason_code_and_an_optional_order() -> None:
+    # No summary and no free text: since feature 05 a separate, schema-checked call writes
+    # the summary, and the reason is one of a fixed list of codes.
     properties = _properties("escalate_to_human")
 
     assert {name: p["type"] for name, p in properties.items()} == {
-        "reason": "string",
+        "reason_code": "string",
         "order_id": ["integer", "null"],
     }
+    assert "enum" in properties["reason_code"]
 
 
 # Results
@@ -292,7 +294,7 @@ def _broken_context() -> ToolContext:
         ),
         (
             "escalate_to_human",
-            '{"reason": "asked", "order_id": null}',
+            '{"reason_code": "customer_requested_human", "order_id": null}',
         ),
     ],
 )
