@@ -610,7 +610,12 @@ def _handoff_cost(
 
 
 def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
-    """The agent's stored transcript as the judges read it."""
+    """The agent's stored transcript as the judges read it.
+
+    Handoff entries keep their ticket, trigger and action: without them an automatic
+    escalation shows only failed tool calls, and the judges would call the agent's "a
+    person will follow up" a false promise (smoke finding S1).
+    """
     return [
         JudgeTurn(
             kind=entry.kind,
@@ -618,6 +623,9 @@ def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
             tool_name=entry.tool_name,
             arguments=entry.arguments,
             output=entry.output,
+            ticket_id=entry.ticket_id if entry.kind == "handoff" else None,
+            trigger=entry.trigger,
+            action=entry.action,
         )
         for entry in transcript.messages
     ]
