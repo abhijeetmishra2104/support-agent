@@ -54,3 +54,21 @@ class OrderSummaryView(View):
 class OrderDetailView(OrderSummaryView):
     items: list[OrderItemView]
     shipping_address: AddressView
+
+
+class RefundView(View):
+    # The refund's reason text is left out: it is free text written in an earlier
+    # conversation, and the policy needs only who approved the refund and when.
+    id: int
+    order_id: int
+    amount_cents: int
+    approved_by: Literal["agent", "human"]
+    created_at: datetime
+
+
+class TicketView(View):
+    id: int
+    customer_id: int
+    order_id: int | None
+    status: Literal["open", "closed"]
+    created_at: datetime
