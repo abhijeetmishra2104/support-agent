@@ -93,6 +93,7 @@ class ToolContext:
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]
+POLICY_ALLOWED_KEY = "policy_allowed_cents"
 
 
 @dataclass(frozen=True)
@@ -104,6 +105,10 @@ class ToolResult:
     # The policy's decision, for results of a policy check. A separate key rather than a
     # kind of error, so "Allowed" can sit on a successful result too.
     decision: DecisionName | None = None
+    # The amount the policy allowed when the store then failed the write. Not a decision,
+    # since nothing was done; the handoff summary may still name the amount. Left out of
+    # equality: the result means the same failure to the model either way.
+    policy_allowed_cents: int | None = field(default=None, compare=False)
 
     def to_output(self) -> str:
         """The JSON string sent back to the model as the function call's output."""
@@ -113,6 +118,8 @@ class ToolResult:
             payload = {"ok": False, "error": self.error, "message": self.message}
         if self.decision is not None:
             payload["decision"] = self.decision
+        if self.policy_allowed_cents is not None:
+            payload[POLICY_ALLOWED_KEY] = self.policy_allowed_cents
         return json.dumps(payload, sort_keys=True)
 
 

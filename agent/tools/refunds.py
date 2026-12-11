@@ -5,6 +5,7 @@ the policy, and writes only on Allowed. Denied and MustEscalate go back to the m
 they are; the store is never asked.
 """
 
+import dataclasses
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
@@ -130,7 +131,9 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
         reason = _STORE_REFUSALS[conflict.code]
         return decision_result(Denied(code=conflict.code, reason=reason))
     except StoreUnavailable:
-        return STORE_UNAVAILABLE
+        # Still a failure to the model, but the amount the policy allowed is kept, so the
+        # handoff summary written after repeated failures can name it.
+        return dataclasses.replace(STORE_UNAVAILABLE, policy_allowed_cents=args.amount_cents)
     return ToolResult(ok=True, data=refund.model_dump(mode="json"), decision="Allowed")
 
 

@@ -5,7 +5,7 @@ its sentences could repeat another customer's order number or email that the cus
 mentioned, or an amount the customer only claimed. Rather than listing what is forbidden,
 the check lists what is allowed: every number, amount, date, email and phone number in the
 sentences must be a value the store or our own code wrote in this conversation's tool
-results, or one of the customer's own order ids or their customer id. A
+results, a policy limit, or one of the customer's own order ids or their customer id. A
 reference such as "customer 2" must name the session customer. Anything else makes the
 handoff use the code-written sentences.
 
@@ -20,6 +20,14 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Protocol, TypeGuard
+
+from agent.policy.limits import (
+    AGENT_REFUND_LIMIT_CENTS,
+    AGENT_REFUNDS_WINDOW_DAYS,
+    MAX_AGENT_REFUNDS_IN_WINDOW,
+    REFUND_WINDOW_DAYS,
+)
+from agent.tools.base import POLICY_ALLOWED_KEY
 
 
 class OwnData(Protocol):
@@ -53,7 +61,7 @@ class KnownValues:
 
     `numbers` ground a plain number: ids, date parts and amounts in cents. `amounts` ground
     only money written as money ("$509.99", "50999 cents"): every amount in cents, plus the
-    amounts a policy judged. A judged amount is the customer's
+    amounts a policy judged and the policy's own limit. A judged amount is the customer's
     request, not a store fact, so it must not pass as an order number.
     """
 
@@ -66,20 +74,26 @@ class KnownValues:
 # Keys whose values the store generates. Everything else, such as names, address lines or
 # item names, may hold text a customer wrote.
 _ID_KEYS = frozenset({"id", "order_id", "customer_id"})
+# POLICY_ALLOWED_KEY is written by our refund tool when the policy allowed an amount but the
+# store then failed. It is a judged amount, so the walk below leaves it to judged_amount.
+# Policy numbers written by code into decisions and prompts, imported so they never drift.
+_POLICY_NUMBERS = frozenset({REFUND_WINDOW_DAYS, AGENT_REFUNDS_WINDOW_DAYS})
+_POLICY_NUMBERS |= {MAX_AGENT_REFUNDS_IN_WINDOW}
+_POLICY_AMOUNTS = frozenset({AGENT_REFUND_LIMIT_CENTS})
 
 
 def known_values(steps: Sequence[ToolStep]) -> KnownValues:
     """The values the store or our code generated in these steps, found by walking each
-    result's JSON."""
-    numbers: set[int] = set()
-    amounts: set[int] = set()
+    result's JSON, plus the policy's own numbers."""
+    numbers: set[int] = set(_POLICY_NUMBERS)
+    amounts: set[int] = set(_POLICY_AMOUNTS)
     dates: set[date] = set()
     emails: set[str] = set()
     for step in steps:
         for key, value in _pairs(step.result):
             if key in _ID_KEYS and _is_int(value):
                 numbers.add(value)
-            elif key.endswith("_cents") and _is_int(value):
+            elif key.endswith("_cents") and key != POLICY_ALLOWED_KEY and _is_int(value):
                 numbers.add(value)
                 amounts.add(value)
             elif key.endswith("_at") and isinstance(value, str):
@@ -96,8 +110,12 @@ def judged_amount(step: ToolStep) -> int | None:
     """The amount in cents a policy decision was made on, or None if the step has none.
 
     With a decision, it is the call's validated amount: the policy judged exactly that,
-    after the ownership check.
+    after the ownership check. A refund the policy allowed but the store then failed has no
+    decision; our tool writes the allowed amount into the result instead.
     """
+    allowed = step.result.get(POLICY_ALLOWED_KEY)
+    if _is_int(allowed) and allowed > 0:
+        return allowed
     amount = step.arguments.get("amount_cents")
     if step.result.get("decision") is None or not _is_int(amount) or amount <= 0:
         return None
