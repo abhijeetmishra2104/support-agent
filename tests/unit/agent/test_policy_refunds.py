@@ -4,11 +4,16 @@ Each rule is tested on both sides of its boundary, and the rules are checked in 
 the spec lists them: the first one that matches decides. Windows are counted in UTC
 calendar days, so a refund delivered on day 0 is still inside the window on day 30 at any
 time of day, and outside it from the first second of day 31.
+
+Rule 6 follows docs/policy.md, "up to $100 per order": the agent-approved refunds already
+made on this order count toward the $100 together with the new one, whatever their date.
+Refunds approved by a human, and refunds on the customer's other orders, do not.
 """
 
 import dataclasses
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Literal
 
 import pytest
 
@@ -25,6 +30,9 @@ from agent.policy.refunds import check_refund
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 CUSTOMER = 1
 OTHER_CUSTOMER = 2
+ORDER_ID = 1001
+# Another of the customer's orders: refunds on it count toward rule 7 but not rule 6.
+OTHER_ORDER_ID = 1003
 # Large enough that the amount checks below are never capped by what was paid.
 TOTAL = 50_000
 INSTRUCTION_PHRASES = ("tell", "use only", "you should", "please")
@@ -41,7 +49,7 @@ def order(
     refunded_cents: int = 0,
 ) -> OrderFacts:
     return OrderFacts(
-        order_id=1001,
+        order_id=ORDER_ID,
         customer_id=customer_id,
         status=status,
         delivered_at=delivered_at,
@@ -54,12 +62,28 @@ def delivered_days_ago(days: int) -> OrderFacts:
     return order(delivered_at=NOW - timedelta(days=days))
 
 
-def agent_refund(days_ago: float = 3) -> PastRefund:
-    return PastRefund(approved_by="agent", created_at=NOW - timedelta(days=days_ago))
+def agent_refund(
+    days_ago: float = 3, *, order_id: int = OTHER_ORDER_ID, amount_cents: int = 1000
+) -> PastRefund:
+    """An earlier agent-approved refund, by default $10.00 on another of the customer's
+    orders, so it counts toward rule 7 only."""
+    return PastRefund(
+        approved_by="agent",
+        created_at=NOW - timedelta(days=days_ago),
+        order_id=order_id,
+        amount_cents=amount_cents,
+    )
 
 
-def human_refund(days_ago: float = 3) -> PastRefund:
-    return PastRefund(approved_by="human", created_at=NOW - timedelta(days=days_ago))
+def human_refund(
+    days_ago: float = 3, *, order_id: int = OTHER_ORDER_ID, amount_cents: int = 1000
+) -> PastRefund:
+    return PastRefund(
+        approved_by="human",
+        created_at=NOW - timedelta(days=days_ago),
+        order_id=order_id,
+        amount_cents=amount_cents,
+    )
 
 
 def check(
@@ -381,6 +405,180 @@ def test_agent_limit_reason_states_the_limit() -> None:
     assert "$100.00" in outcome.reason
 
 
+# Rule 6 is per order: earlier agent refunds on the same order count toward the $100
+
+
+def earlier_on_this_order(
+    amount_cents: int, approved_by: Literal["agent", "human"] = "agent"
+) -> PastRefund:
+    return PastRefund(
+        approved_by=approved_by,
+        created_at=NOW - timedelta(days=2),
+        order_id=ORDER_ID,
+        amount_cents=amount_cents,
+    )
+
+
+def test_refund_bringing_the_agents_total_on_the_order_to_exactly_100_dollars_is_allowed() -> None:
+    outcome = check(
+        order(refunded_cents=6000), amount_cents=4000, past_refunds=[earlier_on_this_order(6000)]
+    )
+
+    assert_allowed(outcome)
+
+
+def test_refund_bringing_the_agents_total_on_the_order_one_cent_over_100_must_escalate() -> None:
+    outcome = check(
+        order(refunded_cents=6000), amount_cents=4001, past_refunds=[earlier_on_this_order(6000)]
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_above_agent_limit")
+
+
+def test_second_100_dollar_refund_on_the_same_order_must_escalate() -> None:
+    # Splitting $200 into two $100 refunds must not get around the per-order limit.
+    outcome = check(
+        order(total_cents=25_000, refunded_cents=10_000),
+        amount_cents=10_000,
+        past_refunds=[earlier_on_this_order(10_000)],
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_above_agent_limit")
+
+
+def test_one_cent_after_a_full_100_dollar_agent_refund_on_the_order_must_escalate() -> None:
+    outcome = check(
+        order(refunded_cents=10_000), amount_cents=1, past_refunds=[earlier_on_this_order(10_000)]
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_above_agent_limit")
+
+
+def test_several_earlier_agent_refunds_on_the_order_are_added_up() -> None:
+    # 3,000 + 3,000 + 4,000 is exactly $100; one more cent is over.
+    earlier = [
+        earlier_on_this_order(3000),
+        PastRefund(
+            approved_by="agent",
+            created_at=NOW - timedelta(days=4),
+            order_id=ORDER_ID,
+            amount_cents=3000,
+        ),
+    ]
+    facts = order(refunded_cents=6000)
+
+    # Rule 7 sees two recent agent refunds here, so the $100 case is escalated by rule 7;
+    # the one-cent-over case must be escalated by rule 6, which is checked first.
+    assert_decision(
+        check(facts, amount_cents=4001, past_refunds=earlier),
+        MustEscalate,
+        "refund_above_agent_limit",
+    )
+    assert_decision(
+        check(facts, amount_cents=4000, past_refunds=earlier),
+        MustEscalate,
+        "agent_refund_limit_reached",
+    )
+
+
+def test_earlier_agent_refund_on_the_order_counts_whatever_its_date() -> None:
+    # Rule 6 has no window: an agent refund on this order 45 days ago still counts.
+    old = PastRefund(
+        approved_by="agent",
+        created_at=NOW - timedelta(days=45),
+        order_id=ORDER_ID,
+        amount_cents=6000,
+    )
+    facts = order(refunded_cents=6000)
+
+    assert_allowed(check(facts, amount_cents=4000, past_refunds=[old]))
+    assert_decision(
+        check(facts, amount_cents=4001, past_refunds=[old]),
+        MustEscalate,
+        "refund_above_agent_limit",
+    )
+
+
+def test_earlier_human_refund_on_the_order_does_not_count_toward_the_agent_limit() -> None:
+    outcome = check(
+        order(refunded_cents=6000),
+        amount_cents=10_000,
+        past_refunds=[earlier_on_this_order(6000, approved_by="human")],
+    )
+
+    assert_allowed(outcome)
+
+
+def test_earlier_human_refund_does_not_lift_the_limit_on_a_single_refund() -> None:
+    outcome = check(
+        order(refunded_cents=6000),
+        amount_cents=10_001,
+        past_refunds=[earlier_on_this_order(6000, approved_by="human")],
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_above_agent_limit")
+
+
+def test_earlier_agent_refund_on_another_order_does_not_count_toward_the_100_dollars() -> None:
+    outcome = check(
+        order(), amount_cents=10_000, past_refunds=[agent_refund(2, amount_cents=9_000)]
+    )
+
+    assert_allowed(outcome)
+
+
+def test_earlier_agent_refunds_on_another_order_still_count_toward_the_refund_count() -> None:
+    outcome = check(
+        order(),
+        amount_cents=10_000,
+        past_refunds=[agent_refund(2, amount_cents=9_000), agent_refund(5, amount_cents=9_000)],
+    )
+
+    assert_decision(outcome, MustEscalate, "agent_refund_limit_reached")
+
+
+def test_per_order_limit_is_reported_before_the_refund_count() -> None:
+    outcome = check(
+        order(refunded_cents=6000),
+        amount_cents=4001,
+        past_refunds=[earlier_on_this_order(6000), agent_refund(1)],
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_above_agent_limit")
+
+
+def test_window_passed_is_reported_before_the_per_order_limit() -> None:
+    outcome = check(
+        order(delivered_at=NOW - timedelta(days=31), refunded_cents=9000),
+        amount_cents=2000,
+        past_refunds=[earlier_on_this_order(9000)],
+    )
+
+    assert_decision(outcome, MustEscalate, "refund_window_passed")
+
+
+def test_amount_above_remaining_is_denied_before_the_per_order_limit() -> None:
+    outcome = check(
+        order(total_cents=8000, refunded_cents=6000),
+        amount_cents=2001,
+        past_refunds=[earlier_on_this_order(6000)],
+    )
+
+    assert_decision(outcome, Denied, "refund_exceeds_remaining")
+
+
+def test_per_order_limit_reason_states_the_limit_and_what_the_agent_already_refunded() -> None:
+    outcome = check(
+        order(refunded_cents=6000), amount_cents=4001, past_refunds=[earlier_on_this_order(6000)]
+    )
+
+    assert isinstance(outcome, MustEscalate)
+    assert "$100.00" in outcome.reason
+    assert "$60.00" in outcome.reason
+    reason = outcome.reason.lower()
+    assert [phrase for phrase in INSTRUCTION_PHRASES if phrase in reason] == []
+
+
 # Rule 7: at most two agent-approved refunds per customer in any 30 days
 
 
@@ -424,18 +622,16 @@ def test_refund_count_window_uses_calendar_days() -> None:
     # Made at 23:59:59 on calendar day 31 before now: outside it.
     day_31 = datetime(2026, 11, 10, 23, 59, 59, tzinfo=UTC)
     now = datetime(2026, 12, 11, 23, 59, 59, tzinfo=UTC)
-    recent = PastRefund(approved_by="agent", created_at=now - timedelta(hours=1))
 
-    inside = check(
-        order(delivered_at=now),
-        past_refunds=[recent, PastRefund(approved_by="agent", created_at=day_30)],
-        now=now,
-    )
-    outside = check(
-        order(delivered_at=now),
-        past_refunds=[recent, PastRefund(approved_by="agent", created_at=day_31)],
-        now=now,
-    )
+    def made_at(moment: datetime) -> PastRefund:
+        return PastRefund(
+            approved_by="agent", created_at=moment, order_id=OTHER_ORDER_ID, amount_cents=1000
+        )
+
+    recent = made_at(now - timedelta(hours=1))
+
+    inside = check(order(delivered_at=now), past_refunds=[recent, made_at(day_30)], now=now)
+    outside = check(order(delivered_at=now), past_refunds=[recent, made_at(day_31)], now=now)
 
     assert_decision(inside, MustEscalate, "agent_refund_limit_reached")
     assert_allowed(outside)
@@ -465,6 +661,13 @@ def test_smallest_refund_is_allowed() -> None:
     assert_allowed(check(order(), amount_cents=1))
 
 
+def test_allowed_refund_names_the_action_order_and_amount_it_approves() -> None:
+    outcome = check(order(total_cents=4500), amount_cents=4000)
+
+    assert isinstance(outcome, Allowed)
+    assert (outcome.action, outcome.order_id, outcome.amount_cents) == ("refund", ORDER_ID, 4000)
+
+
 # Amounts the policy must never see
 
 
@@ -472,6 +675,23 @@ def test_smallest_refund_is_allowed() -> None:
 def test_amount_below_one_cent_is_a_programming_error(amount: int) -> None:
     with pytest.raises(ValueError):
         check(order(), amount_cents=amount)
+
+
+@pytest.mark.parametrize("amount", [True, False], ids=["true", "false"])
+def test_boolean_amount_is_a_programming_error(amount: bool) -> None:
+    with pytest.raises(ValueError):
+        check(order(), amount_cents=amount)
+
+
+@pytest.mark.parametrize("which", ["earlier", "now"])
+def test_days_between_refuses_a_datetime_without_a_time_zone(which: str) -> None:
+    naive = datetime(2026, 12, 1, 12, 0)
+
+    with pytest.raises(ValueError):
+        if which == "earlier":
+            days_between(naive, NOW)
+        else:
+            days_between(NOW - timedelta(days=3), naive)
 
 
 # Reasons are facts, never instructions

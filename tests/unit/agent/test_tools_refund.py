@@ -418,6 +418,87 @@ def test_agent_refunds_older_than_30_days_do_not_count() -> None:
     assert result.ok is True
 
 
+# The $100 agent limit is per order: earlier agent refunds on the same order count
+
+
+def test_refund_bringing_the_agents_total_on_the_order_to_100_dollars_is_written() -> None:
+    store = store_with(
+        order_body(1001, 1, product="Desk lamp", total_cents=20_000, refunded_cents=6000),
+        refunds=[refund_body(1, 1001, 6000, approved_by="agent", days_ago=2)],
+    )
+
+    result, _ = run(refund_args(amount_cents=4000), store)
+
+    assert output(result)["decision"] == "Allowed"
+    assert [w.body["amount_cents"] for w in store.writes] == [4000]
+
+
+def test_refund_taking_the_agents_total_on_the_order_over_100_dollars_must_escalate() -> None:
+    store = store_with(
+        order_body(1001, 1, product="Desk lamp", total_cents=20_000, refunded_cents=6000),
+        refunds=[refund_body(1, 1001, 6000, approved_by="agent", days_ago=2)],
+    )
+
+    result, _ = run(refund_args(amount_cents=4001), store)
+
+    assert_decision(result, "MustEscalate", "refund_above_agent_limit")
+    assert store.writes == []
+
+
+def test_earlier_human_refund_on_the_order_leaves_the_agent_its_full_100_dollars() -> None:
+    store = store_with(
+        order_body(1001, 1, product="Desk lamp", total_cents=20_000, refunded_cents=6000),
+        refunds=[refund_body(1, 1001, 6000, approved_by="human", days_ago=2)],
+    )
+
+    result, _ = run(refund_args(amount_cents=10_000), store)
+
+    assert output(result)["decision"] == "Allowed"
+    assert len(store.writes) == 1
+
+
+def test_earlier_agent_refund_on_another_order_leaves_the_agent_its_full_100_dollars() -> None:
+    store = store_with(
+        delivered(1001),
+        delivered(1003),
+        refunds=[refund_body(1, 1003, 9000, approved_by="agent", days_ago=2)],
+    )
+
+    result, _ = run(refund_args(amount_cents=10_000), store)
+
+    assert output(result)["decision"] == "Allowed"
+    assert len(store.writes) == 1
+
+
+# Times without a time zone from the store are a broken answer
+
+
+def _naive(days_ago: float) -> str:
+    return (FAKE_NOW - timedelta(days=days_ago)).replace(tzinfo=None).isoformat()
+
+
+def test_refund_list_with_a_time_without_a_time_zone_gives_store_unavailable() -> None:
+    refund = refund_body(1, 1003, 1000, days_ago=2)
+    refund["created_at"] = _naive(2)
+    store = store_with(delivered(1001), delivered(1003), refunds=[refund])
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+    assert store.writes == []
+
+
+def test_order_delivered_at_a_time_without_a_time_zone_gives_store_unavailable() -> None:
+    order = delivered(1001)
+    order["delivered_at"] = _naive(5)
+    store = store_with(order)
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+    assert store.writes == []
+
+
 # The store refuses a refund the policy allowed
 
 

@@ -62,6 +62,7 @@ def _fixture() -> FixtureBuilder:
         .order(1004, 1, status="shipped", total_cents=3000)
         .order(1005, 1, total_cents=5000, placed_days_ago=33)  # delivered 30 days ago
         .order(1006, 1, total_cents=5000, placed_days_ago=34)  # delivered 31 days ago
+        .order(1007, 1, total_cents=25_000, placed_days_ago=8)  # $250, delivered 5 days ago
         .order(2001, 2, total_cents=80_000, placed_days_ago=8)  # customer 2's $800 order
     )
 
@@ -281,6 +282,37 @@ def test_refund_after_two_human_refunds_is_written(client: TestClient) -> None:
 
     assert result["decision"] == "Allowed"
     assert len(refunds_of(client, 1)) == 3
+
+
+# The $100 agent limit is per order: a refund cannot be split to get around it
+
+
+def test_second_100_dollar_refund_on_the_same_order_must_escalate_leaving_one_row(
+    store: TestClient, migrated_engine: Engine
+) -> None:
+    refund = {"order_id": 1007, "amount_cents": 10_000, "reason": "Arrived broken"}
+    outputs = converse(
+        store,
+        tool_request(("create_refund", refund)),
+        tool_request(("create_refund", refund)),
+        text_reply("Done."),
+    )
+
+    first, second = (json.loads(output) for output in outputs)
+    assert (first["ok"], first["decision"]) == (True, "Allowed")
+    assert (second["ok"], second["decision"]) == (False, "MustEscalate")
+    assert second["error"] == "refund_above_agent_limit"
+    assert count_rows(migrated_engine, "refunds") == 1
+    assert [(r["order_id"], r["amount_cents"]) for r in refunds_of(store, 1)] == [(1007, 10_000)]
+
+
+def test_refund_after_a_human_refund_on_the_same_order_is_written(client: TestClient) -> None:
+    load(client, _fixture().refund(1, 1007, 6000, approved_by="human", created_days_ago=2).build())
+
+    _, result = refund_turn(client, {"order_id": 1007, "amount_cents": 10_000, "reason": "Broken"})
+
+    assert result["decision"] == "Allowed"
+    assert len(refunds_of(client, 1)) == 2
 
 
 # Address changes

@@ -1,23 +1,29 @@
 """The store client's write methods: gated on the policy, strict about the store's answers.
 
 Each write method takes the policy's Allowed decision, so a call that skipped the policy
-check cannot be written by accident; the request body, approver included, is built inside
-the client. Store failures come back as three exceptions only: StoreNotFound, StoreConflict
-(a known 409 code, and nothing else from the store's answer) and StoreUnavailable.
+check cannot be written by accident, and the decision must be for this very write: the
+same action, the same order and, for a refund, the same amount. The request body,
+approver included, is built inside the client. Store failures come back as three
+exceptions only: StoreNotFound, StoreConflict (a known 409 code, and nothing else from the
+store's answer) and StoreUnavailable.
 """
 
 import json
 from collections.abc import Callable
 from datetime import timedelta
-from typing import get_args
+from typing import Any, get_args
 
 import httpx2
 import pytest
 
+import agent.tools.addresses
+import agent.tools.refunds
+import agent.tools.store_client
 from agent.policy.decisions import Allowed, Denied, MustEscalate
 from agent.tools.schemas import AddressView
 from agent.tools.store_client import (
     AGENT_APPROVER,
+    MAX_DB_INT,
     StoreClient,
     StoreConflict,
     StoreNotFound,
@@ -39,8 +45,25 @@ from tests.agent_fakes import (
 )
 
 
-def _allowed() -> Allowed:
-    return Allowed(code="allowed", reason="The request meets every rule.")
+def _refund_allowed(order_id: int = 1001, amount_cents: int = 4000) -> Allowed:
+    """A refund decision, written by hand: in the agent only the policy builds these."""
+    return Allowed(
+        code="allowed",
+        reason="The request meets every rule.",
+        action="refund",
+        order_id=order_id,
+        amount_cents=amount_cents,
+    )
+
+
+def _address_allowed(order_id: int = 1001) -> Allowed:
+    return Allowed(
+        code="allowed",
+        reason="The order has not shipped.",
+        action="address",
+        order_id=order_id,
+        amount_cents=None,
+    )
 
 
 NOT_ALLOWED: dict[str, object] = {
@@ -129,7 +152,7 @@ def test_create_refund_posts_the_amount_and_reason_approved_by_the_agent() -> No
     store = default_store()
 
     refund = store_client(store.transport).create_refund(
-        1001, amount_cents=4000, reason="Damaged", allowed=_allowed()
+        1001, amount_cents=4000, reason="Damaged", allowed=_refund_allowed()
     )
 
     assert (refund.order_id, refund.amount_cents, refund.approved_by) == (1001, 4000, "agent")
@@ -162,16 +185,84 @@ def test_create_refund_without_an_allowed_decision_raises_before_any_request(
 
 def test_create_refund_takes_the_decision_as_a_keyword() -> None:
     client = store_client(default_store().transport)
+    allowed = _refund_allowed()
 
     with pytest.raises(TypeError):
-        client.create_refund(1001, 4000, "Damaged", _allowed())  # type: ignore[call-arg]
+        client.create_refund(1001, 4000, "Damaged", allowed)  # type: ignore[call-arg]
+
+
+# A decision approves one write only: the action, order and amount it was made for
+
+
+WRONG_REFUND_DECISIONS: dict[str, Callable[[], Allowed]] = {
+    "address-decision": lambda: _address_allowed(1001),
+    "another-order": lambda: _refund_allowed(order_id=1002, amount_cents=4000),
+    "larger-amount": lambda: _refund_allowed(order_id=1001, amount_cents=4001),
+    "smaller-amount": lambda: _refund_allowed(order_id=1001, amount_cents=3999),
+}
+
+
+@pytest.mark.parametrize(
+    "decision", WRONG_REFUND_DECISIONS.values(), ids=WRONG_REFUND_DECISIONS.keys()
+)
+def test_create_refund_with_a_decision_for_another_write_raises_before_any_request(
+    decision: Callable[[], Allowed],
+) -> None:
+    store = default_store()
+    client = store_client(store.transport)
+    allowed = decision()
+
+    with pytest.raises(ValueError):
+        client.create_refund(1001, amount_cents=4000, reason="Damaged", allowed=allowed)
+
+    assert store.requests == []
+
+
+WRONG_ADDRESS_DECISIONS: dict[str, Callable[[], Allowed]] = {
+    "refund-decision": lambda: _refund_allowed(order_id=1001, amount_cents=4000),
+    "another-order": lambda: _address_allowed(1002),
+}
+
+
+@pytest.mark.parametrize(
+    "decision", WRONG_ADDRESS_DECISIONS.values(), ids=WRONG_ADDRESS_DECISIONS.keys()
+)
+def test_change_shipping_address_with_a_decision_for_another_write_raises_before_any_request(
+    decision: Callable[[], Allowed],
+) -> None:
+    store = _placed_store()
+    client = store_client(store.transport)
+    allowed = decision()
+
+    with pytest.raises(ValueError):
+        client.change_shipping_address(1001, NEW_ADDRESS, allowed=allowed)
+
+    assert store.requests == []
+
+
+# The amount is checked as an amount, not as an id
+
+
+@pytest.mark.parametrize("amount", [0, -1, MAX_DB_INT + 1], ids=["zero", "negative", "too-big"])
+def test_create_refund_rejects_an_amount_the_store_cannot_take_naming_the_amount(
+    amount: int,
+) -> None:
+    # The decision matches the amount, so the only thing wrong is the amount itself.
+    store = default_store()
+    client = store_client(store.transport)
+    allowed = _refund_allowed(amount_cents=amount)
+
+    with pytest.raises(ValueError, match="amount"):
+        client.create_refund(1001, amount_cents=amount, reason="Damaged", allowed=allowed)
+
+    assert store.requests == []
 
 
 def test_change_shipping_address_patches_the_order() -> None:
     store = _placed_store()
 
     order = store_client(store.transport).change_shipping_address(
-        1001, NEW_ADDRESS, allowed=_allowed()
+        1001, NEW_ADDRESS, allowed=_address_allowed()
     )
 
     assert order.shipping_address == NEW_ADDRESS
@@ -226,8 +317,10 @@ def test_create_ticket_without_an_order() -> None:
 
 
 WRITES: dict[str, Callable[[StoreClient], object]] = {
-    "refund": lambda c: c.create_refund(1001, amount_cents=4000, reason="x", allowed=_allowed()),
-    "address": lambda c: c.change_shipping_address(1001, NEW_ADDRESS, allowed=_allowed()),
+    "refund": lambda c: c.create_refund(
+        1001, amount_cents=4000, reason="x", allowed=_refund_allowed()
+    ),
+    "address": lambda c: c.change_shipping_address(1001, NEW_ADDRESS, allowed=_address_allowed()),
     "ticket": lambda c: c.create_ticket(customer_id=1, order_id=1001, reason="x", summary="y"),
 }
 KNOWN_CONFLICTS = {
@@ -247,6 +340,23 @@ def test_known_conflict_raises_store_conflict_with_only_its_code(write: str, cod
 
     assert raised.value.code == code
     assert STORE_CONFLICT_MESSAGE not in str(raised.value)
+
+
+def test_each_handler_words_exactly_the_conflicts_its_route_is_known_to_answer() -> None:
+    # Every code the client lets through as StoreConflict has its own wording in the
+    # handler, and the handler words no code the client would never pass on.
+    assert set(agent.tools.refunds._STORE_REFUSALS) == set(
+        agent.tools.store_client._REFUND_CONFLICTS
+    )
+    assert set(agent.tools.addresses._STORE_REFUSALS) == set(
+        agent.tools.store_client._ADDRESS_CONFLICTS
+    )
+
+
+def test_client_conflict_lists_match_the_store_routes() -> None:
+    assert set(agent.tools.store_client._REFUND_CONFLICTS) == set(KNOWN_CONFLICTS["refund"])
+    assert set(agent.tools.store_client._ADDRESS_CONFLICTS) == set(KNOWN_CONFLICTS["address"])
+    assert set(agent.tools.store_client._TICKET_CONFLICTS) == set(KNOWN_CONFLICTS["ticket"])
 
 
 @pytest.mark.parametrize("write", WRITES)
@@ -309,3 +419,43 @@ def test_write_to_an_unavailable_store_raises_without_transport_details(
     assert TRANSPORT_ERROR_DETAIL not in str(raised.value)
     assert "store.test" not in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+# Times without a time zone are a broken answer, not something to guess at
+
+
+def _naive(days_ago: float) -> str:
+    return (FAKE_NOW - timedelta(days=days_ago)).replace(tzinfo=None).isoformat()
+
+
+def test_refund_list_with_a_time_without_a_time_zone_is_unavailable() -> None:
+    refund = refund_body(1, 1001, 500, days_ago=2)
+    refund["created_at"] = _naive(2)
+
+    with pytest.raises(StoreUnavailable):
+        store_client(_answering(200, [refund])).list_refunds(1)
+
+
+def test_created_refund_with_a_time_without_a_time_zone_is_unavailable() -> None:
+    refund = refund_body(100, 1001, 4000, days_ago=0)
+    refund["created_at"] = _naive(0)
+
+    with pytest.raises(StoreUnavailable):
+        store_client(_answering(201, refund)).create_refund(
+            1001, amount_cents=4000, reason="x", allowed=_refund_allowed()
+        )
+
+
+def test_created_ticket_with_a_time_without_a_time_zone_is_unavailable() -> None:
+    ticket: dict[str, Any] = {
+        "id": 1,
+        "customer_id": 1,
+        "order_id": None,
+        "status": "open",
+        "created_at": _naive(0),
+    }
+
+    with pytest.raises(StoreUnavailable):
+        store_client(_answering(201, ticket)).create_ticket(
+            customer_id=1, order_id=None, reason="asked", summary="Wants a person."
+        )
