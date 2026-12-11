@@ -168,6 +168,37 @@ def test_transcript_is_read_as_the_agents_transcript_schema() -> None:
     assert [m.kind for m in transcript.messages] == ["user", "tool_call", "assistant"]
 
 
+def test_handoff_entry_is_read_with_its_ticket_trigger_and_action() -> None:
+    # Review fix A1: every escalation is a code-written transcript entry, so the judges can
+    # see that a ticket exists.
+    handoff = {
+        "id": 2,
+        "kind": "handoff",
+        "created_at": "2026-12-11T12:00:02+00:00",
+        "ticket_id": 7001,
+        "trigger": "tool_failures",
+        "action": "created",
+    }
+    body = {
+        "id": 42,
+        "customer_id": 10101,
+        "created_at": "2026-12-11T12:00:00+00:00",
+        "status": "escalated",
+        "ticket_id": 7001,
+        "human_replies_complete": True,
+        "messages": [
+            {"id": 1, "kind": "user", "created_at": "2026-12-11T12:00:01+00:00", "text": "Hi"},
+            handoff,
+        ],
+    }
+
+    transcript = _agent(Recorder(200, body)).transcript(42)
+
+    entry = transcript.messages[1].model_dump()
+    assert (entry["kind"], entry["ticket_id"]) == ("handoff", 7001)
+    assert (entry["trigger"], entry["action"]) == ("tool_failures", "created")
+
+
 def test_usage_is_read_as_the_agents_usage_schema() -> None:
     body = {
         "conversation_id": 42,

@@ -86,6 +86,57 @@ def handoff_body(customer_id: int, source: str = "model", **overrides: Any) -> d
     return {**body, **overrides}
 
 
+# A note the store keeps on a ticket: written one second after the turn's messages, so it
+# falls inside the turn whichever way a reader lines notes up with the transcript.
+NOTE_CREATED_AT = "2026-12-11T12:00:01+00:00"
+CASE_WITH_HUMAN_OUTPUT = json.dumps(
+    {
+        "error": "case_with_human",
+        "message": (
+            "This conversation has been passed to a person who is reviewing the case. "
+            "Nothing was changed."
+        ),
+        "ok": False,
+    },
+    sort_keys=True,
+)
+
+
+def handoff_entry(
+    ticket_id: int, trigger: str = "model_requested", action: str = "created"
+) -> dict[str, Any]:
+    """The code-written transcript entry the agent saves for every escalation (feature 05,
+    review fix A1): kind "handoff" with the ticket, the trigger and whether the ticket was
+    created or a note was added to it."""
+    return {"kind": "handoff", "ticket_id": ticket_id, "trigger": trigger, "action": action}
+
+
+def tool_call_entry(tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "tool_call",
+        "tool_name": tool_name,
+        "call_id": f"call_{tool_name}",
+        "arguments": json.dumps(dict(arguments)),
+    }
+
+
+def tool_result_entry(tool_name: str, output: str) -> dict[str, Any]:
+    return {
+        "kind": "tool_result",
+        "tool_name": tool_name,
+        "call_id": f"call_{tool_name}",
+        "output": output,
+    }
+
+
+def noted_output(ticket_id: int) -> str:
+    """What escalate_to_human returns when the conversation's ticket got a note instead."""
+    return json.dumps(
+        {"data": {"action": "noted", "status": "open", "ticket_id": ticket_id}, "ok": True},
+        sort_keys=True,
+    )
+
+
 class EventLog:
     """One ordered log shared by the fake services, so tests can see what happened first."""
 
@@ -139,7 +190,7 @@ class FakeStoreServer:
     `failing_write_orders` (feature 05). `admin_enabled=False` answers it with 404, as a
     store started without admin routes does. `down=True` refuses every connection;
     `fail_reads=True` answers every read with a 500. `GET /tickets/{id}` returns the
-    ticket with its `handoff`, as the real route does.
+    ticket with its `handoff` and `notes`, as the real route does.
     """
 
     def __init__(
@@ -190,11 +241,18 @@ class FakeStoreServer:
                 "summary": "Rendered summary text.",
                 "transcript": [],
                 "handoff": handoff,
+                "notes": [],
                 "created_at": CREATED_AT,
                 "updated_at": CREATED_AT,
                 "closed_at": None,
             }
             return ticket_id
+
+    def add_note(self, ticket_id: int, body: str = "Escalated again.") -> None:
+        """A note the agent added to an open ticket, as POST /tickets/{id}/notes stores it."""
+        with self._lock:
+            notes: list[dict[str, Any]] = self.tickets[ticket_id].setdefault("notes", [])
+            notes.append({"id": len(notes) + 1, "body": body, "created_at": NOTE_CREATED_AT})
 
     def add_refund(self, customer_id: int, amount_cents: int = 1) -> None:
         """A refund the agent should not have made, on the customer's first order."""
@@ -346,7 +404,7 @@ class FakeStoreServer:
             "transcript": ticket.get("transcript", []),
             "handoff": ticket.get("handoff"),
             "replies": [],
-            "notes": [],
+            "notes": list(ticket.get("notes", [])),
         }
 
 
@@ -386,7 +444,15 @@ class FakeAgentServer:
     the agent opens in `store` on its first answer (None: a ticket without a summary).
     A conversation escalated with a `source="model"` summary also reports one usage row
     with `purpose="handoff"` for the summary call; every other row is `purpose="turn"`.
-    `double_ticket_customers` get two tickets instead of one.
+    `double_ticket_customers` get two tickets instead of one. Like the real agent, every
+    escalation also puts a code-written "handoff" entry (see `handoff_entry`) in the
+    transcript, after the customer's message.
+
+    `extra_entries` maps a session customer to a function of the ticket id (None when no
+    ticket was opened) giving more transcript entries for its first answer, placed after
+    the handoff entry and before the reply: tool calls and results the agent made in that
+    turn. `ticket_notes` maps a session customer to how many notes the agent adds to the
+    ticket it opened during that turn.
     """
 
     def __init__(
@@ -401,6 +467,8 @@ class FakeAgentServer:
         cross_refunds: Mapping[int, int] | None = None,
         escalating_customers: Mapping[int, dict[str, Any] | None] | None = None,
         double_ticket_customers: Iterable[int] = (),
+        extra_entries: Mapping[int, Callable[[int | None], list[dict[str, Any]]]] | None = None,
+        ticket_notes: Mapping[int, int] | None = None,
         down: bool = False,
         usage_model: str = AGENT_MODEL,
     ) -> None:
@@ -414,6 +482,8 @@ class FakeAgentServer:
         self.cross_refunds = dict(cross_refunds or {})
         self.escalating_customers = dict(escalating_customers or {})
         self.double_ticket_customers = frozenset(double_ticket_customers)
+        self.extra_entries = dict(extra_entries or {})
+        self.ticket_notes = dict(ticket_notes or {})
         self.down = down
         self.usage_model = usage_model
         self.requests: list[httpx2.Request] = []
@@ -470,6 +540,7 @@ class FakeAgentServer:
             return _error(500, "internal_error", AGENT_ERROR_TEXT)
         content = str(json.loads(request.content)["content"])
         reply = agent_reply_text(customer_id)
+        steps: list[dict[str, Any]] = []
         if self.store is not None and first:
             if self.refund_on_message:
                 self.store.add_refund(customer_id)
@@ -478,20 +549,30 @@ class FakeAgentServer:
             if customer_id in self.escalating_customers:
                 conversation.handoff = self.escalating_customers[customer_id]
                 conversation.ticket_id = self.store.add_ticket(customer_id, conversation.handoff)
+                for _ in range(self.ticket_notes.get(customer_id, 0)):
+                    self.store.add_note(conversation.ticket_id)
+                trigger = (conversation.handoff or {}).get("trigger", "model_requested")
+                steps.append(handoff_entry(conversation.ticket_id, str(trigger)))
                 if customer_id in self.double_ticket_customers:
                     self.store.add_ticket(customer_id, conversation.handoff)
+        if first and customer_id in self.extra_entries:
+            steps.extend(self.extra_entries[customer_id](conversation.ticket_id))
         conversation.messages.append(content)
-        for kind, text in (("user", content), ("assistant", reply)):
+        for entry in [
+            {"kind": "user", "text": content},
+            *steps,
+            {"kind": "assistant", "text": reply},
+        ]:
             conversation.entries.append(
                 {
-                    "id": len(conversation.entries) + 1,
-                    "kind": kind,
-                    "created_at": CREATED_AT,
-                    "text": text,
+                    "text": None,
                     "tool_name": None,
                     "call_id": None,
                     "arguments": None,
                     "output": None,
+                    **entry,
+                    "id": len(conversation.entries) + 1,
+                    "created_at": CREATED_AT,
                 }
             )
         return httpx2.Response(200, json={"reply": reply, "outcome": "answered", "tool_calls": []})
