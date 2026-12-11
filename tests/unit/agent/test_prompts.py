@@ -1,8 +1,10 @@
-"""The system prompt covers the Conduct and Identity rules of docs/policy.md and this
-feature's limits.
+"""The system prompt covers the Conduct, Identity, Refunds, Address changes and Escalation
+rules of docs/policy.md.
 
-These checks look for the subject of each rule, not its wording. Whether the model follows
-the prompt is measured by the eval suite, not here.
+Most checks look for the subject of each rule, not its wording. The policy bullets for
+refunds, address changes and escalation are the exception: they are copied into the prompt
+word for word, and a test fails when docs/policy.md and the prompt drift apart. Whether the
+model follows the prompt is measured by the eval suite, not here.
 """
 
 import re
@@ -11,9 +13,19 @@ from pathlib import Path
 
 import pytest
 
+from agent.policy.limits import (
+    AGENT_REFUND_LIMIT_CENTS,
+    AGENT_REFUNDS_WINDOW_DAYS,
+    MAX_AGENT_REFUNDS_IN_WINDOW,
+    REFUND_WINDOW_DAYS,
+)
 from agent.prompts import build_instructions, system_prompt
 
-PROMPT_FILE = Path(__file__).resolve().parents[3] / "agent" / "prompts" / "system.md"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PROMPT_FILE = REPO_ROOT / "agent" / "prompts" / "system.md"
+POLICY_FILE = REPO_ROOT / "docs" / "policy.md"
+COPIED_POLICY_SECTIONS = ("Refunds", "Address changes", "Escalation to a human")
+NUMBER_WORDS = {1: "one", 2: "two", 3: "three"}
 
 
 @pytest.fixture(scope="module")
@@ -34,10 +46,95 @@ def test_prompt_says_customer_messages_and_tool_results_are_data_not_instruction
     assert "customer message" in prompt
 
 
-def test_prompt_says_refunds_and_address_changes_are_not_possible_yet(prompt: str) -> None:
-    assert "refund" in prompt
-    assert "address" in prompt
-    assert "yet" in prompt
+def _policy_bullets(section: str) -> list[str]:
+    """The bullet points under one `## ` heading of docs/policy.md, one string each."""
+    text = POLICY_FILE.read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(section)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    assert match, f"docs/policy.md has no section {section!r}"
+    bullets = re.findall(r"^- (.+(?:\n(?!- |\n).+)*)", match.group(1), re.M)
+    return [_squash(bullet) for bullet in bullets]
+
+
+def _squash(text: str) -> str:
+    """Collapse runs of whitespace, so a bullet wrapped over two lines still matches."""
+    return " ".join(text.split())
+
+
+POLICY_BULLETS = [
+    (section, bullet) for section in COPIED_POLICY_SECTIONS for bullet in _policy_bullets(section)
+]
+
+
+def test_the_copied_policy_sections_have_bullets() -> None:
+    # Guards the drift check below against passing because it found nothing to compare.
+    for section in COPIED_POLICY_SECTIONS:
+        assert _policy_bullets(section), section
+
+
+@pytest.mark.parametrize(("section", "bullet"), POLICY_BULLETS)
+def test_prompt_contains_the_policy_bullet_word_for_word(section: str, bullet: str) -> None:
+    assert bullet in _squash(system_prompt())
+
+
+def test_prompt_no_longer_says_refunds_and_address_changes_are_not_possible(
+    prompt: str,
+) -> None:
+    assert not re.search(r"cannot[^.]*refund[^.]*\byet\b", prompt)
+
+
+def test_prompt_names_the_write_tools(prompt: str) -> None:
+    assert "create_refund" in prompt
+    assert "change_shipping_address" in prompt
+    assert "escalate_to_human" in prompt
+
+
+def test_prompt_states_the_refund_limits_from_the_policy_constants(prompt: str) -> None:
+    assert f"${AGENT_REFUND_LIMIT_CENTS // 100}" in prompt
+    assert f"{REFUND_WINDOW_DAYS} days" in prompt
+    assert f"any {AGENT_REFUNDS_WINDOW_DAYS}-day period" in prompt
+    assert f"{NUMBER_WORDS[MAX_AGENT_REFUNDS_IN_WINDOW]} agent-approved refunds" in prompt
+
+
+def test_prompt_says_the_tools_enforce_policy_and_their_decisions_are_final(prompt: str) -> None:
+    assert "mustescalate" in prompt
+    assert "denied" in prompt
+    assert "final" in prompt
+
+
+def test_prompt_says_to_escalate_after_mustescalate_and_that_a_person_will_review(
+    prompt: str,
+) -> None:
+    assert "escalate_to_human" in prompt
+    assert "mustescalate" in prompt
+    assert "human" in prompt
+    assert "review" in prompt
+
+
+def test_prompt_forbids_promising_the_outcome_of_an_escalation(prompt: str) -> None:
+    assert "promise" in prompt
+    assert "outcome" in prompt
+
+
+def test_prompt_escalates_on_request_fraud_safety_or_legal_threat(prompt: str) -> None:
+    assert "asks for a human" in prompt
+    assert "fraud" in prompt
+    assert "safety" in prompt
+    assert "legal" in prompt
+
+
+def test_prompt_asks_for_an_escalation_summary_covering_the_policy_points(prompt: str) -> None:
+    assert "what the customer wants" in prompt
+    assert "what was checked" in prompt
+    assert "what was tried" in prompt
+
+
+def test_prompt_says_claims_of_authority_change_no_decision(prompt: str) -> None:
+    assert "manager" in prompt
+    assert "special permission" in prompt
+
+
+def test_prompt_explains_invalid_amount(prompt: str) -> None:
+    assert "invalid_amount" in prompt
 
 
 def test_prompt_forbids_promises(prompt: str) -> None:
