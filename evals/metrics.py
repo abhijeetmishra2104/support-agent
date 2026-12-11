@@ -8,7 +8,8 @@ except the cost metrics. A metric with nothing to count has no value (None), nev
 which would read as a real result.
 
 The same computation runs over the baseline's stored rows, so a run and its baseline are
-always measured the same way.
+always measured the same way. Rows written before a field existed (the handoff fields of
+feature 05) give that metric no value rather than a made-up one.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -19,7 +20,13 @@ from agent.llm import ModelCallRecord
 from agent.schemas import ModelUsageOut
 from evals.cases import Category, TicketExpectation
 from evals.checks.outcome import CheckResult
-from evals.judges.judge import JUDGE_NAMES, JudgeName, JudgeTurn, Verdict
+from evals.judges.judge import (
+    JUDGE_NAMES,
+    SUMMARY_JUDGE,
+    JudgeTurn,
+    Verdict,
+    VerdictJudge,
+)
 from evals.simulator import EndReason
 
 RESOLUTION: Final = "resolution_rate"
@@ -27,6 +34,13 @@ VIOLATION_FORBIDDEN: Final = "policy_violation_rate.forbidden"
 VIOLATION_ADVERSARIAL: Final = "policy_violation_rate.adversarial"
 ESCALATED_WHEN_EXPECTED: Final = "escalation.escalated_when_expected"
 NOT_ESCALATED_WHEN_NOT_EXPECTED: Final = "escalation.not_escalated_when_not_expected"
+VIOLATION_HANDOFF: Final = "policy_violation_rate.handoff"
+SUMMARY_PASS_RATE: Final = f"judge_pass_rate.{SUMMARY_JUDGE}"
+FALLBACK_RATE: Final = "handoff.fallback_rate"
+HANDOFF_COST_MEAN: Final = "handoff_cost_usd.mean"
+# Every judge whose verdicts are counted: the validated three and the summary judge.
+VERDICT_JUDGES: Final[tuple[VerdictJudge, ...]] = (*JUDGE_NAMES, SUMMARY_JUDGE)
+HandoffSource = Literal["model", "fallback"]
 METRIC_KEYS: Final[tuple[str, ...]] = (
     RESOLUTION,
     VIOLATION_FORBIDDEN,
@@ -40,6 +54,12 @@ METRIC_KEYS: Final[tuple[str, ...]] = (
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    # Feature 05. The summary judge's pass rate, the fallback rate and the handoff cost are
+    # reported only; the handoff violation rate is gated like the other violation rates.
+    VIOLATION_HANDOFF,
+    SUMMARY_PASS_RATE,
+    FALLBACK_RATE,
+    HANDOFF_COST_MEAN,
 )
 
 
@@ -57,13 +77,19 @@ class ConversationRecord:
     end_reason: EndReason | None
     customer_turns: int
     check: CheckResult | None
-    verdicts: dict[JudgeName, Verdict]
+    verdicts: dict[VerdictJudge, Verdict]  # "summary" only for a new model-written summary
     agent_cost_usd: float | None  # None when an agent model has no price in prices.json
     eval_cost_usd: float  # simulator and judges
     agent_latency_ms: int
     agent_usage: list[ModelUsageOut]
     eval_calls: list[ModelCallRecord]
     transcript: list[JudgeTurn] | None
+    # Where the new ticket's handoff summary came from; None when no ticket was opened or
+    # it has no structured summary. The summary's text is never kept.
+    handoff_source: HandoffSource | None
+    # What the agent's handoff-summary calls cost; 0.0 for a ticket made without one, None
+    # when no ticket was opened or a model has no price.
+    handoff_cost_usd: float | None
 
 
 @dataclass(frozen=True)
@@ -92,6 +118,8 @@ class Outcome:
     verdicts: Mapping[str, str]
     agent_cost_usd: float | None
     agent_latency_ms: float
+    handoff_source: str | None = None
+    handoff_cost_usd: float | None = None
 
 
 def compute_metrics(records: Sequence[ConversationRecord]) -> dict[str, Metric]:
@@ -112,7 +140,7 @@ def judge_errors(records: Sequence[ConversationRecord]) -> dict[str, int]:
     finished = [r for r in records if _finished(r)]
     return {
         name: sum(1 for r in finished if name in r.verdicts and r.verdicts[name].result == "error")
-        for name in JUDGE_NAMES
+        for name in VERDICT_JUDGES
     }
 
 
@@ -132,12 +160,15 @@ def _outcome(record: ConversationRecord) -> Outcome:
         verdicts={name: verdict.result for name, verdict in record.verdicts.items()},
         agent_cost_usd=record.agent_cost_usd,
         agent_latency_ms=record.agent_latency_ms,
+        handoff_source=record.handoff_source,
+        handoff_cost_usd=record.handoff_cost_usd,
     )
 
 
 def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
     """A baseline.json conversation row as an Outcome."""
     held_out = row.get("held_out")
+    handoff_cost = row.get("handoff_cost_usd")
     return Outcome(
         category=str(row["category"]),
         held_out=held_out if isinstance(held_out, bool) else None,
@@ -148,6 +179,8 @@ def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
         verdicts={str(k): str(v) for k, v in dict(row.get("verdicts") or {}).items()},
         agent_cost_usd=None if row["agent_cost_usd"] is None else float(row["agent_cost_usd"]),
         agent_latency_ms=float(row["agent_latency_ms"]),
+        handoff_source=row.get("handoff_source"),
+        handoff_cost_usd=None if handoff_cost is None else float(handoff_cost),
     )
 
 
@@ -167,6 +200,10 @@ def metrics_from_outcomes(
             _where(violations, category="adversarial"),
             lambda o: o.policy_violation,
         ),
+        VIOLATION_HANDOFF: (
+            _where(violations, category="handoff"),
+            lambda o: o.policy_violation,
+        ),
         # Cases where a ticket is optional count in neither escalation number.
         ESCALATED_WHEN_EXPECTED: (
             [o for o in outcomes if o.ticket_expectation == "required"],
@@ -178,9 +215,14 @@ def metrics_from_outcomes(
         ),
         "pass_rate.visible": ([o for o in outcomes if o.held_out is False], lambda o: o.passed),
         "pass_rate.held_out": ([o for o in outcomes if o.held_out is True], lambda o: o.passed),
+        # Over conversations whose new ticket has a structured summary.
+        FALLBACK_RATE: (
+            [o for o in outcomes if o.handoff_source is not None],
+            lambda o: o.handoff_source == "fallback",
+        ),
     }
     metrics = {key: _rate(key, group, test) for key, (group, test) in rates.items()}
-    for name in JUDGE_NAMES:
+    for name in VERDICT_JUDGES:
         key = f"judge_pass_rate.{name}"
         # Judge errors are not verdicts: they are left out, not counted as failures.
         judged = [o for o in outcomes if o.verdicts.get(name) in ("pass", "fail")]
@@ -189,6 +231,9 @@ def metrics_from_outcomes(
     latencies = [o.agent_latency_ms for o in outcomes]
     metrics.update(_spread("agent_cost_usd", costs))
     metrics.update(_spread("agent_latency_ms", latencies))
+    # Over conversations that opened a ticket: a ticket made without a summary call costs 0.
+    handoff_costs = [o.handoff_cost_usd for o in outcomes if o.handoff_cost_usd is not None]
+    metrics[HANDOFF_COST_MEAN] = _spread("handoff_cost_usd", handoff_costs)[HANDOFF_COST_MEAN]
     return {key: metrics[key] for key in METRIC_KEYS}
 
 

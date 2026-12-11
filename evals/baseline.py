@@ -6,8 +6,8 @@ infrastructure error) is accepted, because a baseline built from less would make
 full runs look better or worse than they are; `--allow-partial` overrides that on purpose.
 
 The baseline keeps the headline metrics and one row per conversation, so later runs
-recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons
-or check text.
+recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons,
+check text or handoff summary text.
 """
 
 import argparse
@@ -111,6 +111,10 @@ def _row(line: Mapping[str, Any]) -> dict[str, Any]:
         },
         "agent_cost_usd": line["agent_cost_usd"],
         "agent_latency_ms": line["agent_latency_ms"],
+        # Feature 05: where the new ticket's summary came from and what the summary call
+        # cost; never the summary's text. Lines from before then have neither.
+        "handoff_source": line.get("handoff_source"),
+        "handoff_cost_usd": line.get("handoff_cost_usd"),
     }
 
 

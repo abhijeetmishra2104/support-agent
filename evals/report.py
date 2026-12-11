@@ -17,6 +17,7 @@ from evals.metrics import ConversationRecord, Metric
 
 JUDGE_PREFIX: Final = "judge_pass_rate."
 KEY_WIDTH: Final = 44
+DOLLAR_PREFIXES: Final = ("agent_cost_usd", "handoff_cost_usd")
 
 
 def format_summary(
@@ -74,7 +75,7 @@ def _metric_line(
 def _value(key: str, value: float | None) -> str:
     if value is None:
         return "n/a"
-    if key.startswith("agent_cost_usd"):
+    if key.startswith(DOLLAR_PREFIXES):
         return f"${value:.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{value:.0f} ms"
@@ -84,7 +85,7 @@ def _value(key: str, value: float | None) -> str:
 def _diff(key: str, diff: float | None) -> str:
     if diff is None:
         return "n/a"
-    if key.startswith("agent_cost_usd"):
+    if key.startswith(DOLLAR_PREFIXES):
         return f"{diff:+.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{diff:+.0f} ms"

@@ -8,7 +8,9 @@ It first prints how many conversations it would run and what they would cost, an
 both services, then for each run: loads every selected case's fixture in one
 `POST /admin/load`, snapshots each case's customers, plays the conversations in parallel,
 checks the store state, runs the judges, prices the agent's usage, and writes one record
-per conversation. It ends with the metrics against the baseline and the failed cases.
+per conversation. When a conversation opened a ticket, the runner reads that ticket's
+structured summary from the store; a model-written one also goes to the summary judge. It
+ends with the metrics against the baseline and the failed cases.
 
 It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
@@ -66,15 +68,22 @@ from evals.cost import (
 )
 from evals.fixtures import customer_ids, merge_fixtures, resolve_times
 from evals.judges.judge import (
-    JUDGE_NAMES,
     JudgeInput,
-    JudgeName,
     JudgeTurn,
     Verdict,
+    VerdictJudge,
     judge_all,
     validation_status,
 )
-from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
+from evals.judges.summary import SummaryJudgeInput, judge_summary
+from evals.metrics import (
+    VERDICT_JUDGES,
+    ConversationRecord,
+    HandoffSource,
+    compute_metrics,
+    error_count,
+    judge_errors,
+)
 from evals.model_calls import CallLog, make_judge_model
 from evals.report import format_failures, format_summary, format_unattributed
 from evals.results import ResultsWriter
@@ -99,6 +108,9 @@ RUNS_RANGE: Final = (1, 5)
 PARALLEL_RANGE: Final = (1, 16)
 DEFAULT_PARALLEL: Final = 4
 DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS}
+# The agent API's usage rows for its handoff-summary calls (feature 05).
+HANDOFF_PURPOSE: Final = "handoff"
+HANDOFF_SOURCES: Final[tuple[HandoffSource, ...]] = ("model", "fallback")
 
 # The runner loads fixtures into the store; only these hosts can be a developer's own.
 LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})
@@ -313,7 +325,10 @@ class _Attempt:
     after: StoreState | None = None
     check: CheckResult | None = None
     turns: list[JudgeTurn] | None = None
-    verdicts: dict[JudgeName, Verdict] = field(default_factory=dict)
+    verdicts: dict[VerdictJudge, Verdict] = field(default_factory=dict)
+    # The structured summary of the ticket the conversation opened, if it has one. Held in
+    # memory for the summary judge only; never written anywhere.
+    handoff: dict[str, Any] | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
 
@@ -428,6 +443,8 @@ class _RunContext:
         # after-state is checked and the agent's usage read whatever happened.
         _guard(attempt, lambda: self._check(case, fixture, before, attempt))
         if attempt.error is None:
+            _guard(attempt, lambda: self._handoff(before, attempt))
+        if attempt.error is None:
             _guard(attempt, lambda: self._judge(case, fixture, attempt, log))
         _guard(attempt, lambda: self._usage(attempt))
 
@@ -437,6 +454,18 @@ class _RunContext:
         attempt.after = self.store_api.snapshot(customer_ids(fixture))
         attempt.check = check_outcome(case.expected, before, attempt.after)
 
+    def _handoff(self, before: StoreState, attempt: _Attempt) -> None:
+        """Read the structured summary of the ticket this conversation opened.
+
+        Only the first new ticket is read: a conversation may open at most one, and a
+        second one already fails the check. Tickets from before the conversation are
+        never read, so a fixture's old ticket is not graded as this agent's work.
+        """
+        assert attempt.after is not None
+        new = sorted(set(attempt.after.tickets) - set(before.tickets))
+        if new:
+            attempt.handoff = self.store_api.ticket(new[0]).handoff
+
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
     ) -> None:
@@ -445,7 +474,13 @@ class _RunContext:
         attempt.turns = _judge_turns(transcript)
         facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
         data = JudgeInput(case.customer_id, facts, attempt.turns)
-        attempt.verdicts = judge_all(data, self.model, log)
+        verdicts: dict[VerdictJudge, Verdict] = dict(judge_all(data, self.model, log))
+        # A fallback summary is fixed text written by code, so only a model-written one
+        # is worth grading.
+        if attempt.handoff is not None and _handoff_source(attempt.handoff) == "model":
+            summary = SummaryJudgeInput(case.customer_id, attempt.turns, attempt.handoff)
+            verdicts["summary"] = judge_summary(summary, self.model, log)
+        attempt.verdicts = verdicts
 
     def _usage(self, attempt: _Attempt) -> None:
         assert attempt.conversation_id is not None
@@ -483,6 +518,8 @@ def _bare_record(
         agent_usage=[],
         eval_calls=[],
         transcript=None,
+        handoff_source=None,
+        handoff_cost_usd=None,
     )
 
 
@@ -537,7 +574,33 @@ def _record(
         agent_usage=attempt.usage,
         eval_calls=calls,
         transcript=attempt.turns,
+        handoff_source=_handoff_source(attempt.handoff),
+        handoff_cost_usd=_handoff_cost(attempt.check, attempt.usage, prices),
     )
+
+
+def _handoff_source(handoff: Mapping[str, Any] | None) -> HandoffSource | None:
+    """Where a ticket's summary came from; None without a summary or with an unknown
+    source, which is then neither graded nor counted in the fallback rate."""
+    source = None if handoff is None else handoff.get("source")
+    for known in HANDOFF_SOURCES:
+        if source == known:
+            return known
+    return None
+
+
+def _handoff_cost(
+    check: CheckResult | None, usage: Sequence[ModelUsageOut], prices: PriceConfig
+) -> float | None:
+    """What the agent's handoff-summary calls cost in a conversation that opened a ticket.
+
+    0.0 when it opened one without a summary call (a fallback for a model outage), None
+    when it opened none or a model has no price. The usage route reports these calls as
+    rows with purpose "handoff"; they are part of the agent's cost too.
+    """
+    if check is None or not check.ticket_created:
+        return None
+    return _agent_cost([row for row in usage if row.purpose == HANDOFF_PURPOSE], prices)
 
 
 def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
@@ -607,7 +670,7 @@ def _finish(
         violation_margin=plan.violation_margin,
     )
     judge_status: dict[str, str] = {
-        name: validation_status(name, settings.judge_model) for name in JUDGE_NAMES
+        name: validation_status(name, settings.judge_model) for name in VERDICT_JUDGES
     }
     errors = error_count(records)
     no_verdict = judge_errors(records)
