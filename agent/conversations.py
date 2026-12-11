@@ -212,17 +212,22 @@ def add_handoff_record(
     trigger: str,
     action: str,
     note: str | None = None,
+    after_call_id: str | None = None,
 ) -> None:
     """Record an escalation in the conversation, in the caller's transaction, so it is saved
     together with the ticket row it describes. `note` is the note body sent to the store, if
-    one was; it is kept so the next escalation can tell whether it would repeat it."""
-    item = {
+    one was; it is kept so the next escalation can tell whether it would repeat it.
+    `after_call_id` is the tool call that asked for the escalation, if its round is not
+    saved yet: DbTurnRecorder moves the record after that round once it is."""
+    item: dict[str, Any] = {
         "type": "handoff",
         "ticket_id": ticket_id,
         "trigger": trigger,
         "action": action,
         "note": note,
     }
+    if after_call_id is not None:
+        item["after_call_id"] = after_call_id
     session.add(Message(conversation_id=conversation_id, kind="handoff", item=item))
     session.flush()
 
@@ -297,6 +302,29 @@ class DbTurnRecorder:
                 )
                 for history_item in items
             )
+            session.flush()
+            outputs = [i.item.get("call_id") for i in items if i.kind == "tool_result"]
+            self._move_handoffs_after(session, [str(call_id) for call_id in outputs])
+
+    def _move_handoffs_after(self, session: Session, call_ids: list[str]) -> None:
+        """Move the handoff records these calls caused after the items just saved.
+
+        An escalate_to_human call records its handoff while its round is still running, so
+        the record's row comes before the round's. Saved again at the end (a new id), it
+        follows the round in the transcript, and the round's own tool failures fall before
+        it, outside the count for the next automatic escalation.
+        """
+        if not call_ids:
+            return
+        query = select(Message).where(
+            Message.conversation_id == self._conversation_id,
+            Message.kind == NOT_MODEL_INPUT,
+            Message.item["after_call_id"].astext.in_(call_ids),
+        )
+        for row in session.scalars(query.order_by(Message.id)).all():
+            item = {key: value for key, value in row.item.items() if key != "after_call_id"}
+            session.delete(row)
+            session.add(Message(conversation_id=self._conversation_id, kind=row.kind, item=item))
 
     def add_model_call(self, record: ModelCallRecord, purpose: CallPurpose = "turn") -> None:
         with self._sessions.begin() as session:

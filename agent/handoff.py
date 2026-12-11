@@ -516,6 +516,36 @@ def _storable(value: Any) -> Any:
     return value
 
 
+@dataclass(frozen=True)
+class _Escalation:
+    """One escalation as it is filed: the request, its checked reason code, and the id of
+    the escalate_to_human call that asked for it if that call is still running."""
+
+    request: EscalationRequest
+    reason: str
+    after_call_id: str | None
+
+    @property
+    def trigger(self) -> EscalationTrigger:
+        return self.request.trigger
+
+
+def _running_escalation(pending: Sequence[dict[str, Any]]) -> str | None:
+    """The call id of the escalate_to_human call in progress: the round's first such call
+    that has no output yet. None for an escalation no tool call asked for."""
+    done = {item.get("call_id") for item in pending if item.get("type") == "function_call_output"}
+    return next(
+        (
+            item.get("call_id")
+            for item in pending
+            if item.get("type") == "function_call"
+            and item.get("name") == ESCALATE_TO_HUMAN.name
+            and item.get("call_id") not in done
+        ),
+        None,
+    )
+
+
 # The conversation's handoff
 
 
@@ -603,27 +633,25 @@ class ConversationHandoff:
         """Add a note to the open ticket, or open one. Raises StoreUnavailable, StoreNotFound
         or StoreConflict when the store refuses, and then nothing is saved; raises the
         database error if a ticket the store opened could not be recorded (logged)."""
-        reason = ticket_reason(request)
+        asked = _Escalation(request, ticket_reason(request), _running_escalation(pending))
         if self.is_escalated():
             with self._sessions.begin() as session:
                 lock_conversation(session, self._conversation_id)
-                noted = self._note_open_ticket(session, request, reason)
+                noted = self._note_open_ticket(session, asked)
             if noted is not None:
                 return noted
             # A person closed the ticket since the last sync, so a new one is needed.
         # Written before the lock is taken: the summary call can take seconds.
         stored = self._summary(request, pending)
-        return self._create(request, reason, stored, pending)
+        return self._create(asked, stored, pending)
 
-    def _note_open_ticket(
-        self, session: Session, request: EscalationRequest, reason: str
-    ) -> EscalationResult | None:
+    def _note_open_ticket(self, session: Session, asked: _Escalation) -> EscalationResult | None:
         """Note the conversation's open ticket. None if there is no open ticket to note,
         including one the store says was closed, whose row is then closed here."""
         row = open_ticket(session, self._conversation_id)
         if row is None:
             return None
-        body = self._new_note(session, row.ticket_id, note_body(request.trigger, reason))
+        body = self._new_note(session, row.ticket_id, note_body(asked.trigger, asked.reason))
         if body is not None:
             sent = self._add_note(row.ticket_id, body)
             if sent == "closed":
@@ -631,7 +659,7 @@ class ConversationHandoff:
                 return None
             if sent == "full":
                 body = None
-        return self._record(session, row.ticket_id, request.trigger, "noted", note=body)
+        return self._record(session, row.ticket_id, asked, "noted", note=body)
 
     def _new_note(self, session: Session, ticket_id: int, body: str) -> str | None:
         """`body`, or None if it should not be sent: at most one note per turn, and never the
@@ -644,11 +672,7 @@ class ConversationHandoff:
         return body
 
     def _create(
-        self,
-        request: EscalationRequest,
-        reason: str,
-        stored: StoredHandoff,
-        pending: Sequence[dict[str, Any]],
+        self, asked: _Escalation, stored: StoredHandoff, pending: Sequence[dict[str, Any]]
     ) -> EscalationResult:
         """Open a ticket with the conversation locked, so that a concurrent escalation waits
         and then notes this one's ticket. If another escalation opened one while the summary
@@ -661,48 +685,48 @@ class ConversationHandoff:
         try:
             with self._sessions.begin() as session:
                 lock_conversation(session, self._conversation_id)
-                noted = self._note_open_ticket(session, request, reason)
+                noted = self._note_open_ticket(session, asked)
                 if noted is not None:
                     return noted
                 saved, in_progress = self._entries(session, pending)
                 ticket_id = self._store.create_ticket(
                     customer_id=self._customer_id,
-                    order_id=request.order_id,
-                    reason=reason,
+                    order_id=asked.request.order_id,
+                    reason=asked.reason,
                     summary=render_summary(stored),
                     handoff=stored.model_dump(mode="json"),
                     transcript=ticket_transcript([*saved, *in_progress]),
                 ).id
-                result = self._save_ticket(session, ticket_id, request.trigger)
+                result = self._save_ticket(session, ticket_id, asked)
         except SQLAlchemyError:
             if ticket_id is None:
                 raise
-            result = self._save_ticket_again(ticket_id, request.trigger)
+            result = self._save_ticket_again(ticket_id, asked)
         logger.info(
             "Conversation %d escalated (%s): ticket %d, summary by %s",
             self._conversation_id,
-            request.trigger,
+            asked.trigger,
             result.ticket_id,
             stored.source,
         )
         return result
 
     def _save_ticket(
-        self, session: Session, ticket_id: int, trigger: EscalationTrigger
+        self, session: Session, ticket_id: int, asked: _Escalation
     ) -> EscalationResult:
         """The open-ticket row, which makes the conversation escalated, and its handoff
         entry, saved together."""
         add_ticket_row(session, self._conversation_id, ticket_id)
-        return self._record(session, ticket_id, trigger, "created")
+        return self._record(session, ticket_id, asked, "created")
 
-    def _save_ticket_again(self, ticket_id: int, trigger: EscalationTrigger) -> EscalationResult:
+    def _save_ticket_again(self, ticket_id: int, asked: _Escalation) -> EscalationResult:
         """The second and last try at saving a ticket the store has already opened. If it
         fails too, the ticket id is logged as an error for someone to link by hand, with no
         customer text, and the error is raised."""
         try:
             with self._sessions.begin() as session:
                 lock_conversation(session, self._conversation_id)
-                return self._save_ticket(session, ticket_id, trigger)
+                return self._save_ticket(session, ticket_id, asked)
         except SQLAlchemyError as error:
             logger.error(
                 "Store ticket %d was opened for conversation %d but could not be recorded "
@@ -717,18 +741,24 @@ class ConversationHandoff:
         self,
         session: Session,
         ticket_id: int,
-        trigger: EscalationTrigger,
+        asked: _Escalation,
         action: Literal["created", "noted"],
         note: str | None = None,
     ) -> EscalationResult:
-        """Save the escalation as a "handoff" entry of the transcript, and return it."""
+        """Save the escalation as a "handoff" entry of the transcript, and return it.
+
+        It is saved now, in the same transaction as the ticket row, so the next escalation
+        sees it at once. When a tool call asked for it, the recorder later moves it after
+        the round with that call's result, so the transcript shows cause before effect.
+        """
         add_handoff_record(
             session,
             self._conversation_id,
             ticket_id=ticket_id,
-            trigger=trigger,
+            trigger=asked.trigger,
             action=action,
             note=note,
+            after_call_id=asked.after_call_id,
         )
         return EscalationResult(ticket_id=ticket_id, action=action)
 
