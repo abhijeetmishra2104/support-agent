@@ -144,6 +144,9 @@ def test_reset_replaces_data_loaded_with_admin_load(client: TestClient) -> None:
 
 
 def test_first_new_ids_after_reset_are_the_same_every_time(client: TestClient) -> None:
+    # Except ticket ids (smoke finding S4): a store ticket id is a reference the agent keeps,
+    # so a reset never hands one out again. The first ticket in a fresh store is still 1,
+    # and the one after the next reset comes after it.
     def new_ids() -> tuple[int, int]:
         seeded = reset(client)
         refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
@@ -155,9 +158,11 @@ def test_first_new_ids_after_reset_are_the_same_every_time(client: TestClient) -
         return refund_id, ticket_id
 
     first = new_ids()
+    second = new_ids()
 
-    assert new_ids() == first
+    assert second[0] == first[0]
     assert first[1] == 1
+    assert second[1] > first[1]
 
 
 @pytest.mark.parametrize("order_id", list(SCENARIOS))

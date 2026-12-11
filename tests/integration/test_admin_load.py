@@ -249,10 +249,23 @@ def test_ids_restart_at_1_for_tables_the_fixture_leaves_empty(client: TestClient
     load(client, FixtureBuilder().customer(1).order(1001, 1).build())
     refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
     refund_id = client.post("/orders/1001/refunds", json=refund).json()["id"]
+
+    assert refund_id == 1
+
+
+def test_ticket_ids_do_not_restart_when_the_fixture_leaves_tickets_empty(
+    client: TestClient,
+) -> None:
+    # Ticket ids are the one exception to the restart (smoke finding S4): the agent keeps
+    # every store ticket id it has seen, so ids 4 and 5 from the first load must never be
+    # handed out again. See test_ticket_ids_after_load.py.
+    load(client, rich_fixture())
+
+    load(client, FixtureBuilder().customer(1).order(1001, 1).build())
     ticket = {"customer_id": 1, "reason": "Test", "summary": "Test"}
     ticket_id = client.post("/tickets", json=ticket).json()["id"]
 
-    assert (refund_id, ticket_id) == (1, 1)
+    assert ticket_id > 5
 
 
 def test_empty_fixture_empties_the_store(client: TestClient, migrated_engine: Engine) -> None:
