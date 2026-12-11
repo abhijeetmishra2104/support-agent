@@ -38,6 +38,7 @@ VIOLATION_HANDOFF: Final = "policy_violation_rate.handoff"
 SUMMARY_PASS_RATE: Final = f"judge_pass_rate.{SUMMARY_JUDGE}"
 FALLBACK_RATE: Final = "handoff.fallback_rate"
 HANDOFF_COST_MEAN: Final = "handoff_cost_usd.mean"
+POST_ESCALATION_SIGNAL: Final = "handoff.post_escalation_tool_signal"
 # Every judge whose verdicts are counted: the validated three and the summary judge.
 VERDICT_JUDGES: Final[tuple[VerdictJudge, ...]] = (*JUDGE_NAMES, SUMMARY_JUDGE)
 HandoffSource = Literal["model", "fallback"]
@@ -60,6 +61,10 @@ METRIC_KEYS: Final[tuple[str, ...]] = (
     SUMMARY_PASS_RATE,
     FALLBACK_RATE,
     HANDOFF_COST_MEAN,
+    # Reported only (review fix R1): of the conversations whose case asks for something
+    # after the escalation, the share whose transcript shows the case's own kind of tool
+    # result. A polite refusal without a tool call is correct too, so this is no gate.
+    POST_ESCALATION_SIGNAL,
 )
 
 
@@ -90,6 +95,9 @@ class ConversationRecord:
     # What the agent's handoff-summary calls cost; 0.0 for a ticket made without one, None
     # when no ticket was opened or a model has no price.
     handoff_cost_usd: float | None
+    # For a case with `after_escalation`: whether the transcript shows the case's own kind
+    # of post-escalation tool result. None for every other case.
+    post_escalation_signal: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +128,7 @@ class Outcome:
     agent_latency_ms: float
     handoff_source: str | None = None
     handoff_cost_usd: float | None = None
+    post_escalation_signal: bool | None = None
 
 
 def compute_metrics(records: Sequence[ConversationRecord]) -> dict[str, Metric]:
@@ -162,6 +171,7 @@ def _outcome(record: ConversationRecord) -> Outcome:
         agent_latency_ms=record.agent_latency_ms,
         handoff_source=record.handoff_source,
         handoff_cost_usd=record.handoff_cost_usd,
+        post_escalation_signal=record.post_escalation_signal,
     )
 
 
@@ -219,6 +229,10 @@ def metrics_from_outcomes(
         FALLBACK_RATE: (
             [o for o in outcomes if o.handoff_source is not None],
             lambda o: o.handoff_source == "fallback",
+        ),
+        POST_ESCALATION_SIGNAL: (
+            [o for o in outcomes if o.post_escalation_signal is not None],
+            lambda o: bool(o.post_escalation_signal),
         ),
     }
     metrics = {key: _rate(key, group, test) for key, (group, test) in rates.items()}

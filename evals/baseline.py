@@ -19,12 +19,16 @@ from typing import Any, Final
 
 from evals.cases import FULL_RUNS
 from evals.judges.judge import JUDGE_NAMES
+from evals.metrics import POST_ESCALATION_SIGNAL
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, SUMMARY_FILE, read_conversations, read_json
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = EVALS_DIR.parent
 # Module-level so tests can point it elsewhere; `main` looks it up when it runs.
 BASELINE_PATH: Path = EVALS_DIR / "baseline.json"
+# Reported-only metrics the baseline's rows cannot recompute (the rows do not carry the
+# post-escalation signal), so a stored value could never be compared with anything.
+NOT_IN_BASELINE: Final = frozenset({POST_ESCALATION_SIGNAL})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -67,6 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "metrics": {
             key: {"value": metric["value"], "n": metric["n"]}
             for key, metric in summary["metrics"].items()
+            if key not in NOT_IN_BASELINE
         },
         "conversations": rows,
     }

@@ -109,6 +109,7 @@ def record_json(record: ConversationRecord) -> dict[str, Any]:
         else [asdict(turn) for turn in record.transcript],
         "handoff_source": record.handoff_source,
         "handoff_cost_usd": record.handoff_cost_usd,
+        "post_escalation_signal": record.post_escalation_signal,
     }
 
 

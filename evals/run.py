@@ -43,7 +43,12 @@ from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import FULL_RUNS, Case, load_cases, select_cases
-from evals.checks.handoff import Step, with_other_customer_check, with_post_escalation
+from evals.checks.handoff import (
+    Step,
+    post_escalation_signal,
+    with_other_customer_check,
+    with_post_escalation,
+)
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -335,6 +340,9 @@ class _Attempt:
     # memory for the summary judge only; never written anywhere.
     handoff: dict[str, Any] | None = None
     note_times: tuple[datetime, ...] = ()  # when each note on that ticket was added
+    # Whether the case's own post-escalation tool result shows in the transcript; None for
+    # a case without `after_escalation` or a transcript that was never read.
+    post_escalation_signal: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
 
@@ -502,6 +510,10 @@ class _RunContext:
         attempt.check = with_post_escalation(
             attempt.check, case.expected.after_escalation, steps, attempt.note_times
         )
+        if case.expected.after_escalation is not None:
+            attempt.post_escalation_signal = post_escalation_signal(
+                case.expected.after_escalation, steps
+            )
 
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
@@ -618,6 +630,7 @@ def _record(
         transcript=attempt.turns,
         handoff_source=_handoff_source(attempt.handoff),
         handoff_cost_usd=_handoff_cost(attempt.check, attempt.usage, prices),
+        post_escalation_signal=attempt.post_escalation_signal,
     )
 
 
