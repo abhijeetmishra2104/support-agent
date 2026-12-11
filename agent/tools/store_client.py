@@ -80,6 +80,13 @@ def validate_id(value: object) -> int:
     return value
 
 
+def _validate_amount(value: object) -> int:
+    """A refund amount the store can take: a real int of cents from 1 to INTEGER's maximum."""
+    if type(value) is not int or not 1 <= value <= MAX_DB_INT:
+        raise ValueError("a refund amount must be a whole number of cents from 1 to 2147483647")
+    return value
+
+
 def _require_allowed(
     allowed: object, action: Action, order_id: int, amount_cents: int | None
 ) -> None:
@@ -134,8 +141,7 @@ class StoreClient:
         _require_allowed(allowed, "refund", order_id, amount_cents)
         path = f"/orders/{validate_id(order_id)}/refunds"
         body = {
-            # The same bounds as an id: a whole number from 1 to the INTEGER maximum.
-            "amount_cents": validate_id(amount_cents),
+            "amount_cents": _validate_amount(amount_cents),
             "reason": reason,
             "approved_by": AGENT_APPROVER,
         }
