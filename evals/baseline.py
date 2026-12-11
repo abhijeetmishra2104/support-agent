@@ -1,9 +1,13 @@
 """`python -m evals.baseline <results-dir>`: write `evals/baseline.json` from a finished run.
 
 Run it only after the user has seen a full run's results and approved them as the new
-baseline, and record why in docs/adr/. The baseline keeps the headline metrics and one row
-per conversation, so later runs recompute it over exactly the cases they ran; it never
-keeps transcripts, verdict reasons or check text.
+baseline, and record why in docs/adr/. Only a full run (every case, three runs, no
+infrastructure error) is accepted, because a baseline built from less would make later
+full runs look better or worse than they are; `--allow-partial` overrides that on purpose.
+
+The baseline keeps the headline metrics and one row per conversation, so later runs
+recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons
+or check text.
 """
 
 import argparse
@@ -15,6 +19,7 @@ from typing import Any, Final
 
 from evals.judges.judge import JUDGE_NAMES
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, SUMMARY_FILE, read_conversations, read_json
+from evals.run import DEFAULT_RUNS
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = EVALS_DIR.parent
@@ -28,6 +33,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Write evals/baseline.json from a results folder (after approval).",
     )
     parser.add_argument("results_dir", type=Path, help="e.g. evals/results/20261211T120000Z")
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="accept a smoke run, fewer runs, or a run with errors",
+    )
     args = parser.parse_args(argv)
 
     folder: Path = args.results_dir
@@ -38,11 +48,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     run = read_json(folder / RUN_FILE)
     summary = read_json(folder / SUMMARY_FILE)
-    rows = [_row(line) for line in read_conversations(folder)]
-    if run.get("subset") != "all":
-        print("Note: this results folder is not from a full run.")
-    if summary.get("error_count"):
-        print(f"Note: {summary['error_count']} conversation(s) in this run had errors.")
+    lines = read_conversations(folder)
+    gaps = _partial_reasons(run, summary, lines)
+    if gaps and not args.allow_partial:
+        print(f"Not a full run ({'; '.join(gaps)}), so no baseline was written.")
+        print("Pass --allow-partial to write one anyway.")
+        return 2
+    for gap in gaps:
+        print(f"Note: {gap}.")
+    rows = [_row(line) for line in lines]
     baseline = {
         "created_at": datetime.now(UTC).isoformat(),
         "results_dir": _display_path(folder),
@@ -59,6 +73,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     BASELINE_PATH.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {BASELINE_PATH} from {len(rows)} conversations.")
     return 0
+
+
+def _partial_reasons(
+    run: Mapping[str, Any], summary: Mapping[str, Any], lines: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """Why this results folder is not a full run; empty when it is one."""
+    reasons: list[str] = []
+    if run.get("subset") != "all":
+        reasons.append(f"subset {run.get('subset')!r}, not 'all'")
+    if run.get("runs") != DEFAULT_RUNS["all"]:
+        reasons.append(f"{run.get('runs')} run(s), not {DEFAULT_RUNS['all']}")
+    errors = sum(1 for line in lines if line.get("status") != "ok")
+    if errors:
+        reasons.append(f"{errors} conversation(s) had infrastructure errors")
+    if summary.get("stopped_early"):
+        reasons.append("the run stopped early")
+    return reasons
 
 
 def _row(line: Mapping[str, Any]) -> dict[str, Any]:
