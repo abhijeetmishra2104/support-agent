@@ -18,8 +18,8 @@ escalation adds a note to the open ticket rather than opening another.
 import json
 import logging
 import re
-from collections.abc import Callable, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -528,6 +528,16 @@ class ConversationHandoff:
 
     def is_escalated(self) -> bool:
         return self.open_ticket_id() is not None
+
+    @contextmanager
+    def write_guard(self) -> Iterator[bool]:
+        """Hold the conversation's row lock, the one escalate() takes to open a ticket, from
+        a write tool's escalated check to the end of its store write. An escalation that
+        starts meanwhile waits; a write that starts during an escalation waits, then sees
+        the ticket."""
+        with self._sessions.begin() as session:
+            lock_conversation(session, self._conversation_id)
+            yield open_ticket(session, self._conversation_id) is not None
 
     def sync(self) -> None:
         """Close the open ticket row if the store says a person closed the ticket.

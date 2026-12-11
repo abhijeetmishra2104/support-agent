@@ -5,7 +5,8 @@ registered, the arguments must be one JSON object of bounded size, and each hand
 validates its own fields. Every outcome, including a crash, becomes a ToolResult.
 
 While a person has the case, tools that change an order are refused here, in code, before
-anything else about the call is looked at.
+anything else about the call is looked at. A write that is allowed runs holding the lock
+escalations take, so the conversation cannot be escalated halfway through it.
 """
 
 import json
@@ -21,6 +22,7 @@ from agent.tools.base import (
     Tool,
     ToolContext,
     ToolResult,
+    write_guard,
 )
 from agent.tools.customers import GET_CUSTOMER
 from agent.tools.orders import GET_ORDER, LIST_ORDERS
@@ -53,19 +55,26 @@ def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
     if tool is None:
         return UNKNOWN_TOOL
     try:
+        if not tool.writes:
+            return _call(tool, arguments, context)
         # Before the arguments are even parsed: an escalated conversation gets the same
         # answer for every write, and the store is never asked. If the state cannot be
         # read, the exception below makes it TOOL_FAILED, so the write fails closed.
-        if tool.writes and context.escalator.is_escalated():
-            return CASE_WITH_HUMAN
-        parsed = _parse_arguments(arguments)
-        if parsed is None:
-            return INVALID_ARGUMENTS
-        return tool.handler(parsed, context)
+        with write_guard(context.escalator) as escalated:
+            if escalated:
+                return CASE_WITH_HUMAN
+            return _call(tool, arguments, context)
     except Exception:
         # The model gets a fixed message; the traceback goes to the log for us.
         logger.warning("Tool %s failed unexpectedly", tool.name, exc_info=True)
         return TOOL_FAILED
+
+
+def _call(tool: Tool, arguments: str, context: ToolContext) -> ToolResult:
+    parsed = _parse_arguments(arguments)
+    if parsed is None:
+        return INVALID_ARGUMENTS
+    return tool.handler(parsed, context)
 
 
 def _parse_arguments(arguments: str) -> dict[str, Any] | None:
