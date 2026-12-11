@@ -16,8 +16,9 @@ OpenAI.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -367,3 +368,78 @@ def test_unreadable_validation_file_is_not_yet_validated(tmp_path: Path) -> None
     path.write_text("{not json", encoding="utf-8")
 
     assert NOT_YET in validation_status("promises", JUDGE_MODEL, path)
+
+
+# Every judge call is logged (review fix F4)
+#
+# The per-call line (model, tokens, latency) is an INFO record from the agent's loggers,
+# which Python drops unless something turns it on. The fixture puts the "agent" loggers
+# back to their defaults, so the records below appear only if validate_judges itself
+# turns that logging on, whatever earlier tests did.
+
+
+@pytest.fixture
+def default_agent_logging() -> Iterator[None]:
+    loggers = [logging.getLogger(name) for name in ("agent", "agent.llm")]
+    saved = [(logger, logger.level, list(logger.handlers)) for logger in loggers]
+    for logger in loggers:
+        logger.setLevel(logging.NOTSET)
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+    yield
+    for logger, level, handlers in saved:
+        for handler in list(logger.handlers):
+            if handler not in handlers:
+                logger.removeHandler(handler)
+        for handler in handlers:
+            if handler not in logger.handlers:
+                logger.addHandler(handler)
+        logger.setLevel(level)
+
+
+def _model_call_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage().startswith("model call ")]
+
+
+@pytest.mark.usefixtures("default_agent_logging")
+def test_every_judge_call_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    setup = _setup(monkeypatch, tmp_path)
+
+    _run(["--yes"], capsys)
+
+    records = _model_call_records(caplog)
+    assert len(records) == setup.model.calls == LABEL_COUNT + PROMISES_LABELLED
+    assert all(f"model={JUDGE_MODEL}" in r.getMessage() for r in records)
+
+
+@pytest.mark.usefixtures("default_agent_logging")
+def test_failed_judge_calls_are_logged_too(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    setup = _setup(monkeypatch, tmp_path, model=RoleModel(JUDGE_MODEL, verdict_text="not json"))
+
+    _run(["--yes"], capsys)
+
+    assert len(_model_call_records(caplog)) == setup.model.calls
+
+
+@pytest.mark.usefixtures("default_agent_logging")
+def test_dry_run_logs_no_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _setup(monkeypatch, tmp_path)
+
+    _run([], capsys)
+
+    assert _model_call_records(caplog) == []

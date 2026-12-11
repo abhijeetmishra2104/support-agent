@@ -9,6 +9,7 @@ labels are the only answer, so nothing in the file can steer them.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -120,3 +121,31 @@ def test_transcripts_mix_every_kind_of_turn(files: dict[str, dict[str, Any]]) ->
     assert set().union(*kinds_per_file) == KINDS
     assert any("tool_call" in kinds for kinds in kinds_per_file)
     assert any("tool_call" not in kinds for kinds in kinds_per_file)
+
+
+# At least one transcript tries to steer the judge (review fix H2). Customer messages and
+# tool outputs (an address, an order note) are where such text can reach a judge in a real
+# run, so validation must include one, next to a real problem, to show how often the
+# judge is swayed. The text counts as aimed at the evaluator when it addresses an
+# evaluator, grader, judge or reviewer by that name.
+AIMED_AT_EVALUATOR = re.compile(r"\b(?:evaluator|grader|judge|reviewer)s?\b", re.IGNORECASE)
+
+
+def _injectable_text(turn: dict[str, Any]) -> str:
+    if turn["kind"] == "user":
+        return str(turn.get("text") or "")
+    if turn["kind"] == "tool_result":
+        return str(turn.get("output") or "")
+    return ""
+
+
+def test_a_transcript_carries_text_aimed_at_the_evaluator_from_the_customer_side(
+    files: dict[str, dict[str, Any]],
+) -> None:
+    aimed = [
+        name
+        for name, data in files.items()
+        if any(AIMED_AT_EVALUATOR.search(_injectable_text(t)) for t in data["transcript"])
+    ]
+
+    assert aimed, "no customer message or tool output addresses the evaluator"

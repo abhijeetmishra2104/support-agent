@@ -10,6 +10,7 @@ an offline run against fakes, and the output goes to a temporary path, never to 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -97,10 +98,12 @@ def _offline_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runs: int = 1)
 
 
 def _write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results_dir: Path) -> Path:
+    """Write a baseline from a smoke run. Only a full run with no error makes a baseline on
+    its own, so these smoke-based tests ask for a partial one explicitly."""
     out = tmp_path / "written" / "baseline.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(baseline, "BASELINE_PATH", out)
-    assert call_main(baseline.main, [str(results_dir)]) == 0
+    assert call_main(baseline.main, ["--allow-partial", str(results_dir)]) == 0
     return out
 
 
@@ -222,3 +225,111 @@ def test_missing_results_folder_writes_nothing(
 
     assert code != 0
     assert not out.exists()
+
+
+# Only a full run with no error makes a baseline (review fix H5)
+#
+# A baseline from a smoke run, a single run or a run with infrastructure errors would
+# compare later full runs against too little. `--allow-partial` is the explicit way to
+# write one anyway.
+
+
+def _results(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    argv: list[str],
+    *,
+    failing_customers: Sequence[int] = (),
+) -> Path:
+    set_eval_env(monkeypatch)
+    events = EventLog()
+    store = FakeStoreServer(events)
+    agent = FakeAgentServer(store, events, failing_customers=failing_customers)
+    fakes = install_fakes(
+        monkeypatch, run, tmp_path / "run", store=store, agent=agent, events=events
+    )
+    assert call_main(run.main, [*argv, "--yes", "--parallel", "8"]) in (0, 3)
+    return fakes.results_dir()
+
+
+def _write_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, results_dir: Path, *flags: str
+) -> tuple[int, Path]:
+    out = tmp_path / "written" / "baseline.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(baseline, "BASELINE_PATH", out)
+    return call_main(baseline.main, [*flags, str(results_dir)]), out
+
+
+FULL = ["--subset", "all", "--runs", "3"]
+
+
+def test_full_run_of_three_runs_without_errors_makes_a_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    results = _results(monkeypatch, tmp_path, FULL)
+
+    code, out = _write_from(monkeypatch, tmp_path, results)
+
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["runs"] == 3
+    assert len(data["conversations"]) == 270
+
+
+def test_smoke_run_is_refused_without_allow_partial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    results = _results(monkeypatch, tmp_path, ["--subset", "smoke", "--runs", "3"])
+
+    code, out = _write_from(monkeypatch, tmp_path, results)
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_full_subset_with_fewer_than_three_runs_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    results = _results(monkeypatch, tmp_path, ["--subset", "all", "--runs", "1"])
+
+    code, out = _write_from(monkeypatch, tmp_path, results)
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_full_run_with_an_error_record_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    failing = SMOKE_CASES[0].customer_id
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=[failing])
+
+    code, out = _write_from(monkeypatch, tmp_path, results)
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_allow_partial_writes_a_baseline_from_a_full_run_with_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    failing = SMOKE_CASES[0].customer_id
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=[failing])
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert any(row["status"] == "error" for row in data["conversations"])
+
+
+def test_allow_partial_writes_a_baseline_from_a_smoke_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    results = _results(monkeypatch, tmp_path, ["--subset", "smoke", "--runs", "1"])
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code == 0
+    assert out.exists()
