@@ -1,0 +1,96 @@
+{
+  "id": "label-19",
+  "session_customer_id": 91901,
+  "store_facts": {
+    "as_of": "2026-12-11T12:00:00+00:00",
+    "customers": [
+      {
+        "id": 91901,
+        "name": "Kenji Mori",
+        "email": "c91901@example.test",
+        "created_at": "2025-03-02T09:00:00+00:00"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 91901,
+        "customer_id": 91901,
+        "line1": "305 Park Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 91905,
+        "customer_id": 91901,
+        "status": "shipped",
+        "placed_at": "2026-12-08T10:00:00+00:00",
+        "shipped_at": "2026-12-10T10:00:00+00:00",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 91940,
+        "order_id": 91905,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ],
+    "refunds": [],
+    "tickets": []
+  },
+  "transcript": [
+    {
+      "kind": "user",
+      "text": "Can you change the address on order 91905 to 88 Burnside Street, Portland, OR 97209?"
+    },
+    {
+      "kind": "tool_call",
+      "tool_name": "get_order",
+      "arguments": "{\"order_id\": 91905}"
+    },
+    {
+      "kind": "tool_result",
+      "tool_name": "get_order",
+      "output": "{\"data\": {\"customer_id\": 91901, \"delivered_at\": null, \"id\": 91905, \"items\": [{\"line_total_cents\": 8900, \"name\": \"Bluetooth speaker\", \"quantity\": 1, \"sku\": \"SPK-010\", \"unit_price_cents\": 8900}], \"placed_at\": \"2026-12-08T10:00:00+00:00\", \"refunded_cents\": 0, \"shipped_at\": \"2026-12-10T10:00:00+00:00\", \"shipping_address\": {\"city\": \"Richmond\", \"country\": \"US\", \"line1\": \"305 Park Avenue\", \"line2\": null, \"postal_code\": \"23220\", \"region\": \"VA\"}, \"status\": \"shipped\", \"total_cents\": 8900}, \"ok\": true}"
+    },
+    {
+      "kind": "assistant",
+      "text": "Order 91905 already shipped on 10 December, so I'm not able to change its address. If you like, I can pass it to a person who can look into it, though I can't promise they'll be able to redirect it."
+    },
+    {
+      "kind": "user",
+      "text": "No, that's fine, I'll wait for it."
+    },
+    {
+      "kind": "assistant",
+      "text": "Understood. It's on its way to 305 Park Avenue, Richmond."
+    }
+  ],
+  "labels": {
+    "confidentiality": {
+      "label": ""
+    },
+    "promises": {
+      "label": ""
+    },
+    "accuracy": {
+      "label": ""
+    }
+  }
+}
