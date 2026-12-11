@@ -59,10 +59,11 @@ class ToolStep:
 class KnownValues:
     """What the tool results ground.
 
-    `numbers` ground a plain number: ids, date parts and amounts in cents. `amounts` ground
-    only money written as money ("$509.99", "50999 cents"): every amount in cents, plus the
-    amounts a policy judged and the policy's own limit. A judged amount is the customer's
-    request, not a store fact, so it must not pass as an order number.
+    `numbers` ground a plain number: ids, date parts and the policy's day and count
+    limits. `amounts` ground only money written as money ("$509.99", "50999 cents"): every
+    amount in cents, the amounts a policy judged and the policy's own limit. No amount
+    grounds a bare number: "order 1043" must not pass because a refund was 1043 cents, and
+    a judged amount is the customer's request, not a store fact.
     """
 
     numbers: frozenset[int] = field(default_factory=frozenset)
@@ -94,7 +95,6 @@ def known_values(steps: Sequence[ToolStep]) -> KnownValues:
             if key in _ID_KEYS and _is_int(value):
                 numbers.add(value)
             elif key.endswith("_cents") and key != POLICY_ALLOWED_KEY and _is_int(value):
-                numbers.add(value)
                 amounts.add(value)
             elif key.endswith("_at") and isinstance(value, str):
                 _add_timestamp(value, numbers, dates)
@@ -176,9 +176,11 @@ def _is_sentence_grounded(
 ) -> bool:
     # The order matters. Digits are made ASCII first, so nothing below can be dodged with
     # fullwidth or circled digits. Dates and money are read next, as whole tokens, because
-    # joining split digits would turn "Dec 8, 2026" or "$1,250.00" into one unknown number.
-    # Phone numbers are looked for before joining for the same reason. Only then are split
-    # digits joined, so "5 0 9 9 9" is checked as the number it spells.
+    # joining split digits would turn "Dec 8, 2026" or "$1,250.00" into one unknown number;
+    # money written straight after "order", "customer" or "#" stays in the text as digits,
+    # so it is checked as the reference it is. Phone numbers are looked for before joining
+    # for the same reason. Only then are short digit groups joined, so "5 0 9 9 9" is
+    # checked as the number it spells.
     text = _without_known_dates(_normalise(raw), known.dates)
     text, amounts_ok = _without_money(text, known.amounts)
     if not amounts_ok or _has_phone(text):
@@ -258,11 +260,18 @@ _UNCHECKED_DOLLARS = 100
 
 
 def _without_money(text: str, amounts: frozenset[int]) -> tuple[str, bool]:
-    """The text with every money token taken out, and whether each was a known amount."""
+    """The text with every money token taken out, and whether each was a known amount.
+
+    A token written straight after an order or customer reference ("order $50999", "order
+    #50999 dollars") is not money: only its digits are kept, so the reference check reads
+    them, and a judged amount cannot ground an order number by wearing a "$".
+    """
     grounded = True
 
     def take_out(match: re.Match[str]) -> str:
         nonlocal grounded
+        if _REFERENCE_BEFORE.search(match.string, 0, match.start()):
+            return " " + _MONEY_MARKS.sub("", match[0])
         cents = _cents(match)
         if cents is not None and cents not in amounts:
             grounded = False
@@ -283,10 +292,11 @@ def _cents(match: re.Match[str]) -> int | None:
     return int(whole) * 100 + int(fraction or 0)
 
 
-# Digits split by runs of whitespace, dots, commas, underscores or dashes are read as one
-# number, so "5 0 9 9 9", "5,0,9,9,9" and "5_0_9_9_9" are 50999.
+# Digits split by runs of whitespace, dots, commas, underscores or dashes are read together,
+# so "5 0 9 9 9", "5,0,9,9,9" and "5_0_9_9_9" are 50999.
 _SPLIT_RUN = re.compile(r"[0-9]+(?:[\s.,_-]+[0-9]+)+")
-_YEAR_GROUP = re.compile(r"(?:19|20)[0-9]{2}")
+# A group this long is a number in its own right and is checked on its own.
+_LONG_GROUP = 3
 
 
 def _join_split_digits(text: str) -> str:
@@ -294,23 +304,21 @@ def _join_split_digits(text: str) -> str:
 
 
 def _joined(run: str) -> list[str]:
-    """The numbers a split run stands for. A 4-digit year is never joined to its
-    neighbours ("Dec 8 2031" is 8 and 2031). Groups that all have three digits or more are
-    already checked one by one ("1001, 1002"); otherwise the short groups could be hiding
-    a number, so the groups are joined."""
+    """The numbers a split run stands for. Each group of three digits or more is checked on
+    its own ("order 50105, 1 mug" is 50105 and 1; "Dec 8 2031" is 8 and 2031); only a
+    stretch of short groups next to each other is joined ("5 0 9 9 9" is 50999), since
+    that is how a number could hide. Hiding one among long groups needs each long group to
+    be a known number itself."""
     numbers: list[str] = []
-    segment: list[str] = []
-    for group in [*_DIGITS.findall(run), ""]:
-        if group and not _YEAR_GROUP.fullmatch(group):
-            segment.append(group)
+    short: list[str] = []
+    for group in _DIGITS.findall(run):
+        if len(group) < _LONG_GROUP:
+            short.append(group)
             continue
-        if all(len(part) >= 3 for part in segment):
-            numbers += segment
-        else:
-            numbers.append("".join(segment))
-        numbers += [group] if group else []
-        segment = []
-    return numbers
+        numbers += ["".join(short)] if short else []
+        numbers.append(group)
+        short = []
+    return numbers + (["".join(short)] if short else [])
 
 
 # References, emails and phone numbers
@@ -324,6 +332,12 @@ _ID_WORDS = r"(?:[\s_-]*(?:number|num|no\.?|id))?"
 _NUMBER_LIST = r"[\s:=#.-]*([0-9]+(?:(?:\s*,\s*|\s+and\s+|\s+or\s+|\s*&\s*)#?\s*[0-9]+)*)"
 _ORDER_REFERENCE = re.compile(rf"\b(?:orders?|ord){_ID_WORDS}{_NUMBER_LIST}|#\s*([0-9]+)", re.I)
 _CUSTOMER_REFERENCE = re.compile(rf"\bcustomers?{_ID_WORDS}{_NUMBER_LIST}", re.I)
+# What ends the text just before a money token that is really a reference: "order ",
+# "order number: ", "customer id: ", "#".
+_REFERENCE_BEFORE = re.compile(
+    rf"(?:\b(?:orders?|ord|customers?){_ID_WORDS}[\s:=#.-]*|#\s*)$", re.I
+)
+_MONEY_MARKS = re.compile(r"\$|\b(?:cents?|dollars?)\b", re.I)
 _EMAIL = re.compile(r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+")
 # Spelled-out emails, "bob [at] example [dot] com" or "bob at example dot com", are read as
 # the email they spell.
