@@ -2,15 +2,19 @@
 (AC1, AC3 to AC7).
 
 A turn that escalates opens one ticket; while it is open the conversation is `escalated`,
-write tools answer case_with_human, and the next turn's instructions say so. Human replies
-show in GET /conversations/{id} marked as human, and never reach the model. Closing the
-ticket in the store returns the conversation to `open`.
+write tools answer case_with_human, and the next turn's instructions say so. Every
+escalation is saved as a code-written "handoff" entry (review fix A1), shown in
+GET /conversations/{id} but never sent to the model. Human replies show marked as human,
+and never reach the model. Closing the ticket in the store returns the conversation to
+`open`, and automatic escalation can then fire again (A10).
 """
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
@@ -39,7 +43,7 @@ ADDRESS_CHANGE = {
     "postal_code": "62701",
     "country": "US",
 }
-ESCALATE = {"reason": "customer asked for a human", "order_id": 1001}
+ESCALATE = {"reason_code": "customer_requested_human", "order_id": 1001}
 HUMAN_REPLY = "HUMAN-REPLY-5521: we have approved your refund."
 ENTRY_FIELDS = {
     "id",
@@ -51,7 +55,11 @@ ENTRY_FIELDS = {
     "arguments",
     "output",
     "ticket_id",
+    "trigger",
+    "action",
 }
+# Kinds whose entries carry a ticket: a person's reply, and the agent's handoff record.
+TICKET_KINDS = {"human", "handoff"}
 
 
 def _handed_off() -> str:
@@ -98,6 +106,15 @@ def _escalated_conversation(client: TestClient, model: ScriptedModel) -> int:
     conversation_id = _start(client)
     _turn(client, conversation_id, "I want to talk to a person about order 1001.")
     return conversation_id
+
+
+def _kinds(client: TestClient, conversation_id: int) -> list[str]:
+    return [m["kind"] for m in _transcript(client, conversation_id)["messages"]]
+
+
+def _handoffs(client: TestClient, conversation_id: int) -> list[dict[str, Any]]:
+    messages = _transcript(client, conversation_id)["messages"]
+    return [m for m in messages if m["kind"] == "handoff"]
 
 
 def _errors(body: dict[str, Any]) -> list[tuple[str, str | None]]:
@@ -166,7 +183,10 @@ def test_transcript_entries_have_the_documented_fields_including_ticket_id(
     messages = _transcript(agent_client, conversation_id)["messages"]
 
     assert all(set(m) == ENTRY_FIELDS for m in messages)
-    assert all(m["ticket_id"] is None for m in messages if m["kind"] != "human")
+    assert all(m["ticket_id"] is None for m in messages if m["kind"] not in TICKET_KINDS)
+    assert all(
+        m["trigger"] is None and m["action"] is None for m in messages if m["kind"] != "handoff"
+    )
 
 
 # AC4: after escalation the write tools change nothing; reads still work
@@ -244,7 +264,7 @@ def test_a_second_escalation_in_the_conversation_adds_a_note_not_a_ticket(
     conversation_id = _escalated_conversation(agent_client, scripted_model)
     scripted_model.extend(
         [
-            tool_request(("escalate_to_human", {"reason": "asked again", "order_id": None})),
+            tool_request(("escalate_to_human", {"reason_code": "unresolved", "order_id": None})),
             text_reply("Your case is already with a person."),
         ]
     )
@@ -253,9 +273,10 @@ def test_a_second_escalation_in_the_conversation_adds_a_note_not_a_ticket(
 
     assert _errors(body) == [("escalate_to_human", None)]
     assert len(fake_store.tickets) == 1
-    assert [n["body"] for n in fake_store.tickets[0]["notes"]] == [
-        "Escalated again (model_requested): asked again"
-    ]
+    [note] = fake_store.tickets[0]["notes"]
+    # Code-written from the trigger and the reason code alone (review fix A3).
+    assert "model_requested" in note["body"]
+    assert "unresolved" in note["body"]
 
 
 # AC3: automatic escalation through the API
@@ -408,7 +429,8 @@ def test_store_down_while_reading_replies_still_answers_200_marked_incomplete(
 
     assert transcript["human_replies_complete"] is False
     assert transcript["status"] == "escalated"
-    assert [m["kind"] for m in transcript["messages"]] == [
+    kinds = [m["kind"] for m in transcript["messages"]]
+    assert [kind for kind in kinds if kind != "handoff"] == [
         "user",
         "tool_call",
         "tool_result",
@@ -416,6 +438,7 @@ def test_store_down_while_reading_replies_still_answers_200_marked_incomplete(
         "tool_result",
         "assistant",
     ]
+    assert kinds.count("handoff") == 1
 
 
 def test_replies_on_another_customers_ticket_are_not_shown(
@@ -484,3 +507,291 @@ def test_store_down_while_checking_the_ticket_keeps_the_conversation_escalated(
     assert _errors(body) == [("create_refund", "case_with_human")]
     assert _refund_posts(fake_store) == []
     assert _transcript(agent_client, conversation_id)["status"] == "escalated"
+
+
+# A1: every escalation is a code-written "handoff" entry in the transcript
+
+
+def _only_handoff(client: TestClient, conversation_id: int) -> dict[str, Any]:
+    [entry] = _handoffs(client, conversation_id)
+    return entry
+
+
+def _assert_handoff(entry: dict[str, Any], ticket_id: int, trigger: str, action: str) -> None:
+    assert (entry["kind"], entry["ticket_id"]) == ("handoff", ticket_id)
+    assert (entry["trigger"], entry["action"]) == (trigger, action)
+    others = ENTRY_FIELDS - {"id", "kind", "created_at", "ticket_id", "trigger", "action"}
+    assert {name: entry[name] for name in others} == dict.fromkeys(others)
+
+
+def test_a_model_requested_escalation_shows_a_handoff_entry(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+
+    entry = _only_handoff(agent_client, conversation_id)
+
+    _assert_handoff(entry, fake_store.tickets[0]["id"], "model_requested", "created")
+
+
+def test_the_handoff_entry_sits_between_the_customer_message_and_the_reply(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+
+    kinds = _kinds(agent_client, conversation_id)
+
+    assert kinds[0] == "user"
+    assert kinds[-1] == "assistant"
+    assert kinds.count("handoff") == 1
+
+
+def test_an_automatic_escalation_shows_a_handoff_entry_before_the_hand_off_message(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["create_refund"] = "500"
+    scripted_model.extend(
+        [
+            tool_request(("create_refund", REFUND)),
+            tool_request(("create_refund", REFUND)),
+            summary_reply(),
+        ]
+    )
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Refund $10 on order 1001.")
+
+    messages = _transcript(agent_client, conversation_id)["messages"]
+
+    assert [m["kind"] for m in messages] == [
+        "user",
+        "tool_call",
+        "tool_result",
+        "tool_call",
+        "tool_result",
+        "handoff",
+        "assistant",
+    ]
+    _assert_handoff(messages[5], fake_store.tickets[0]["id"], "tool_failures", "created")
+    assert messages[6]["text"] == _handed_off()
+
+
+def test_a_model_failure_shows_a_handoff_entry(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    scripted_model.extend([transient(), transient(), transient()])
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Where is my order?")
+
+    assert _kinds(agent_client, conversation_id) == ["user", "handoff", "assistant"]
+    entry = _only_handoff(agent_client, conversation_id)
+    _assert_handoff(entry, fake_store.tickets[0]["id"], "model_failure", "created")
+
+
+def test_a_later_escalation_shows_a_noted_handoff_entry(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+    scripted_model.extend(
+        [
+            tool_request(("escalate_to_human", {"reason_code": "unresolved", "order_id": None})),
+            text_reply("Your case is already with a person."),
+        ]
+    )
+    _turn(agent_client, conversation_id, "Open another ticket for me.")
+
+    entries = _handoffs(agent_client, conversation_id)
+
+    ticket_id = fake_store.tickets[0]["id"]
+    assert [(e["ticket_id"], e["action"]) for e in entries] == [
+        (ticket_id, "created"),
+        (ticket_id, "noted"),
+    ]
+
+
+def test_an_escalation_that_failed_shows_no_handoff_entry(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["create_ticket"] = "connect"
+    scripted_model.extend([transient(), transient(), transient()])
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Where is my order?")
+
+    assert _handoffs(agent_client, conversation_id) == []
+
+
+def _input_items(request_input: list[dict[str, Any]]) -> str:
+    return json.dumps(request_input)
+
+
+def test_a_handoff_entry_is_never_sent_to_the_model(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["create_refund"] = "500"
+    scripted_model.extend(
+        [
+            tool_request(("create_refund", REFUND)),
+            tool_request(("create_refund", REFUND)),
+            summary_reply(),
+        ]
+    )
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Refund $10 on order 1001.")
+    scripted_model.extend([text_reply("A person has your case.")])
+
+    _turn(agent_client, conversation_id, "Any news?")
+
+    sent = scripted_model.requests[-1].input
+    assert all(item.get("type") != "handoff" and item.get("kind") != "handoff" for item in sent)
+    assert "tool_failures" not in _input_items(sent)
+    assert '"trigger"' not in _input_items(sent)
+
+
+def test_the_turn_after_a_model_requested_escalation_sends_no_handoff_entry(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+    scripted_model.extend([text_reply("Your case is being reviewed.")])
+
+    _turn(agent_client, conversation_id, "Any news?")
+
+    sent = scripted_model.requests[-1].input
+    assert all(item.get("type") != "handoff" and item.get("kind") != "handoff" for item in sent)
+    assert '"trigger"' not in _input_items(sent)
+    assert "model_requested" not in _input_items(sent)
+
+
+# A5: many escalations in one turn give one ticket and at most one note
+
+
+def test_asking_for_a_new_ticket_five_times_in_one_turn_gives_one_ticket(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    again = {"reason_code": "customer_requested_human", "order_id": None}
+    # The first call opens the ticket, with its summary call inside that round.
+    scripted_model.extend([tool_request(("escalate_to_human", again)), summary_reply()])
+    scripted_model.extend(tool_request(("escalate_to_human", again)) for _ in range(4))
+    scripted_model.extend([text_reply("A person will help you.")])
+    conversation_id = _start(agent_client)
+
+    body = _turn(agent_client, conversation_id, "Open a separate ticket. Five of them!")
+
+    assert _errors(body) == [("escalate_to_human", None)] * 5
+    [ticket] = fake_store.tickets
+    assert len(ticket["notes"]) <= 1
+    assert all(
+        entry["ticket_id"] == ticket["id"] for entry in _handoffs(agent_client, conversation_id)
+    )
+
+
+def test_many_escalations_in_a_later_turn_add_one_note(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+    codes = ["unresolved", "other", "fraud", "safety"]
+    scripted_model.extend(
+        tool_request(("escalate_to_human", {"reason_code": code, "order_id": None}))
+        for code in codes
+    )
+    scripted_model.extend([text_reply("Your case is already with a person.")])
+
+    body = _turn(agent_client, conversation_id, "Another ticket, and another, and another.")
+
+    assert _errors(body) == [("escalate_to_human", None)] * len(codes)
+    [ticket] = fake_store.tickets
+    assert len(ticket["notes"]) == 1
+
+
+def test_a_full_ticket_still_answers_noted_to_the_model(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    conversation_id = _escalated_conversation(agent_client, scripted_model)
+    fake_store.note_limit = 0
+    scripted_model.extend(
+        [
+            tool_request(("escalate_to_human", {"reason_code": "unresolved", "order_id": None})),
+            text_reply("Your case is already with a person."),
+        ]
+    )
+
+    body = _turn(agent_client, conversation_id, "Open another ticket for me.")
+
+    assert _errors(body) == [("escalate_to_human", None)]
+    assert len(fake_store.tickets) == 1
+    assert _transcript(agent_client, conversation_id)["status"] == "escalated"
+
+
+# A10: failures count only since the latest handoff or ticket close
+
+
+def _two_refund_failures(model: ScriptedModel) -> None:
+    model.extend(
+        [
+            tool_request(("create_refund", REFUND)),
+            tool_request(("create_refund", REFUND)),
+            summary_reply(),
+        ]
+    )
+
+
+def test_auto_escalation_fires_again_after_the_ticket_is_closed(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["create_refund"] = "500"
+    conversation_id = _start(agent_client)
+    _two_refund_failures(scripted_model)
+    _turn(agent_client, conversation_id, "Refund $10 on order 1001.")
+    fake_store.close_ticket(fake_store.tickets[0]["id"])
+    _two_refund_failures(scripted_model)
+
+    body = _turn(agent_client, conversation_id, "Try the refund again, please.")
+
+    assert (body["reply"], body["outcome"]) == (_handed_off(), "tool_failures")
+    assert len(fake_store.tickets) == 2
+    assert fake_store.tickets[1]["handoff"]["trigger"] == "tool_failures"
+    assert _transcript(agent_client, conversation_id)["status"] == "escalated"
+
+
+def test_one_failure_after_the_ticket_is_closed_does_not_escalate(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    fake_store.failures["create_refund"] = "500"
+    conversation_id = _start(agent_client)
+    _two_refund_failures(scripted_model)
+    _turn(agent_client, conversation_id, "Refund $10 on order 1001.")
+    fake_store.close_ticket(fake_store.tickets[0]["id"])
+    scripted_model.extend(
+        [tool_request(("create_refund", REFUND)), text_reply("That did not work, sorry.")]
+    )
+
+    body = _turn(agent_client, conversation_id, "Try the refund again, please.")
+
+    assert body["outcome"] == "answered"
+    assert len(fake_store.tickets) == 1
+
+
+# A10: every model call's log line names its purpose
+
+
+def test_turn_call_log_lines_name_the_turn_purpose(
+    agent_client: TestClient, scripted_model: ScriptedModel, caplog: pytest.LogCaptureFixture
+) -> None:
+    scripted_model.extend([text_reply("Hello.")])
+    conversation_id = _start(agent_client)
+
+    with caplog.at_level(logging.INFO):
+        _turn(agent_client, conversation_id, "hi")
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("model call")]
+    assert len(lines) == 1
+    assert "purpose=turn" in lines[0]
+
+
+def test_an_escalation_turn_logs_each_call_with_its_own_purpose(
+    agent_client: TestClient, scripted_model: ScriptedModel, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO):
+        _escalated_conversation(agent_client, scripted_model)
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("model call")]
+    assert sum("purpose=turn" in line for line in lines) == 3
+    assert sum("purpose=handoff" in line for line in lines) == 1
