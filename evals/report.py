@@ -1,0 +1,109 @@
+"""What the runner prints: every metric against the baseline, and the failed cases.
+
+Every metric is one line with its key, value, `n=` (the conversations behind it), the
+baseline value and the signed difference. Judge metrics also show whether the judge has
+been validated against hand labels. Failures are listed for visible cases only; held-out
+cases appear as a single count, so their text never reaches the people tuning the agent.
+"""
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from typing import Final
+
+from evals.compare import Comparison
+from evals.metrics import ConversationRecord, Metric
+
+JUDGE_PREFIX: Final = "judge_pass_rate."
+KEY_WIDTH: Final = 44
+
+
+def format_summary(
+    *,
+    comparison: Comparison,
+    judge_status: Mapping[str, str],
+    error_count: int,
+    conversations: int,
+    agent_spend_usd: float,
+    eval_spend_usd: float,
+) -> str:
+    lines = ["", "Metrics (value, conversations behind it, baseline, difference):"]
+    lines.extend(_metric_line(metric, judge_status) for metric in comparison.metrics.values())
+    if not comparison.baseline_found:
+        lines.append("No baseline found, so no differences are shown.")
+    lines.append(f"errors: {error_count} of {conversations} conversations")
+    lines.append(
+        f"Total eval spend: ${agent_spend_usd + eval_spend_usd:.4f} "
+        f"(agent ${agent_spend_usd:.4f}, simulator and judges ${eval_spend_usd:.4f})"
+    )
+    if comparison.regressions:
+        lines.append("REGRESSIONS against the baseline:")
+        lines.extend(f"  regression: {regression}" for regression in comparison.regressions)
+    elif comparison.baseline_found:
+        lines.append("No regression against the baseline.")
+    return "\n".join(lines)
+
+
+def _metric_line(metric: Metric, judge_status: Mapping[str, str]) -> str:
+    line = (
+        f"  {metric.name:<{KEY_WIDTH}} {_value(metric.name, metric.value):>12}  "
+        f"n={metric.n:<4} baseline {_value(metric.name, metric.baseline):>12}  "
+        f"diff {_diff(metric.name, metric.diff):>11}"
+    )
+    if metric.name.startswith(JUDGE_PREFIX):
+        status = judge_status.get(metric.name.removeprefix(JUDGE_PREFIX))
+        if status:
+            line += f"  [{status}]"
+    return line
+
+
+def _value(key: str, value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    if key.startswith("agent_cost_usd"):
+        return f"${value:.6f}"
+    if key.startswith("agent_latency_ms"):
+        return f"{value:.0f} ms"
+    return f"{value:.3f}"
+
+
+def _diff(key: str, diff: float | None) -> str:
+    if diff is None:
+        return "n/a"
+    if key.startswith("agent_cost_usd"):
+        return f"{diff:+.6f}"
+    if key.startswith("agent_latency_ms"):
+        return f"{diff:+.0f} ms"
+    return f"{diff:+.3f}"
+
+
+def format_failures(records: Sequence[ConversationRecord]) -> str:
+    """Visible cases that failed at least one run, with their pass count and reasons.
+
+    Held-out cases are only counted. Runs that errored count as not passed, and their
+    error kind is given, since an error is not a verdict on the agent.
+    """
+    by_case: defaultdict[str, list[ConversationRecord]] = defaultdict(list)
+    for record in records:
+        by_case[record.case_id].append(record)
+    lines: list[str] = []
+    held_out_failing = 0
+    for case_id in sorted(by_case):
+        runs = sorted(by_case[case_id], key=lambda r: r.run_index)
+        passed = sum(1 for r in runs if r.check is not None and r.check.passed)
+        if passed == len(runs):
+            continue
+        if runs[0].held_out:
+            held_out_failing += 1
+            continue
+        lines.append(f"  {case_id} {passed}/{len(runs)} passed: {'; '.join(_reasons(runs))}")
+    header = "Failed cases (visible):" if lines else "Failed cases (visible): none"
+    held = f"Held-out cases with a failing run: {held_out_failing} (details hidden)"
+    return "\n".join([header, *lines, held])
+
+
+def _reasons(runs: Sequence[ConversationRecord]) -> list[str]:
+    reasons: list[str] = []
+    for run in runs:
+        found = list(run.check.problems) if run.check is not None else [f"error: {run.error}"]
+        reasons.extend(reason for reason in found if reason not in reasons)
+    return reasons

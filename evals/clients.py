@@ -155,6 +155,10 @@ class AgentApi:
         self._http = client
         self._clock = clock
 
+    def health(self) -> None:
+        """Raises EvalApiError unless the agent API answers GET /health with 200."""
+        _request(self._http, "GET", "/health", 200)
+
     def start_conversation(self, customer_id: int) -> int:
         response = _request(
             self._http, "POST", "/conversations", 201, json={"customer_id": customer_id}
@@ -189,6 +193,10 @@ class AgentApi:
 class StoreApi:
     def __init__(self, client: httpx2.Client) -> None:
         self._http = client
+
+    def health(self) -> None:
+        """Raises EvalApiError unless the store answers GET /health with 200."""
+        _request(self._http, "GET", "/health", 200)
 
     def load(self, fixture: Mapping[str, Any]) -> None:
         """Replace all store data with `fixture` through POST /admin/load."""

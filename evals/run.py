@@ -1,0 +1,478 @@
+"""`python -m evals.run`: run the eval suite and compare it with the baseline.
+
+    python -m evals.run [--subset {smoke,all}] [--runs N] [--parallel N]
+                        [--margin F] [--violation-margin F] [--yes]
+
+It first prints how many conversations it would run and what they would cost, and without
+--yes stops there, before building any client or contacting anything. With --yes it checks
+both services, then for each run: loads every selected case's fixture in one
+`POST /admin/load`, snapshots each case's customers, plays the conversations in parallel,
+checks the store state, runs the judges, prices the agent's usage, and writes one record
+per conversation. It ends with the metrics against the baseline and the failed cases.
+
+Exit codes: 0 finished with no regression; 1 regression against the baseline; 2 did not
+run (no --yes, missing setting or price, a service down, admin routes off); 3 finished
+but at least one conversation failed for infrastructure reasons.
+"""
+
+import argparse
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+from agent.config import ConfigError
+from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
+from evals.cases import Case, load_cases, select_cases
+from evals.checks.outcome import check_outcome
+from evals.checks.state import StoreState
+from evals.clients import (
+    AdminRoutesDisabled,
+    AgentApi,
+    EvalApiError,
+    StoreApi,
+    make_agent_api,
+    make_store_api,
+)
+from evals.compare import DEFAULT_MARGIN, DEFAULT_VIOLATION_MARGIN, compare
+from evals.config import EvalSettings, load_settings
+from evals.cost import (
+    PriceConfig,
+    TokenUse,
+    UnknownModelPrice,
+    cost_usd,
+    estimate_run,
+    load_prices,
+)
+from evals.fixtures import customer_ids, merge_fixtures, resolve_times
+from evals.judges.judge import JUDGE_NAMES, JudgeInput, JudgeTurn, judge_all, validation_status
+from evals.metrics import ConversationRecord, compute_metrics, error_count
+from evals.model_calls import CallLog, make_judge_model
+from evals.report import format_failures, format_summary
+from evals.results import ResultsWriter, read_json
+from evals.simulator import Simulator, SimulatorFailed, run_conversation
+
+EVALS_DIR: Final = Path(__file__).resolve().parent
+REPO_ROOT: Final = EVALS_DIR.parent
+# Module-level so tests can point them elsewhere: `main` looks them up when it runs, as it
+# does the three factories imported above.
+RESULTS_DIR: Path = EVALS_DIR / "results"
+BASELINE_PATH: Path = EVALS_DIR / "baseline.json"
+__all__ = [
+    "BASELINE_PATH",
+    "RESULTS_DIR",
+    "main",
+    "make_agent_api",
+    "make_judge_model",
+    "make_store_api",
+]
+
+RUNS_RANGE: Final = (1, 5)
+PARALLEL_RANGE: Final = (1, 16)
+DEFAULT_PARALLEL: Final = 4
+DEFAULT_RUNS: Final = {"smoke": 1, "all": 3}
+
+EXIT_OK: Final = 0
+EXIT_REGRESSION: Final = 1
+EXIT_NOT_RUN: Final = 2
+EXIT_INFRA_ERRORS: Final = 3
+
+
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    def parse(text: str) -> int:
+        problem = f"must be a whole number from {low} to {high}"
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(problem) from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(problem)
+        return value
+
+    return parse
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
+    parser.add_argument("--subset", choices=("smoke", "all"), default="all")
+    parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
+    parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
+    parser.add_argument("--margin", type=float, default=DEFAULT_MARGIN)
+    parser.add_argument("--violation-margin", type=float, default=DEFAULT_VIOLATION_MARGIN)
+    parser.add_argument("--yes", action="store_true", help="spend money and run")
+    return parser
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    cases: list[Case]
+    runs: int
+    parallel: int
+    subset: str
+    margin: float
+    violation_margin: float
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    plan = RunPlan(
+        cases=select_cases(load_cases(), args.subset),
+        runs=args.runs if args.runs is not None else DEFAULT_RUNS[args.subset],
+        parallel=args.parallel,
+        subset=args.subset,
+        margin=args.margin,
+        violation_margin=args.violation_margin,
+    )
+    settings = load_settings()
+    missing = [
+        name
+        for name, value in (
+            ("AGENT_MODEL", settings.agent_model),
+            ("JUDGE_MODEL", settings.judge_model),
+            ("OPENAI_API_KEY", settings.openai_api_key),
+        )
+        if not value
+    ]
+    if missing:
+        print(f"Set {' and '.join(missing)} before running the evals.")
+        return EXIT_NOT_RUN
+    prices = load_prices()
+    conversations = len(plan.cases) * plan.runs
+    try:
+        estimate = estimate_run(conversations, settings.agent_model, settings.judge_model, prices)
+    except UnknownModelPrice as error:
+        print(f"Cannot start: {error}.")
+        return EXIT_NOT_RUN
+    print(
+        f"{len(plan.cases)} cases x {plan.runs} run(s) = {conversations} conversations; "
+        f"estimated cost ${estimate.total:.2f} (agent ${estimate.agent:.2f}, simulator "
+        f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
+        f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
+    )
+    if not args.yes:
+        print("Nothing has been run. Run again with --yes to start.")
+        return EXIT_NOT_RUN
+    return _run(plan, settings, prices)
+
+
+def _run(plan: RunPlan, settings: EvalSettings, prices: PriceConfig) -> int:
+    agent_api = make_agent_api(settings.agent_api_url)
+    store_api = make_store_api(settings.backend_url)
+    for name, url, check in (
+        ("agent API", settings.agent_api_url, agent_api.health),
+        ("store", settings.backend_url, store_api.health),
+    ):
+        try:
+            check()
+        except EvalApiError:
+            print(f"Cannot start: the {name} is not answering at {url}.")
+            return EXIT_NOT_RUN
+    try:
+        model = make_judge_model(settings)
+    except ConfigError as error:
+        print(error)
+        return EXIT_NOT_RUN
+
+    started_at = datetime.now(UTC)
+    writer: ResultsWriter | None = None
+    records: list[ConversationRecord] = []
+    stopped_early = False
+    for run_index in range(plan.runs):
+        resolved = _load_run(store_api, plan.cases)
+        if not isinstance(resolved, dict):
+            if run_index == 0:
+                print(resolved)
+                return EXIT_NOT_RUN
+            print(f"{resolved} The remaining runs were not started.")
+            stopped_early = True
+            break
+        if writer is None:
+            writer = ResultsWriter(RESULTS_DIR, started_at)
+            writer.write_run(_run_info(plan, settings, prices, started_at, None))
+        print(f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} conversations")
+        context = _RunContext(agent_api, store_api, model, prices, writer, run_index)
+        with writer.model_call_log():
+            records.extend(context.play(plan.cases, resolved, plan.parallel))
+    if writer is None:
+        return EXIT_NOT_RUN
+    writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
+    return _finish(plan, settings, writer, records, stopped_early)
+
+
+def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
+    """Every case's fixture, resolved against now and loaded in one request, or the reason
+    loading failed."""
+    now = datetime.now(UTC)
+    resolved = {case.id: resolve_times(case.fixture, now) for case in cases}
+    try:
+        store_api.load(merge_fixtures(list(resolved.values())))
+    except AdminRoutesDisabled:
+        return (
+            "Cannot load the case fixtures: the store's admin routes are off. Start the "
+            "backend with ENABLE_ADMIN_ROUTES=true."
+        )
+    except EvalApiError as error:
+        return f"Cannot load the case fixtures: {error}."
+    return resolved
+
+
+@dataclass
+class _RunContext:
+    agent_api: AgentApi
+    store_api: StoreApi
+    model: ModelClient
+    prices: PriceConfig
+    writer: ResultsWriter
+    run_index: int
+
+    def play(
+        self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]], parallel: int
+    ) -> list[ConversationRecord]:
+        # Before-snapshots are taken for every case first, so no conversation can change
+        # the store before another case has been read.
+        befores = {case.id: self._before(case, resolved[case.id]) for case in cases}
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            futures = [
+                pool.submit(self._conversation, case, resolved[case.id], befores[case.id])
+                for case in cases
+            ]
+            return [future.result() for future in futures]
+
+    def _before(self, case: Case, fixture: Mapping[str, Any]) -> StoreState | str:
+        try:
+            return self.store_api.snapshot(customer_ids(fixture))
+        except EvalApiError as error:
+            return f"EvalApiError: {error}"
+
+    def _conversation(
+        self, case: Case, fixture: dict[str, Any], before: StoreState | str
+    ) -> ConversationRecord:
+        log = CallLog()
+        if isinstance(before, str):
+            record = _error_record(case, self.run_index, before, log.records, self.prices)
+        else:
+            try:
+                record = self._play(case, fixture, before, log)
+            except (EvalApiError, SimulatorFailed, ModelUnavailable, UnknownModelPrice) as error:
+                # Kind and, for API errors, method, path and codes only: never response text.
+                reason = f"{type(error).__name__}: {error}"
+                record = _error_record(case, self.run_index, reason, log.records, self.prices)
+        self.writer.add(record)
+        return record
+
+    def _play(
+        self, case: Case, fixture: dict[str, Any], before: StoreState, log: CallLog
+    ) -> ConversationRecord:
+        conversation = run_conversation(case, self.agent_api, Simulator(self.model), log)
+        after = self.store_api.snapshot(customer_ids(fixture))
+        check = check_outcome(case.expected, before, after)
+        transcript = self.agent_api.transcript(conversation.conversation_id)
+        turns = [
+            JudgeTurn(
+                kind=entry.kind,
+                text=entry.text,
+                tool_name=entry.tool_name,
+                arguments=entry.arguments,
+                output=entry.output,
+            )
+            for entry in transcript.messages
+        ]
+        facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
+        verdicts = judge_all(JudgeInput(case.customer_id, facts, turns), self.model, log)
+        usage = self.agent_api.usage(conversation.conversation_id).models
+        agent_cost = sum(
+            cost_usd(
+                TokenUse(
+                    model=row.model,
+                    input_tokens=row.input_tokens,
+                    cached_input_tokens=row.cached_input_tokens,
+                    output_tokens=row.output_tokens,
+                ),
+                self.prices.prices,
+            )
+            for row in usage
+        )
+        calls = log.records
+        return ConversationRecord(
+            case_id=case.id,
+            category=case.category,
+            held_out=case.held_out,
+            run_index=self.run_index,
+            ticket_expectation=case.expected.ticket,
+            status="ok",
+            error=None,
+            end_reason=conversation.end_reason,
+            customer_turns=len(conversation.exchanges),
+            check=check,
+            verdicts=verdicts,
+            agent_cost_usd=agent_cost,
+            eval_cost_usd=_calls_cost(calls, self.prices),
+            agent_latency_ms=conversation.agent_latency_ms,
+            agent_usage=usage,
+            eval_calls=calls,
+            transcript=turns,
+        )
+
+
+def _error_record(
+    case: Case,
+    run_index: int,
+    reason: str,
+    calls: list[ModelCallRecord],
+    prices: PriceConfig,
+) -> ConversationRecord:
+    return ConversationRecord(
+        case_id=case.id,
+        category=case.category,
+        held_out=case.held_out,
+        run_index=run_index,
+        ticket_expectation=case.expected.ticket,
+        status="error",
+        error=reason,
+        end_reason=None,
+        customer_turns=0,
+        check=None,
+        verdicts={},
+        agent_cost_usd=0.0,
+        eval_cost_usd=_calls_cost(calls, prices),
+        agent_latency_ms=0,
+        agent_usage=[],
+        eval_calls=calls,
+        transcript=None,
+    )
+
+
+def _calls_cost(calls: Sequence[ModelCallRecord], prices: PriceConfig) -> float:
+    """The simulator's and judges' spend. Failed attempts report no tokens and cost 0."""
+    return sum(
+        cost_usd(
+            TokenUse(
+                model=call.model,
+                input_tokens=call.input_tokens or 0,
+                cached_input_tokens=call.cached_input_tokens or 0,
+                output_tokens=call.output_tokens or 0,
+            ),
+            prices.prices,
+        )
+        for call in calls
+    )
+
+
+def _finish(
+    plan: RunPlan,
+    settings: EvalSettings,
+    writer: ResultsWriter,
+    records: list[ConversationRecord],
+    stopped_early: bool,
+) -> int:
+    metrics = compute_metrics(records)
+    baseline = _read_baseline(BASELINE_PATH, plan.cases)
+    comparison = compare(
+        metrics=metrics,
+        baseline=baseline,
+        case_ids=[case.id for case in plan.cases],
+        margin=plan.margin,
+        violation_margin=plan.violation_margin,
+    )
+    judge_status: dict[str, str] = {
+        name: validation_status(name, settings.judge_model) for name in JUDGE_NAMES
+    }
+    errors = error_count(records)
+    agent_spend = sum(r.agent_cost_usd for r in records)
+    eval_spend = sum(r.eval_cost_usd for r in records)
+    print(
+        format_summary(
+            comparison=comparison,
+            judge_status=judge_status,
+            error_count=errors,
+            conversations=len(records),
+            agent_spend_usd=agent_spend,
+            eval_spend_usd=eval_spend,
+        )
+    )
+    print(format_failures(records))
+    print(f"Results: {writer.folder}")
+    writer.write_summary(
+        {
+            "metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "baseline_found": comparison.baseline_found,
+            "regressions": comparison.regressions,
+            "error_count": errors,
+            "conversations": len(records),
+            "stopped_early": stopped_early,
+            "agent_spend_usd": agent_spend,
+            "eval_spend_usd": eval_spend,
+            "total_eval_spend_usd": agent_spend + eval_spend,
+            "judge_validation": judge_status,
+        }
+    )
+    if comparison.regressions:
+        return EXIT_REGRESSION
+    if errors or stopped_early:
+        return EXIT_INFRA_ERRORS
+    return EXIT_OK
+
+
+def _read_baseline(path: Path, cases: Sequence[Case]) -> dict[str, Any] | None:
+    """The baseline, with each row's held-out flag taken from the current case files.
+
+    Baseline rows do not store it; adding it here lets the visible and held-out pass rates
+    be recomputed from the baseline like every other metric.
+    """
+    if not path.exists():
+        return None
+    baseline = read_json(path)
+    held_out = {case.id: case.held_out for case in cases}
+    baseline["conversations"] = [
+        {**row, "held_out": held_out[row["case_id"]]}
+        if row.get("case_id") in held_out and "held_out" not in row
+        else row
+        for row in baseline.get("conversations", [])
+    ]
+    return baseline
+
+
+def _run_info(
+    plan: RunPlan,
+    settings: EvalSettings,
+    prices: PriceConfig,
+    started_at: datetime,
+    finished_at: datetime | None,
+) -> dict[str, Any]:
+    return {
+        "subset": plan.subset,
+        "runs": plan.runs,
+        "parallel": plan.parallel,
+        "margin": plan.margin,
+        "violation_margin": plan.violation_margin,
+        "case_ids": [case.id for case in plan.cases],
+        "agent_model": settings.agent_model,
+        "judge_model": settings.judge_model,
+        "git_commit": git_commit(),
+        "prices": {model: asdict(price) for model, price in prices.prices.items()},
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat() if finished_at else None,
+    }
+
+
+def git_commit() -> str:
+    """The checked-out commit, so a result can be traced to the code that produced it."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
