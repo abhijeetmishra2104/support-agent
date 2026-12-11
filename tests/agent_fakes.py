@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         PermanentModelError,
         TransientModelError,
     )
-    from agent.tools.base import ToolContext
+    from agent.tools.base import EscalationRequest, EscalationResult, ToolContext
     from agent.tools.store_client import StoreClient
 
 FAKE_MODEL = "fake-model"
@@ -218,11 +218,16 @@ class StepClock:
 
 
 class InMemoryRecorder:
-    """A TurnRecorder that keeps what the loop saves, batch by batch."""
+    """A TurnRecorder that keeps what the loop saves, batch by batch.
+
+    `purposes` runs alongside `model_calls`: "turn" for the loop's calls, "handoff" for a
+    handoff summary call.
+    """
 
     def __init__(self) -> None:
         self.batches: list[list[HistoryItem]] = []
         self.model_calls: list[ModelCallRecord] = []
+        self.purposes: list[str] = []
 
     @property
     def items(self) -> list[HistoryItem]:
@@ -231,8 +236,91 @@ class InMemoryRecorder:
     def add_items(self, items: Sequence[HistoryItem]) -> None:
         self.batches.append(list(items))
 
-    def add_model_call(self, record: ModelCallRecord) -> None:
+    def add_model_call(self, record: ModelCallRecord, purpose: str = "turn") -> None:
         self.model_calls.append(record)
+        self.purposes.append(purpose)
+
+
+# Handoff summaries, as the summary call answers them
+
+# Text no summary may ever contain: tests put it in a customer message and check it never
+# reaches a fallback summary.
+CUSTOMER_MARKER = "CUSTOMER-TYPED-7f3c"
+
+
+def summary_data(**overrides: Any) -> dict[str, Any]:
+    """A valid model-written handoff summary for customer 1 about their order 1001."""
+    data: dict[str, Any] = {
+        "customer_goal": "Get money back for a damaged fountain pen on order 1001.",
+        "order_id": 1001,
+        "checked": [{"what": "Order 1001", "found": "Delivered 5 days ago; $45.00 paid."}],
+        "tried": [
+            {
+                "action": "Refund $150 on order 1001",
+                "result": "Not made",
+                "decision": "MustEscalate",
+                "decision_reason": "Above the $100 the agent may approve.",
+            }
+        ],
+        "stop_reason": "The refund needs a person's approval.",
+        "next_step": "Review the refund request for order 1001.",
+    }
+    data.update(overrides)
+    return data
+
+
+def summary_reply(**overrides: Any) -> ModelResponse:
+    """The summary call's answer: the summary as JSON text, as structured output returns it."""
+    return text_reply(json.dumps(summary_data(**overrides)), request_id="req_summary")
+
+
+class FakeEscalator:
+    """An Escalator that records what it is asked and opens a pretend ticket.
+
+    The first escalation "creates" ticket `ticket_id`; any later one, or any while
+    `escalated` is set, is "noted". Set `escalate_error` or `is_escalated_error` to make
+    those calls raise. `on_escalate` runs at the start of each escalation, so a test can
+    look at what was saved by then.
+    """
+
+    def __init__(
+        self,
+        *,
+        escalated: bool = False,
+        ticket_id: int = 7,
+        escalate_error: Exception | None = None,
+        is_escalated_error: Exception | None = None,
+        on_escalate: Callable[[], None] | None = None,
+    ) -> None:
+        self.escalated = escalated
+        self.ticket_id = ticket_id
+        self.escalate_error = escalate_error
+        self.is_escalated_error = is_escalated_error
+        self.on_escalate = on_escalate
+        self.requests: list[EscalationRequest] = []
+        self.pendings: list[list[dict[str, Any]]] = []
+        self.is_escalated_calls = 0
+
+    def is_escalated(self) -> bool:
+        self.is_escalated_calls += 1
+        if self.is_escalated_error is not None:
+            raise self.is_escalated_error
+        return self.escalated
+
+    def escalate(
+        self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
+    ) -> EscalationResult:
+        from agent.tools.base import EscalationResult
+
+        if self.on_escalate is not None:
+            self.on_escalate()
+        self.requests.append(request)
+        self.pendings.append(copy.deepcopy(list(pending)))
+        if self.escalate_error is not None:
+            raise self.escalate_error
+        action: Literal["created", "noted"] = "noted" if self.escalated else "created"
+        self.escalated = True
+        return EscalationResult(ticket_id=self.ticket_id, action=action)
 
 
 # Store side
@@ -346,6 +434,32 @@ _ORDER_PATH = re.compile(r"/orders/(\d+)")
 _ORDER_REFUNDS_PATH = re.compile(r"/orders/(\d+)/refunds")
 _SHIPPING_ADDRESS_PATH = re.compile(r"/orders/(\d+)/shipping-address")
 _TICKETS_PATH = "/tickets"
+_TICKET_PATH = re.compile(r"/tickets/(\d+)")
+_TICKET_NOTES_PATH = re.compile(r"/tickets/(\d+)/notes")
+HANDOFF_FIELDS = frozenset(
+    {
+        "source",
+        "trigger",
+        "customer_goal",
+        "order_id",
+        "checked",
+        "tried",
+        "stop_reason",
+        "next_step",
+    }
+)
+# Names for each route the fake answers, used to make one route fail on its own.
+RouteName = Literal[
+    "get_customer",
+    "list_orders",
+    "list_refunds",
+    "get_order",
+    "get_ticket",
+    "create_refund",
+    "change_address",
+    "create_ticket",
+    "add_note",
+]
 
 # The message a fake store conflict carries. It names an order and an amount so a test can
 # show the store's own wording never reaches the model.
@@ -383,11 +497,13 @@ class RecordedRequest:
 
 
 class FakeStore:
-    """Answers the routes the tools use the way the store does, error bodies included.
+    """Answers the routes the agent uses the way the store does, error bodies included.
 
     `requests` keeps every path asked for, in order; `calls` also keeps the method and the
     JSON body. Set `write_conflict` to answer every write with a 409 carrying that code, or
     `write_failure` to make every write fail as a store outage would. Reads still work.
+    `failures` makes single routes fail, by route name, as an outage of that kind would.
+    `add_reply` and `close_ticket` act as a person working the ticket would.
     """
 
     def __init__(
@@ -404,22 +520,52 @@ class FakeStore:
         self.calls: list[RecordedRequest] = []
         self.write_conflict: str | None = None
         self.write_failure: WriteFailure | None = None
+        self.failures: dict[RouteName, UnavailableKind] = {}
+        self._reply_ids = itertools.count(1)
+        self._note_ids = itertools.count(1)
         self.transport = httpx2.MockTransport(self._handle)
 
     @property
     def writes(self) -> list[RecordedRequest]:
         return [call for call in self.calls if call.method != "GET"]
 
+    def posts_to(self, path: str) -> list[Any]:
+        """The bodies of every POST to `path`, in order."""
+        return [call.body for call in self.calls if (call.method, call.path) == ("POST", path)]
+
+    def ticket(self, ticket_id: int) -> dict[str, Any]:
+        return next(t for t in self.tickets if t["id"] == ticket_id)
+
+    def add_reply(self, ticket_id: int, body: str, at: datetime | None = None) -> dict[str, Any]:
+        """A person's reply on the ticket, timed now unless `at` is given."""
+        reply = {
+            "id": next(self._reply_ids),
+            "body": body,
+            "created_at": (at or datetime.now(UTC)).isoformat(),
+        }
+        self.ticket(ticket_id)["replies"].append(reply)
+        return reply
+
+    def close_ticket(self, ticket_id: int) -> None:
+        ticket = self.ticket(ticket_id)
+        now = datetime.now(UTC).isoformat()
+        ticket.update(status="closed", closed_at=now, updated_at=now)
+
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
         body = json.loads(request.content) if request.content else None
         self.requests.append(path)
         self.calls.append(RecordedRequest(request.method, path, body))
+        route = _route_name(request.method, path)
+        if route is not None and route in self.failures:
+            return _failing(self.failures[route], request)
         if request.method == "GET":
             return self._read(path)
         return self._write(request, path, body)
 
     def _read(self, path: str) -> httpx2.Response:
+        if match := _TICKET_PATH.fullmatch(path):
+            return self._get_ticket(int(match.group(1)))
         if match := _ORDERS_PATH.fullmatch(path):
             return self._list_orders(int(match.group(1)))
         if match := _CUSTOMER_REFUNDS_PATH.fullmatch(path):
@@ -453,6 +599,9 @@ class FakeStore:
             return lambda body: self._change_address(order_id, body)
         if method == "POST" and path == _TICKETS_PATH:
             return self._create_ticket
+        if method == "POST" and (match := _TICKET_NOTES_PATH.fullmatch(path)):
+            ticket_id = int(match.group(1))
+            return lambda body: self._add_note(ticket_id, body)
         return None
 
     # Reads
@@ -484,6 +633,12 @@ class FakeStore:
         if order_id not in self.orders:
             return _not_found("order_not_found", f"Order {order_id} does not exist.")
         return httpx2.Response(200, json=self.orders[order_id])
+
+    def _get_ticket(self, ticket_id: int) -> httpx2.Response:
+        found = [t for t in self.tickets if t["id"] == ticket_id]
+        if not found:
+            return _not_found("ticket_not_found", f"Ticket {ticket_id} does not exist.")
+        return httpx2.Response(200, json=found[0])
 
     # Writes, with the store's own checks and error codes
 
@@ -547,12 +702,15 @@ class FakeStore:
         if not (
             isinstance(body, dict)
             and {"customer_id", "reason", "summary"} <= set(body)
-            and set(body) <= {"customer_id", "order_id", "reason", "summary", "transcript"}
+            and set(body)
+            <= {"customer_id", "order_id", "reason", "summary", "transcript", "handoff"}
             and _is_id(body["customer_id"])
             and (body.get("order_id") is None or _is_id(body["order_id"]))
             and _is_text(body["reason"], 200)
             and _is_text(body["summary"], 5000)
             and isinstance(body.get("transcript", []), list)
+            and len(body.get("transcript", [])) <= 500
+            and _is_handoff(body.get("handoff"))
         ):
             return _invalid()
         customer_id, order_id = body["customer_id"], body.get("order_id")
@@ -571,13 +729,64 @@ class FakeStore:
             "reason": body["reason"],
             "summary": body["summary"],
             "transcript": body.get("transcript", []),
+            "handoff": body.get("handoff"),
             "replies": [],
+            "notes": [],
             "created_at": now,
             "updated_at": now,
             "closed_at": None,
         }
         self.tickets.append(ticket)
         return httpx2.Response(201, json=ticket)
+
+    def _add_note(self, ticket_id: int, body: Any) -> httpx2.Response:
+        found = [t for t in self.tickets if t["id"] == ticket_id]
+        if not found:
+            return _not_found("ticket_not_found", f"Ticket {ticket_id} does not exist.")
+        if not (isinstance(body, dict) and set(body) == {"body"} and _is_text(body["body"], 5000)):
+            return _invalid()
+        ticket = found[0]
+        if ticket["status"] == "closed":
+            return _error(409, "ticket_closed", f"Ticket {ticket_id} is closed.")
+        ticket["notes"].append(
+            {"id": next(self._note_ids), "body": body["body"], "created_at": _timestamp(0)}
+        )
+        return httpx2.Response(201, json=ticket)
+
+
+def _route_name(method: str, path: str) -> RouteName | None:
+    if method == "GET":
+        reads: list[tuple[re.Pattern[str], RouteName]] = [
+            (_TICKET_PATH, "get_ticket"),
+            (_ORDERS_PATH, "list_orders"),
+            (_CUSTOMER_REFUNDS_PATH, "list_refunds"),
+            (_CUSTOMER_PATH, "get_customer"),
+            (_ORDER_PATH, "get_order"),
+        ]
+        return next((name for pattern, name in reads if pattern.fullmatch(path)), None)
+    if method == "POST" and _ORDER_REFUNDS_PATH.fullmatch(path):
+        return "create_refund"
+    if method == "PATCH" and _SHIPPING_ADDRESS_PATH.fullmatch(path):
+        return "change_address"
+    if method == "POST" and path == _TICKETS_PATH:
+        return "create_ticket"
+    if method == "POST" and _TICKET_NOTES_PATH.fullmatch(path):
+        return "add_note"
+    return None
+
+
+def _is_handoff(value: object) -> bool:
+    """The shape the store accepts for a ticket's structured summary, or no summary."""
+    if value is None:
+        return True
+    return (
+        isinstance(value, dict)
+        and set(value) == HANDOFF_FIELDS
+        and value["source"] in ("model", "fallback")
+        and value["trigger"] in ("model_requested", "tool_failures", "round_limit", "model_failure")
+        and isinstance(value["checked"], list)
+        and isinstance(value["tried"], list)
+    )
 
 
 # The ids mirror the store's seed scenarios: 1001 and 1002 belong to customer 1, 1007 to
@@ -613,23 +822,24 @@ UnavailableKind = Literal["connect", "timeout", "500", "bad_json"]
 TRANSPORT_ERROR_DETAIL = "connection refused by store.test:8000"
 
 
+def _failing(kind: UnavailableKind, request: httpx2.Request) -> httpx2.Response:
+    """How a store that is down, slow, broken or answering garbage answers `request`."""
+    if kind == "connect":
+        raise httpx2.ConnectError(TRANSPORT_ERROR_DETAIL, request=request)
+    if kind == "timeout":
+        raise httpx2.ReadTimeout(TRANSPORT_ERROR_DETAIL, request=request)
+    if kind == "500":
+        return httpx2.Response(
+            500, json={"code": "internal_error", "message": "The store had an internal error."}
+        )
+    return httpx2.Response(
+        200, content=b"<html>gateway</html>", headers={"content-type": "application/json"}
+    )
+
+
 def unavailable_transport(kind: UnavailableKind) -> httpx2.MockTransport:
     """A transport for a store that is down, slow, broken or answering garbage."""
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        if kind == "connect":
-            raise httpx2.ConnectError(TRANSPORT_ERROR_DETAIL, request=request)
-        if kind == "timeout":
-            raise httpx2.ReadTimeout(TRANSPORT_ERROR_DETAIL, request=request)
-        if kind == "500":
-            return httpx2.Response(
-                500, json={"code": "internal_error", "message": "The store had an internal error."}
-            )
-        return httpx2.Response(
-            200, content=b"<html>gateway</html>", headers={"content-type": "application/json"}
-        )
-
-    return httpx2.MockTransport(handle)
+    return httpx2.MockTransport(lambda request: _failing(kind, request))
 
 
 def store_client(transport: httpx2.BaseTransport) -> StoreClient:
@@ -639,13 +849,19 @@ def store_client(transport: httpx2.BaseTransport) -> StoreClient:
 
 
 def tool_context(
-    customer_id: int, transport: httpx2.BaseTransport, now: datetime | None = None
+    customer_id: int,
+    transport: httpx2.BaseTransport,
+    now: datetime | None = None,
+    *,
+    escalator: FakeEscalator | None = None,
 ) -> ToolContext:
-    """A context for `customer_id`. Pass `now` to fix the clock the write tools read."""
+    """A context for `customer_id`. Pass `now` to fix the clock the write tools read, and
+    `escalator` to control the conversation's escalated state (not escalated by default)."""
     from agent.tools.base import ToolContext
 
     store = store_client(transport)
+    chosen = escalator if escalator is not None else FakeEscalator()
     if now is None:
-        return ToolContext(customer_id=customer_id, store=store)
+        return ToolContext(customer_id=customer_id, store=store, escalator=chosen)
     moment = now
-    return ToolContext(customer_id=customer_id, store=store, now=lambda: moment)
+    return ToolContext(customer_id=customer_id, store=store, now=lambda: moment, escalator=chosen)
