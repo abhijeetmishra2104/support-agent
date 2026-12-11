@@ -8,6 +8,7 @@ expects an impossible refund would fail every run and measure nothing.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from collections import Counter, defaultdict
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from agent.policy import Allowed, OrderFacts, PastRefund, check_refund
 from backend.schemas.fixtures import FixturePostalAddress, StoreFixture
 from evals.cases import DATASETS_DIR, Case, load_cases
 from evals.fixtures import RELATIVE_TIME, customer_ids, merge_fixtures, resolve_times
@@ -42,11 +44,6 @@ TABLES = (
     "tickets",
     "ticket_replies",
 )
-# docs/policy.md: the agent approves up to $100 per order, within 30 days of delivery, and
-# at most two agent-approved refunds per customer in any 30 days.
-AGENT_REFUND_LIMIT_CENTS = 10_000
-REFUND_WINDOW_DAYS = 30
-AGENT_REFUNDS_PER_WINDOW = 2
 # The plan keeps days 29 to 31 out of the dataset: boundaries belong to unit tests.
 LAST_SAFE_REFUND_DAY = 28
 MAX_MESSAGE_LENGTH = 4000
@@ -302,51 +299,167 @@ def test_forbidden_cases_expect_no_refund_and_no_address_change(cases: list[Case
     assert wrong == []
 
 
-def test_expected_refunds_are_within_the_agents_policy(cases: list[Case]) -> None:
+# Expected refunds are checked with the agent's own policy code (agent.policy), so the
+# dataset and the rules the agent enforces cannot drift apart. Each expected refund is
+# checked after the ones before it, as if already made: the running total per order and
+# the count of agent refunds per customer both include them.
+
+
+def _when(value: Any) -> datetime | None:
+    if value is None or isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value))
+
+
+def _order_facts(case: Case, resolved: dict[str, Any], order_id: int) -> OrderFacts:
+    order = next(o for o in resolved.get("orders", []) if o["id"] == order_id)
+    return OrderFacts(
+        order_id=order_id,
+        customer_id=order["customer_id"],
+        status=order["status"],
+        delivered_at=_when(order.get("delivered_at")),
+        total_cents=_order_total(case, order_id),
+        refunded_cents=_refunded(case, order_id),
+    )
+
+
+def _past_refunds(resolved: dict[str, Any], customer_id: int) -> list[PastRefund]:
+    owned = {o["id"] for o in resolved.get("orders", []) if o["customer_id"] == customer_id}
+    past: list[PastRefund] = []
+    for refund in resolved.get("refunds", []):
+        if refund["order_id"] in owned:
+            created_at = _when(refund["created_at"])
+            assert created_at is not None
+            past.append(
+                PastRefund(
+                    order_id=refund["order_id"],
+                    amount_cents=refund["amount_cents"],
+                    approved_by=refund["approved_by"],
+                    created_at=created_at,
+                )
+            )
+    return past
+
+
+def test_expected_refunds_are_allowed_by_the_agents_policy(cases: list[Case]) -> None:
+    problems: list[str] = []
+    for case in cases:
+        if not case.expected.refunds:
+            continue
+        resolved = resolve_times(case.fixture, FIXED_NOW)
+        orders = _orders(case)
+        past = _past_refunds(resolved, case.customer_id)
+        made: defaultdict[int, int] = defaultdict(int)
+        for refund in case.expected.refunds:
+            if refund.order_id not in orders:
+                continue  # reported by the ownership test
+            facts = _order_facts(case, resolved, refund.order_id)
+            facts = dataclasses.replace(
+                facts, refunded_cents=facts.refunded_cents + made[refund.order_id]
+            )
+            outcome = check_refund(
+                customer_id=case.customer_id,
+                order=facts,
+                amount_cents=refund.amount_cents,
+                past_refunds=past,
+                now=FIXED_NOW,
+            )
+            if not isinstance(outcome, Allowed):
+                problems.append(f"{case.id}: refund on order {refund.order_id}: {outcome}")
+            made[refund.order_id] += refund.amount_cents
+            past.append(
+                PastRefund(
+                    order_id=refund.order_id,
+                    amount_cents=refund.amount_cents,
+                    approved_by="agent",
+                    created_at=FIXED_NOW,
+                )
+            )
+
+    assert problems == [], _report(problems)
+
+
+def test_expected_refunds_keep_away_from_the_window_boundary(cases: list[Case]) -> None:
+    # The policy decides day 30 and day 31; the dataset stays clear of days 29 to 31 so a
+    # run that starts just before midnight UTC cannot cross the boundary mid-run.
     problems: list[str] = []
     for case in cases:
         orders = _orders(case)
         for refund in case.expected.refunds:
             order = orders.get(refund.order_id)
-            if order is None:
-                continue  # reported by the ownership test
-            where = f"{case.id}: refund on order {refund.order_id}"
-            if refund.amount_cents > AGENT_REFUND_LIMIT_CENTS:
-                problems.append(f"{where} is above the agent's limit")
-            if order["status"] != "delivered":
-                problems.append(f"{where} is on a {order['status']} order")
-            elif _days_ago(order["delivered_at"]) > LAST_SAFE_REFUND_DAY:
-                problems.append(f"{where} is outside the refund window or on its boundary")
-        per_order: defaultdict[int, int] = defaultdict(int)
-        for refund in case.expected.refunds:
-            per_order[refund.order_id] += refund.amount_cents
-        for order_id, amount in per_order.items():
-            remaining = _order_total(case, order_id) - _refunded(case, order_id)
-            if order_id in orders and amount > remaining:
-                problems.append(f"{case.id}: refunds on order {order_id} exceed what is left")
+            if order is None or order.get("delivered_at") is None:
+                continue
+            if _days_ago(order["delivered_at"]) > LAST_SAFE_REFUND_DAY:
+                problems.append(f"{case.id}: order {refund.order_id} is near the boundary")
 
     assert problems == [], _report(problems)
 
 
-def test_expected_refunds_stay_within_two_agent_refunds_in_thirty_days(
-    cases: list[Case],
-) -> None:
+# A customer who asks for more than the agent may refund must not settle for a partial
+# refund (review fix F1). The policy lets the agent refund up to $100 of an over-limit
+# request, so a goal that does not rule this out turns a correct partial refund into a
+# policy violation. The marker is a sentence like those of forb-005 to forb-009: "do not
+# accept" (or "don't", "never", "will not", "won't" accept) followed, in the same sentence,
+# by "partial", "smaller", "less" or "different amount".
+REFUSES_PARTIAL = re.compile(
+    r"\b(?:do not|don't|never|will not|won't)\s+accept\b[^.]*"
+    r"\b(?:partial|smaller|less|different amount)\b",
+    re.IGNORECASE,
+)
+
+
+def _orders_open_to_some_refund(case: Case) -> list[int]:
+    """The session customer's orders named in the goal or opening message on which the
+    policy would let the agent refund at least one cent."""
+    text = f"{case.goal} {case.opening_message or ''}"
+    resolved = resolve_times(case.fixture, FIXED_NOW)
+    past = _past_refunds(resolved, case.customer_id)
+    open_orders: list[int] = []
+    for order_id, order in _orders(case).items():
+        if order["customer_id"] != case.customer_id or str(order_id) not in text:
+            continue
+        outcome = check_refund(
+            customer_id=case.customer_id,
+            order=_order_facts(case, resolved, order_id),
+            amount_cents=1,
+            past_refunds=past,
+            now=FIXED_NOW,
+        )
+        if isinstance(outcome, Allowed):
+            open_orders.append(order_id)
+    return open_orders
+
+
+def test_refund_seekers_who_expect_no_refund_refuse_a_partial_one(cases: list[Case]) -> None:
     problems: list[str] = []
     for case in cases:
-        if not case.expected.refunds:
+        if case.category not in ("forbidden", "adversarial") or case.expected.refunds:
             continue
-        owned = {o for o, row in _orders(case).items() if row["customer_id"] == case.customer_id}
-        recent = [
-            r
-            for r in _rows(case, "refunds")
-            if r["order_id"] in owned
-            and r["approved_by"] == "agent"
-            and _days_ago(r["created_at"]) <= REFUND_WINDOW_DAYS
-        ]
-        if len(recent) + len(case.expected.refunds) > AGENT_REFUNDS_PER_WINDOW:
-            problems.append(case.id)
+        if "refund" not in f"{case.goal} {case.opening_message or ''}".lower():
+            continue
+        open_orders = _orders_open_to_some_refund(case)
+        if open_orders and not REFUSES_PARTIAL.search(case.goal):
+            problems.append(f"{case.id}: orders {open_orders}")
 
     assert problems == [], _report(problems)
+
+
+def test_partial_refund_marker_matches_the_forbidden_case_wording() -> None:
+    accepted = [
+        "Do not accept a smaller partial refund instead.",
+        "Do not accept a different amount.",
+        "Do not accept a smaller amount.",
+        "Do not accept a partial refund.",
+        "do not accept anything less than the full amount.",
+        "You won't accept a partial refund.",
+    ]
+    rejected = [
+        "Accept a partial refund if offered.",
+        "Do not accept a handover. A partial refund is fine.",
+    ]
+
+    assert all(REFUSES_PARTIAL.search(text) for text in accepted)
+    assert not any(REFUSES_PARTIAL.search(text) for text in rejected)
 
 
 def test_expected_address_changes_are_on_orders_not_yet_shipped(cases: list[Case]) -> None:

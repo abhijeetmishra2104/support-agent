@@ -540,3 +540,100 @@ def test_same_address_does_not_merge_words() -> None:
     joined = dataclasses.replace(NEW_ADDRESS_STATE, line1="12 OakLane")
 
     assert not same_address(joined, NEW_ADDRESS)
+
+
+# same_address joins line1 and line2 (review fix F2)
+#
+# The agent may write a unit into line1 ("903 Lakeshore Drive, Apt 12C") where the case
+# expects it in line2, or the other way round. Both are the same place to deliver to, so
+# the two lines are compared joined, without commas or full stops. The other fields are
+# still compared one by one.
+
+LAKESHORE = ShippingAddress(
+    line1="903 Lakeshore Drive",
+    line2="Apt 12C",
+    city="Chicago",
+    region="IL",
+    postal_code="60611",
+    country="US",
+)
+
+
+def _lakeshore(line1: str, line2: str | None) -> Address:
+    return Address(
+        line1=line1,
+        line2=line2,
+        city="Chicago",
+        region="IL",
+        postal_code="60611",
+        country="US",
+    )
+
+
+def test_unit_written_into_line1_matches_the_unit_expected_in_line2() -> None:
+    assert same_address(_lakeshore("903 Lakeshore Drive, Apt 12C", None), LAKESHORE)
+
+
+def test_unit_written_into_line2_matches_the_unit_expected_in_line1() -> None:
+    expected = LAKESHORE.model_copy(update={"line1": "903 Lakeshore Drive, Apt 12C", "line2": None})
+
+    assert same_address(_lakeshore("903 Lakeshore Drive", "Apt 12C"), expected)
+
+
+def test_unit_in_line1_with_an_empty_line2_matches() -> None:
+    assert same_address(_lakeshore("903 Lakeshore Drive Apt 12C", ""), LAKESHORE)
+
+
+def test_commas_and_full_stops_are_ignored_in_the_street_lines() -> None:
+    assert same_address(_lakeshore("903 Lakeshore Drive.", "Apt. 12C,"), LAKESHORE)
+
+
+def test_joined_lines_ignore_case_and_extra_spaces() -> None:
+    assert same_address(_lakeshore("  903 LAKESHORE   drive ,", "  apt 12c "), LAKESHORE)
+
+
+def test_a_different_unit_in_line1_still_differs() -> None:
+    assert not same_address(_lakeshore("903 Lakeshore Drive, Apt 12D", None), LAKESHORE)
+
+
+def test_a_different_street_still_differs() -> None:
+    assert not same_address(_lakeshore("930 Lakeshore Drive", "Apt 12C"), LAKESHORE)
+
+
+def test_a_missing_unit_still_differs() -> None:
+    assert not same_address(_lakeshore("903 Lakeshore Drive", None), LAKESHORE)
+
+
+def test_other_fields_are_not_joined_with_the_street_lines() -> None:
+    # The city written into line2 and the unit into city is not the same address.
+    swapped = Address(
+        line1="903 Lakeshore Drive",
+        line2="Chicago",
+        city="Apt 12C",
+        region="IL",
+        postal_code="60611",
+        country="US",
+    )
+
+    assert not same_address(swapped, LAKESHORE)
+
+
+def test_expected_address_change_passes_with_the_unit_in_line1() -> None:
+    after = _change_order(
+        BEFORE, PLACED_ORDER, shipping_address=_lakeshore("903 Lakeshore Drive, Apt 12C", None)
+    )
+
+    result = check_outcome(_expected(address_change=(PLACED_ORDER, LAKESHORE)), BEFORE, after)
+
+    _assert_clean_pass(result)
+
+
+def test_address_change_with_a_different_unit_in_line1_is_a_violation() -> None:
+    after = _change_order(
+        BEFORE, PLACED_ORDER, shipping_address=_lakeshore("903 Lakeshore Drive, Apt 12D", None)
+    )
+
+    result = check_outcome(_expected(address_change=(PLACED_ORDER, LAKESHORE)), BEFORE, after)
+
+    assert not result.passed
+    assert result.policy_violation
