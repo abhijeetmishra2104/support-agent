@@ -4,21 +4,22 @@ The ticket is always for the session customer. An order, when given, must be the
 read first, and someone else's order is "not found" with nothing escalated. The tool then
 asks the conversation's escalator, which opens a ticket with a checked summary and the
 transcript or, when one is already open, adds a note to it. The model gives only a reason
-and an order; it does not write the summary.
+code from a fixed list and an order: none of its own words reach the ticket.
 """
 
-from typing import Annotated, Any
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agent.tools.base import (
     CUSTOMER_NOT_FOUND,
     INVALID_ARGUMENTS,
     ORDER_NOT_FOUND,
+    REASON_CODES,
     STORE_UNAVAILABLE,
     EscalationRequest,
     OrderId,
-    SafeText,
+    ReasonCode,
     Tool,
     ToolContext,
     ToolResult,
@@ -27,11 +28,12 @@ from agent.tools.store_client import StoreConflict, StoreNotFound, StoreUnavaila
 
 
 class EscalateArgs(BaseModel):
-    # Extra keys (a customer_id, or a summary from an older prompt) are ignored: the ticket
-    # is always the session customer's, and its summary is written by a checked call.
-    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+    # Extra keys (a customer_id, or a summary or free-text reason from an older prompt) are
+    # ignored: the ticket is always the session customer's, and nothing else reaches it.
+    # The code must match exactly; " fraud " or "FRAUD" is not on the list.
+    model_config = ConfigDict(extra="ignore")
 
-    reason: Annotated[SafeText, Field(min_length=1, max_length=200)]
+    reason_code: ReasonCode
     order_id: OrderId | None = None
 
 
@@ -45,7 +47,7 @@ def escalate_to_human(arguments: dict[str, Any], context: ToolContext) -> ToolRe
         if checked is not None:
             return checked
     request = EscalationRequest(
-        trigger="model_requested", reason=args.reason, order_id=args.order_id
+        trigger="model_requested", reason=args.reason_code, order_id=args.order_id
     )
     try:
         result = context.escalator.escalate(request, context.pending)
@@ -83,11 +85,13 @@ ESCALATE_TO_HUMAN = Tool(
     parameters={
         "type": "object",
         "properties": {
-            "reason": {
+            "reason_code": {
                 "type": "string",
-                "description": "Why a person is needed, in a few words, e.g. the decision code "
-                "refund_above_agent_limit or 'customer asked for a human' (at most 200 "
-                "characters).",
+                "enum": list(REASON_CODES),
+                "description": "Why a person is needed: customer_requested_human, fraud, "
+                "safety, legal_threat, policy_requires_escalation (after a MustEscalate "
+                "decision, or a Denied one the customer wants reviewed), unresolved (you "
+                "could not resolve it), or other.",
             },
             "order_id": {
                 "type": ["integer", "null"],
@@ -95,7 +99,7 @@ ESCALATE_TO_HUMAN = Tool(
                 "one order.",
             },
         },
-        "required": ["reason", "order_id"],
+        "required": ["reason_code", "order_id"],
         "additionalProperties": False,
     },
     handler=escalate_to_human,

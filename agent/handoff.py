@@ -39,6 +39,7 @@ from agent.llm import ModelClient, ModelRequest, classify_output_items, complete
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
 from agent.tools.base import (
+    REASON_CODES,
     EscalationRequest,
     EscalationResult,
     EscalationTrigger,
@@ -293,6 +294,23 @@ def _summary_texts(summary: HandoffSummary) -> list[str]:
     return texts
 
 
+# The ticket reason and the note: written by code from codes only
+
+
+def ticket_reason(request: EscalationRequest) -> str:
+    """The reason code the tool checked, or the trigger of an automatic escalation.
+
+    Checked again here, so that only a listed code can ever reach the store.
+    """
+    if request.trigger == "model_requested" and request.reason in REASON_CODES:
+        return request.reason
+    return request.trigger
+
+
+def note_body(trigger: EscalationTrigger, reason: str) -> str:
+    return f"Escalated again. Trigger: {trigger}. Reason code: {reason}."
+
+
 # The fallback: written by code only
 
 _FALLBACK_STOP_REASONS: dict[EscalationTrigger, str] = {
@@ -455,9 +473,7 @@ class ConversationHandoff:
         """Add a note to the open ticket, or open one. Raises StoreUnavailable, StoreNotFound
         or StoreConflict when the store refuses, and then nothing is saved."""
         own = self._own_data()
-        reason = request.reason
-        if text_mentions_other_customer(reason, own):
-            reason = request.trigger
+        reason = ticket_reason(request)
         if self.is_escalated():
             with self._sessions.begin() as session:
                 lock_conversation(session, self._conversation_id)
@@ -477,7 +493,7 @@ class ConversationHandoff:
         row = open_ticket(session, self._conversation_id)
         if row is None:
             return None
-        if not self._add_note(row.ticket_id, f"Escalated again ({request.trigger}): {reason}"):
+        if not self._add_note(row.ticket_id, note_body(request.trigger, reason)):
             close_ticket_row(session, row.id)
             return None
         return self._record(session, row.ticket_id, request.trigger, "noted")

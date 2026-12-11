@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from pydantic import AfterValidator, Field, StrictInt
 
@@ -25,12 +25,23 @@ def utc_now() -> datetime:
 
 # What started an escalation: the model asking for it, or one of the automatic triggers.
 EscalationTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+# Why the model asked for a person: a fixed list, so no model-written text reaches a ticket.
+ReasonCode = Literal[
+    "customer_requested_human",
+    "fraud",
+    "safety",
+    "legal_threat",
+    "policy_requires_escalation",
+    "unresolved",
+    "other",
+]
+REASON_CODES: tuple[str, ...] = get_args(ReasonCode)
 
 
 @dataclass(frozen=True, kw_only=True)
 class EscalationRequest:
     trigger: EscalationTrigger
-    # Short and model-written for model_requested, a code for the automatic triggers.
+    # A ReasonCode for model_requested; the trigger itself for the automatic triggers.
     reason: str
     # Already checked as the session customer's order, or None.
     order_id: int | None
