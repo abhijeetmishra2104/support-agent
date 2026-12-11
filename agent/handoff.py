@@ -261,16 +261,9 @@ class OwnData:
     email: str | None
 
 
-def mentions_other_customer(
-    summary: HandoffSummary,
-    *,
-    customer_id: int,
-    own_order_ids: frozenset[int] | None,
-    own_email: str | None,
-) -> bool:
+def mentions_other_customer(summary: HandoffSummary, own: OwnData) -> bool:
     """True if the summary names any order, email or customer id that is not the session
     customer's own. When the store could not say what is theirs, any reference counts."""
-    own = OwnData(customer_id=customer_id, order_ids=own_order_ids, email=own_email)
     if summary.order_id is not None and not _is_own_order(summary.order_id, own):
         return True
     return any(text_mentions_other_customer(text, own) for text in _summary_texts(summary))
@@ -459,41 +452,51 @@ class ConversationHandoff:
     def escalate(
         self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
     ) -> EscalationResult:
-        """Open a ticket, or add a note to the open one. Raises StoreUnavailable,
-        StoreNotFound or StoreConflict when the store refuses, and then nothing is saved."""
+        """Add a note to the open ticket, or open one. Raises StoreUnavailable, StoreNotFound
+        or StoreConflict when the store refuses, and then nothing is saved."""
         own = self._own_data()
         reason = request.reason
         if text_mentions_other_customer(reason, own):
             reason = request.trigger
-        # A summary is only needed for a new ticket; a note does not carry one.
-        stored = None if self.is_escalated() else self._summary(request, pending, own)
-        result = self._file(request, reason, stored, pending)
-        if result is None:
-            # The open ticket turned out to be closed, so a new one is needed after all.
-            result = self._file(request, reason, self._summary(request, pending, own), pending)
-        if result is None:
-            raise AssertionError("unreachable: with a summary, _file always files")
-        return result
+        if self.is_escalated():
+            with self._sessions.begin() as session:
+                lock_conversation(session, self._conversation_id)
+                noted = self._note_open_ticket(session, request, reason)
+            if noted is not None:
+                return noted
+            # A person closed the ticket since the last sync, so a new one is needed.
+        # Written before the lock is taken: the summary call can take seconds.
+        stored = self._summary(request, pending, own)
+        return self._create(request, reason, stored, pending)
 
-    def _file(
+    def _note_open_ticket(
+        self, session: Session, request: EscalationRequest, reason: str
+    ) -> EscalationResult | None:
+        """Note the conversation's open ticket. None if there is no open ticket to note,
+        including one the store says was closed, whose row is then closed here."""
+        row = open_ticket(session, self._conversation_id)
+        if row is None:
+            return None
+        if not self._add_note(row.ticket_id, f"Escalated again ({request.trigger}): {reason}"):
+            close_ticket_row(session, row.id)
+            return None
+        return EscalationResult(ticket_id=row.ticket_id, action="noted")
+
+    def _create(
         self,
         request: EscalationRequest,
         reason: str,
-        stored: StoredHandoff | None,
+        stored: StoredHandoff,
         pending: Sequence[dict[str, Any]],
-    ) -> EscalationResult | None:
-        """Note the open ticket or create one, with the conversation locked so that a
-        concurrent escalation waits and then sees this one's ticket. None when a new ticket
-        is needed but there is no summary yet."""
+    ) -> EscalationResult:
+        """Open a ticket with the conversation locked, so that a concurrent escalation waits
+        and then notes this one's ticket. If another escalation opened one while the summary
+        was being written, that ticket is noted instead."""
         with self._sessions.begin() as session:
             lock_conversation(session, self._conversation_id)
-            row = open_ticket(session, self._conversation_id)
-            if row is not None:
-                if self._add_note(row.ticket_id, f"Escalated again ({request.trigger}): {reason}"):
-                    return EscalationResult(ticket_id=row.ticket_id, action="noted")
-                close_ticket_row(session, row.id)
-            if stored is None:
-                return None
+            noted = self._note_open_ticket(session, request, reason)
+            if noted is not None:
+                return noted
             ticket = self._store.create_ticket(
                 customer_id=self._customer_id,
                 order_id=request.order_id,
@@ -503,14 +506,14 @@ class ConversationHandoff:
                 transcript=ticket_transcript(self._entries(session, pending)),
             )
             add_ticket_row(session, self._conversation_id, ticket.id)
-            logger.info(
-                "Conversation %d escalated (%s): ticket %d, summary by %s",
-                self._conversation_id,
-                request.trigger,
-                ticket.id,
-                stored.source,
-            )
-            return EscalationResult(ticket_id=ticket.id, action="created")
+        logger.info(
+            "Conversation %d escalated (%s): ticket %d, summary by %s",
+            self._conversation_id,
+            request.trigger,
+            ticket.id,
+            stored.source,
+        )
+        return EscalationResult(ticket_id=ticket.id, action="created")
 
     def _add_note(self, ticket_id: int, body: str) -> bool:
         """False if the ticket is closed or gone, so a new one should be opened."""
@@ -549,12 +552,7 @@ class ConversationHandoff:
         if summary is None:
             logger.warning("Handoff summary did not match the schema; using the fallback")
             return fallback_summary(request)
-        if mentions_other_customer(
-            summary,
-            customer_id=own.customer_id,
-            own_order_ids=own.order_ids,
-            own_email=own.email,
-        ):
+        if mentions_other_customer(summary, own):
             logger.warning("Handoff summary named data that is not the customer's; fallback")
             return fallback_summary(request)
         return StoredHandoff(**summary.model_dump(), source="model", trigger=request.trigger)
