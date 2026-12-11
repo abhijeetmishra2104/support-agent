@@ -89,6 +89,25 @@ class TranscriptOut(BaseModel):
     messages: list[TranscriptEntry]
 
 
+class ModelUsageOut(BaseModel):
+    """One model's share of a conversation. Counts only: no message content."""
+
+    model: str
+    calls: int  # every attempt, failed ones included
+    failed_calls: int
+    # Sums, with tokens the API did not report counted as 0. Input includes the cached part,
+    # as the API reports it.
+    input_tokens: int
+    cached_input_tokens: int
+    output_tokens: int
+    latency_ms: int  # summed over attempts
+
+
+class UsageOut(BaseModel):
+    conversation_id: int
+    models: list[ModelUsageOut]  # sorted by model name
+
+
 class ErrorBody(BaseModel):
     """The body of every non-2xx response."""
 

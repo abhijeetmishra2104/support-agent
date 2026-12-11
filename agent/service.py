@@ -20,13 +20,14 @@ from agent.conversations import (
     get_conversation,
     list_transcript,
     load_history,
+    usage_by_model,
 )
 from agent.db import make_engine, make_sessionmaker
 from agent.llm import ModelClient, make_openai_model_client
 from agent.loop import TurnEvent, run_turn
 from agent.models import Conversation
 from agent.prompts import build_instructions
-from agent.schemas import TranscriptOut
+from agent.schemas import TranscriptOut, UsageOut
 from agent.tools.base import ToolContext, utc_now
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
 
@@ -97,6 +98,16 @@ class AgentService:
                 customer_id=conversation.customer_id,
                 created_at=conversation.created_at,
                 messages=list_transcript(session, conversation_id),
+            )
+
+    def usage(self, conversation_id: int) -> UsageOut:
+        """Tokens, attempts and latency per model, for cost reports. No message content."""
+        with self.sessions() as session:
+            if get_conversation(session, conversation_id) is None:
+                raise ConversationNotFound()
+            return UsageOut(
+                conversation_id=conversation_id,
+                models=usage_by_model(session, conversation_id),
             )
 
 
