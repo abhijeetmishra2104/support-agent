@@ -19,10 +19,11 @@ from agent.tools.base import (
 )
 from agent.tools.customers import GET_CUSTOMER
 from agent.tools.orders import GET_ORDER, LIST_ORDERS
+from agent.tools.refunds import CREATE_REFUND
 
 logger = logging.getLogger(__name__)
 
-TOOLS: tuple[Tool, ...] = (GET_CUSTOMER, LIST_ORDERS, GET_ORDER)
+TOOLS: tuple[Tool, ...] = (GET_CUSTOMER, LIST_ORDERS, GET_ORDER, CREATE_REFUND)
 # Real arguments are a few dozen characters; the cap keeps a runaway model from making us
 # parse megabytes.
 MAX_ARGUMENTS_LENGTH = 10_000

@@ -5,19 +5,37 @@ never exception text or a stack trace, and they never quote the arguments the mo
 """
 
 import json
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
-from agent.tools.store_client import StoreClient
+from pydantic import AfterValidator, Field, StrictInt
+
+from agent.policy.decisions import Denied, MustEscalate
+from agent.policy.facts import OrderFacts
+from agent.tools.schemas import OrderSummaryView
+from agent.tools.store_client import MAX_DB_INT, StoreClient
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
 class ToolContext:
-    """What a handler may trust. The customer comes from the conversation, never the model."""
+    """What a handler may trust. The customer comes from the conversation, never the model.
+
+    `now` is the clock the policy reads, passed in so tests and evals can fix the date.
+    """
 
     customer_id: int
     store: StoreClient
+    now: Callable[[], datetime] = field(default=utc_now)
+
+
+DecisionName = Literal["Allowed", "Denied", "MustEscalate"]
 
 
 @dataclass(frozen=True)
@@ -26,6 +44,9 @@ class ToolResult:
     data: Any = None
     error: str | None = None
     message: str | None = None
+    # The policy's decision, for results of a policy check. A separate key rather than a
+    # kind of error, so "Allowed" can sit on a successful result too.
+    decision: DecisionName | None = None
 
     def to_output(self) -> str:
         """The JSON string sent back to the model as the function call's output."""
@@ -33,7 +54,15 @@ class ToolResult:
             payload: dict[str, Any] = {"ok": True, "data": self.data}
         else:
             payload = {"ok": False, "error": self.error, "message": self.message}
+        if self.decision is not None:
+            payload["decision"] = self.decision
         return json.dumps(payload, sort_keys=True)
+
+
+def decision_result(decision: Denied | MustEscalate) -> ToolResult:
+    """A policy refusal as the model reads it: the decision, its code and its reason."""
+    name: DecisionName = "Denied" if isinstance(decision, Denied) else "MustEscalate"
+    return ToolResult(ok=False, error=decision.code, message=decision.reason, decision=name)
 
 
 Handler = Callable[[dict[str, Any], ToolContext], ToolResult]
@@ -66,6 +95,34 @@ def error_result(error: str, message: str) -> ToolResult:
     return ToolResult(ok=False, error=error, message=message)
 
 
+# Argument types the write tools share. Strict: "1001", 1001.0 and true are not ids.
+OrderId = Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
+# NUL cannot be stored in Postgres text, and half of a UTF-16 pair cannot be encoded as
+# UTF-8, so either would fail at the store as an error the model cannot act on.
+_UNSAFE_TEXT = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _reject_unsafe_text(value: str) -> str:
+    if _UNSAFE_TEXT.search(value):
+        raise ValueError("text must not contain NUL or unpaired surrogates")
+    return value
+
+
+SafeText = Annotated[str, AfterValidator(_reject_unsafe_text)]
+
+
+def order_facts(order: OrderSummaryView) -> OrderFacts:
+    """The fields of a store order that the policy reads."""
+    return OrderFacts(
+        order_id=order.id,
+        customer_id=order.customer_id,
+        status=order.status,
+        delivered_at=order.delivered_at,
+        total_cents=order.total_cents,
+        refunded_cents=order.refunded_cents,
+    )
+
+
 # One result for "no such order" and "someone else's order", so the model, and through it
 # the customer, cannot tell which order numbers exist.
 ORDER_NOT_FOUND = error_result(
@@ -80,6 +137,10 @@ STORE_UNAVAILABLE = error_result("store_unavailable", "The store could not be re
 INVALID_ARGUMENTS = error_result(
     "invalid_arguments",
     "The arguments were not one JSON object with exactly the parameters this tool defines.",
+)
+# Its own code, so the model can recompute the amount rather than retry blindly.
+INVALID_AMOUNT = error_result(
+    "invalid_amount", "The refund amount was not a whole number of US cents greater than zero."
 )
 UNKNOWN_TOOL = error_result("unknown_tool", "There is no tool with that name.")
 TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
