@@ -280,6 +280,8 @@ _FACT_FIELDS = (
 )
 _CODE = re.compile(r"[a-z_]{1,60}")
 _TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
+# Tools whose successful result is the order itself, so its `id` is the order id.
+_ORDER_RESULTS = frozenset({"get_order", "change_shipping_address"})
 
 
 @dataclass(frozen=True)
@@ -328,12 +330,15 @@ def tool_facts(steps: Sequence[ToolStep]) -> ToolFacts:
 
 def _label(step: ToolStep) -> str:
     """The tool name, with the order number when the result names it (`order_id`, or `id`
-    for get_order). A policy refusal names none, but the policy ran only after the order was
-    read as the customer's, so then the call's checked order_id is shown."""
+    for a result that is the order itself). A policy refusal names none, but the policy ran
+    only after the order was read as the customer's, so then the call's checked order_id is
+    shown."""
     data = step.result.get("data")
     order_id: object = None
     if isinstance(data, dict):
-        order_id = data.get("order_id", data.get("id") if step.tool_name == "get_order" else None)
+        order_id = data.get(
+            "order_id", data.get("id") if step.tool_name in _ORDER_RESULTS else None
+        )
     elif step.result.get("decision") is not None and step.result.get("ok") is not True:
         order_id = step.arguments.get("order_id")
     if type(order_id) is int and order_id > 0:
