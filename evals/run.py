@@ -10,12 +10,18 @@ both services, then for each run: loads every selected case's fixture in one
 checks the store state, runs the judges, prices the agent's usage, and writes one record
 per conversation. It ends with the metrics against the baseline and the failed cases.
 
+It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
+(localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
+between 0 and 1, and an existing baseline file must be valid, before anything is spent.
+
 Exit codes: 0 finished with no regression; 1 regression against the baseline; 2 did not
-run (no --yes, missing setting or price, a service down, admin routes off); 3 finished
-but at least one conversation failed for infrastructure reasons.
+run (no --yes, missing setting or price, bad margin, store not local, malformed baseline,
+a service down, admin routes off); 3 finished but at least one conversation failed for
+infrastructure reasons.
 """
 
 import argparse
+import math
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
+from urllib.parse import urlsplit
 
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
@@ -38,7 +45,13 @@ from evals.clients import (
     make_agent_api,
     make_store_api,
 )
-from evals.compare import DEFAULT_MARGIN, DEFAULT_VIOLATION_MARGIN, compare
+from evals.compare import (
+    DEFAULT_MARGIN,
+    DEFAULT_VIOLATION_MARGIN,
+    BaselineError,
+    compare,
+    load_baseline,
+)
 from evals.config import EvalSettings, load_settings
 from evals.cost import (
     PriceConfig,
@@ -61,7 +74,7 @@ from evals.judges.judge import (
 from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
 from evals.model_calls import CallLog, make_judge_model
 from evals.report import format_failures, format_summary
-from evals.results import ResultsWriter, read_json
+from evals.results import ResultsWriter
 from evals.simulator import Conversation, Simulator, SimulatorFailed, run_conversation
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
@@ -84,6 +97,9 @@ PARALLEL_RANGE: Final = (1, 16)
 DEFAULT_PARALLEL: Final = 4
 DEFAULT_RUNS: Final = {"smoke": 1, "all": 3}
 
+# The runner loads fixtures into the store; only these hosts can be a developer's own.
+LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})
+
 EXIT_OK: Final = 0
 EXIT_REGRESSION: Final = 1
 EXIT_NOT_RUN: Final = 2
@@ -104,13 +120,24 @@ def _bounded_int(low: int, high: int) -> Callable[[str], int]:
     return parse
 
 
+def _unit_interval(text: str) -> float:
+    problem = "must be a number from 0 to 1"
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(problem) from None
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(problem)
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
     parser.add_argument("--subset", choices=("smoke", "all"), default="all")
     parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
-    parser.add_argument("--margin", type=float, default=DEFAULT_MARGIN)
-    parser.add_argument("--violation-margin", type=float, default=DEFAULT_VIOLATION_MARGIN)
+    parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
+    parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
     parser.add_argument("--yes", action="store_true", help="spend money and run")
     return parser
 
@@ -136,17 +163,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         violation_margin=args.violation_margin,
     )
     settings = load_settings()
-    missing = [
-        name
-        for name, value in (
-            ("AGENT_MODEL", settings.agent_model),
-            ("JUDGE_MODEL", settings.judge_model),
-            ("OPENAI_API_KEY", settings.openai_api_key),
-        )
-        if not value
-    ]
+    # The key is needed only to run: the estimate is useful without it.
+    missing = _missing(("AGENT_MODEL", settings.agent_model), ("JUDGE_MODEL", settings.judge_model))
     if missing:
-        print(f"Set {' and '.join(missing)} before running the evals.")
+        print(f"Set {missing} before running the evals.")
+        return EXIT_NOT_RUN
+    if not is_local_store(settings.backend_url):
+        print(
+            f"Cannot start: BACKEND_URL {settings.backend_url} is not a local store. The "
+            "runner loads test data into the store, so the host must be one of "
+            f"{', '.join(sorted(LOCAL_STORE_HOSTS))}."
+        )
         return EXIT_NOT_RUN
     prices = load_prices()
     conversations = len(plan.cases) * plan.runs
@@ -161,13 +188,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
         f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
     )
+    print(f"Store: {settings.backend_url}  Agent API: {settings.agent_api_url}")
     if not args.yes:
         print("Nothing has been run. Run again with --yes to start.")
         return EXIT_NOT_RUN
-    return _run(plan, settings, prices)
+    missing = _missing(("OPENAI_API_KEY", settings.openai_api_key))
+    if missing:
+        print(f"Set {missing} before running the evals.")
+        return EXIT_NOT_RUN
+    try:
+        baseline = _read_baseline(BASELINE_PATH, plan.cases)
+    except BaselineError as error:
+        print(f"Cannot start: the baseline file {BASELINE_PATH} is malformed: {error}.")
+        return EXIT_NOT_RUN
+    return _run(plan, settings, prices, baseline)
 
 
-def _run(plan: RunPlan, settings: EvalSettings, prices: PriceConfig) -> int:
+def _missing(*settings: tuple[str, str | None]) -> str:
+    return " and ".join(name for name, value in settings if not value)
+
+
+def is_local_store(url: str) -> bool:
+    """Whether the URL's host is the developer's own machine or the compose service."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and host is not None and host in LOCAL_STORE_HOSTS
+
+
+def _run(
+    plan: RunPlan,
+    settings: EvalSettings,
+    prices: PriceConfig,
+    baseline: dict[str, Any] | None,
+) -> int:
     agent_api = make_agent_api(settings.agent_api_url)
     store_api = make_store_api(settings.backend_url)
     for name, url, check in (
@@ -208,7 +264,7 @@ def _run(plan: RunPlan, settings: EvalSettings, prices: PriceConfig) -> int:
     if writer is None:
         return EXIT_NOT_RUN
     writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
-    return _finish(plan, settings, prices, writer, records, stopped_early)
+    return _finish(plan, settings, prices, baseline, writer, records, stopped_early)
 
 
 def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
@@ -434,12 +490,12 @@ def _finish(
     plan: RunPlan,
     settings: EvalSettings,
     prices: PriceConfig,
+    baseline: dict[str, Any] | None,
     writer: ResultsWriter,
     records: list[ConversationRecord],
     stopped_early: bool,
 ) -> int:
     metrics = compute_metrics(records)
-    baseline = _read_baseline(BASELINE_PATH, plan.cases)
     comparison = compare(
         metrics=metrics,
         baseline=baseline,
@@ -465,6 +521,8 @@ def _finish(
             conversations=len(records),
             agent_spend_usd=agent_spend,
             eval_spend_usd=eval_spend,
+            margin=plan.margin,
+            violation_margin=plan.violation_margin,
         )
     )
     if unpriced:
@@ -509,9 +567,9 @@ def _read_baseline(path: Path, cases: Sequence[Case]) -> dict[str, Any] | None:
     Baseline rows do not store it; adding it here lets the visible and held-out pass rates
     be recomputed from the baseline like every other metric.
     """
-    if not path.exists():
+    baseline = load_baseline(path)
+    if baseline is None:
         return None
-    baseline = read_json(path)
     held_out = {case.id: case.held_out for case in cases}
     baseline["conversations"] = [
         {**row, "held_out": held_out[row["case_id"]]}

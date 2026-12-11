@@ -10,9 +10,13 @@ margin defaults to 0, so by default any rise at all is a regression.
 """
 
 import dataclasses
+import json
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from evals.metrics import (
     RESOLUTION,
@@ -35,6 +39,54 @@ class Comparison:
     metrics: dict[str, Metric]  # the current metrics with baseline and diff filled in
     regressions: list[str]  # one sentence per regression, naming the metric key
     baseline_found: bool
+
+
+class BaselineError(ValueError):
+    """The baseline file exists but cannot be used."""
+
+
+class _BaselineRow(BaseModel):
+    """The fields of a baseline row that the comparison reads, with their types."""
+
+    model_config = ConfigDict(strict=True, extra="allow")
+
+    case_id: str
+    run_index: int
+    status: Literal["ok", "error"]
+    passed: bool
+    policy_violation: bool
+    ticket_created: bool
+    ticket_expectation: str
+    category: str
+    verdicts: dict[str, str]
+    agent_cost_usd: float | None
+    agent_latency_ms: float
+
+
+class _Baseline(BaseModel):
+    model_config = ConfigDict(strict=True, extra="allow")
+
+    conversations: list[_BaselineRow]
+
+
+def load_baseline(path: Path) -> dict[str, Any] | None:
+    """The baseline file as a dict, None when there is none, BaselineError when it is
+    malformed. Checked before a run starts, so a broken file cannot waste a paid run."""
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise BaselineError("it is not readable JSON") from None
+    if not isinstance(data, dict):
+        raise BaselineError("it does not hold a JSON object")
+    try:
+        _Baseline.model_validate(data)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise BaselineError(f"{where}: {first['msg']}") from None
+    return data
 
 
 def compare(

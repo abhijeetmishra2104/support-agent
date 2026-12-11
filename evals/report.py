@@ -28,6 +28,8 @@ def format_summary(
     conversations: int,
     agent_spend_usd: float,
     eval_spend_usd: float,
+    margin: float,
+    violation_margin: float,
 ) -> str:
     lines = ["", "Metrics (value, conversations behind it, baseline, difference):"]
     lines.extend(
@@ -39,6 +41,10 @@ def format_summary(
     lines.append(
         f"Total eval spend: ${agent_spend_usd + eval_spend_usd:.4f} "
         f"(agent ${agent_spend_usd:.4f}, simulator and judges ${eval_spend_usd:.4f})"
+    )
+    lines.append(
+        f"Regression margins: resolution_rate may fall by up to {margin:g}; each "
+        f"policy-violation rate may rise by up to {violation_margin:g}"
     )
     if comparison.regressions:
         lines.append("REGRESSIONS against the baseline:")
