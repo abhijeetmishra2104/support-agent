@@ -27,7 +27,7 @@ from agent.loop import TurnEvent, run_turn
 from agent.models import Conversation
 from agent.prompts import build_instructions
 from agent.schemas import TranscriptOut
-from agent.tools.base import ToolContext
+from agent.tools.base import ToolContext, utc_now
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
 
 
@@ -47,6 +47,8 @@ class AgentService:
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.perf_counter
     today: Callable[[], date] = field(default=_utc_today)
+    # The clock the tools' policy checks read, such as the 30-day refund window.
+    now: Callable[[], datetime] = field(default=utc_now)
 
     def start_conversation(self, customer_id: int) -> Conversation:
         """Start a conversation for a customer the store knows.
@@ -74,7 +76,9 @@ class AgentService:
         return run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
-            tool_context=ToolContext(customer_id=conversation.customer_id, store=self.store),
+            tool_context=ToolContext(
+                customer_id=conversation.customer_id, store=self.store, now=self.now
+            ),
             instructions=build_instructions(self.today()),
             history=history,
             user_text=text,

@@ -1,6 +1,7 @@
 """The HTTP client the tools use to read the store."""
 
 from collections.abc import Callable
+from datetime import datetime
 from functools import partial
 from typing import Any, get_args
 
@@ -15,6 +16,7 @@ from agent.tools.store_client import (
     validate_id,
 )
 from tests.agent_fakes import (
+    SUMMARY_FIELDS,
     UnavailableKind,
     default_store,
     order_body,
@@ -123,9 +125,17 @@ def test_get_order_owner_id_is_keyword_only() -> None:
         client.get_order(1001, 1)  # type: ignore[call-arg]
 
 
+def _without_time_zone(timestamp: str) -> str:
+    return datetime.fromisoformat(timestamp).replace(tzinfo=None).isoformat()
+
+
 def _drifted(change: str) -> dict[str, Any]:
     order = order_body(1007, 2, product="Bluetooth speaker", total_cents=8000)
-    if change == "unknown-status":
+    if change.startswith("naive-"):
+        # A time with no time zone could be read as any zone and shift the refund window.
+        field = change.removeprefix("naive-").replace("-", "_")
+        order[field] = _without_time_zone(order[field])
+    elif change == "unknown-status":
         order["status"] = "refunded"
     elif change == "missing-items":
         del order["items"]
@@ -134,7 +144,24 @@ def _drifted(change: str) -> dict[str, Any]:
     return order
 
 
-DRIFTS = ["unknown-status", "missing-items", "text-total"]
+DRIFTS = [
+    "unknown-status",
+    "missing-items",
+    "text-total",
+    "naive-placed-at",
+    "naive-shipped-at",
+    "naive-delivered-at",
+]
+
+
+def test_order_list_with_a_time_without_a_time_zone_is_unavailable() -> None:
+    order = order_body(1001, 1, product="Fountain pen", total_cents=4500)
+    summary = {k: order[k] for k in SUMMARY_FIELDS}
+    summary["placed_at"] = _without_time_zone(summary["placed_at"])
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(200, json=[summary]))
+
+    with pytest.raises(StoreUnavailable):
+        store_client(transport).list_orders(1)
 
 
 @pytest.mark.parametrize("change", DRIFTS)

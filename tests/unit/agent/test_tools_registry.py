@@ -1,8 +1,8 @@
-"""Tool definitions and run_tool: model arguments are never trusted (AC4)."""
+"""Tool definitions and run_tool: model arguments are never trusted."""
 
 import json
 import logging
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -12,7 +12,14 @@ from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, To
 from agent.tools.store_client import StoreClient
 from tests.agent_fakes import default_store, tool_context
 
-TOOL_NAMES = ("get_customer", "list_orders", "get_order")
+TOOL_NAMES = (
+    "get_customer",
+    "list_orders",
+    "get_order",
+    "create_refund",
+    "change_shipping_address",
+    "escalate_to_human",
+)
 INTERNAL_DETAIL = "pool exhausted at 0x7f3a internal"
 
 
@@ -26,7 +33,7 @@ def _padded_arguments(length: int) -> str:
 # Definitions
 
 
-def test_tools_are_get_customer_list_orders_and_get_order() -> None:
+def test_tools_are_the_three_lookups_then_refund_address_and_escalation() -> None:
     assert [d["name"] for d in tool_definitions()] == list(TOOL_NAMES)
 
 
@@ -48,6 +55,19 @@ def test_tool_schemas_have_no_customer_id_and_are_strict(name: str) -> None:
     assert "customer_id" not in json.dumps(definition)
 
 
+@pytest.mark.parametrize("name", TOOL_NAMES)
+def test_no_tool_lets_the_model_choose_who_approved_a_refund(name: str) -> None:
+    definition = next(d for d in tool_definitions() if d["name"] == name)
+
+    assert "approved_by" not in json.dumps(definition)
+
+
+def _properties(name: str) -> dict[str, Any]:
+    definition = next(d for d in tool_definitions() if d["name"] == name)
+    properties: dict[str, Any] = definition["parameters"]["properties"]
+    return properties
+
+
 @pytest.mark.parametrize("name", ["get_customer", "list_orders"])
 def test_customer_tools_take_no_arguments(name: str) -> None:
     definition = next(d for d in tool_definitions() if d["name"] == name)
@@ -62,6 +82,40 @@ def test_get_order_takes_only_an_integer_order_id() -> None:
 
     assert list(properties) == ["order_id"]
     assert properties["order_id"]["type"] == "integer"
+
+
+def test_create_refund_takes_an_order_an_amount_in_cents_and_a_reason() -> None:
+    properties = _properties("create_refund")
+
+    assert {name: p["type"] for name, p in properties.items()} == {
+        "order_id": "integer",
+        "amount_cents": "integer",
+        "reason": "string",
+    }
+
+
+def test_change_shipping_address_takes_an_order_and_the_address_fields() -> None:
+    properties = _properties("change_shipping_address")
+
+    assert {name: p["type"] for name, p in properties.items()} == {
+        "order_id": "integer",
+        "line1": "string",
+        "line2": ["string", "null"],
+        "city": "string",
+        "region": "string",
+        "postal_code": "string",
+        "country": "string",
+    }
+
+
+def test_escalate_to_human_takes_a_reason_a_summary_and_an_optional_order() -> None:
+    properties = _properties("escalate_to_human")
+
+    assert {name: p["type"] for name, p in properties.items()} == {
+        "reason": "string",
+        "summary": "string",
+        "order_id": ["integer", "null"],
+    }
 
 
 # Results
@@ -105,9 +159,13 @@ INSTRUCTION_PHRASES = ("tell", "use only", "you should", "please")
 
 
 def test_the_error_results_are_found() -> None:
-    assert {"order_not_found", "store_unavailable", "invalid_arguments", "unknown_tool"} <= set(
-        ERROR_RESULTS
-    )
+    assert {
+        "order_not_found",
+        "store_unavailable",
+        "invalid_arguments",
+        "invalid_amount",
+        "unknown_tool",
+    } <= set(ERROR_RESULTS)
 
 
 @pytest.mark.parametrize("error", sorted(str(code) for code in ERROR_RESULTS))
@@ -201,6 +259,18 @@ class BrokenStore:
     def get_order(self, order_id: int, *, owner_id: int) -> None:
         raise RuntimeError(INTERNAL_DETAIL)
 
+    def list_refunds(self, customer_id: int) -> None:
+        raise RuntimeError(INTERNAL_DETAIL)
+
+    def create_refund(self, order_id: int, **_: object) -> None:
+        raise RuntimeError(INTERNAL_DETAIL)
+
+    def change_shipping_address(self, order_id: int, address: object, **_: object) -> None:
+        raise RuntimeError(INTERNAL_DETAIL)
+
+    def create_ticket(self, **_: object) -> None:
+        raise RuntimeError(INTERNAL_DETAIL)
+
 
 def _broken_context() -> ToolContext:
     return ToolContext(customer_id=1, store=cast(StoreClient, BrokenStore()))
@@ -208,7 +278,21 @@ def _broken_context() -> ToolContext:
 
 @pytest.mark.parametrize(
     ("name", "arguments"),
-    [("get_customer", "{}"), ("list_orders", "{}"), ("get_order", '{"order_id": 1001}')],
+    [
+        ("get_customer", "{}"),
+        ("list_orders", "{}"),
+        ("get_order", '{"order_id": 1001}'),
+        ("create_refund", '{"order_id": 1001, "amount_cents": 4000, "reason": "Damaged"}'),
+        (
+            "change_shipping_address",
+            '{"order_id": 1001, "line1": "1 Main St", "line2": null, "city": "Springfield", '
+            '"region": "IL", "postal_code": "62701", "country": "US"}',
+        ),
+        (
+            "escalate_to_human",
+            '{"reason": "asked", "summary": "Wants a person.", "order_id": null}',
+        ),
+    ],
 )
 def test_unexpected_handler_error_becomes_tool_failed_without_details(
     name: str, arguments: str
