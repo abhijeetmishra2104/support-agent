@@ -74,20 +74,12 @@ ORDER_NOT_FOUND = error_result(
 CUSTOMER_NOT_FOUND = error_result(
     "customer_not_found", "The signed-in customer's account could not be found in the store."
 )
-STORE_UNAVAILABLE = error_result(
-    "store_unavailable",
-    "The store could not be reached right now. Tell the customer you cannot check this "
-    "right now and suggest trying again later.",
-)
+# Messages state facts only. What to tell the customer is decided by the system prompt,
+# not by data the model reads, which is never a source of instructions.
+STORE_UNAVAILABLE = error_result("store_unavailable", "The store could not be reached right now.")
 INVALID_ARGUMENTS = error_result(
     "invalid_arguments",
-    "The arguments were not valid for this tool. Send one JSON object with exactly the "
-    "parameters the tool defines.",
+    "The arguments were not one JSON object with exactly the parameters this tool defines.",
 )
-UNKNOWN_TOOL = error_result(
-    "unknown_tool", "There is no tool with that name. Use only the tools you were given."
-)
-TOOL_FAILED = error_result(
-    "tool_failed",
-    "The tool failed unexpectedly. Tell the customer you cannot check this right now.",
-)
+UNKNOWN_TOOL = error_result("unknown_tool", "There is no tool with that name.")
+TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
