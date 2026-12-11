@@ -2,13 +2,18 @@
 
 Call the model with the conversation so far. If it asks for tools, run them, add their
 results to the conversation and call it again. Stop when it answers in text, when the
-tool-round limit is reached, or when the model cannot be reached.
+tool-round limit is reached, when the same tool has failed twice, or when the model cannot
+be reached. The last three hand the conversation to a person on their own.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 """
 
+import dataclasses
+import json
+import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
@@ -28,18 +33,43 @@ from agent.llm import (
     user_item,
 )
 from agent.tools import run_tool, tool_definitions
-from agent.tools.base import TOO_MANY_TOOL_CALLS, TOOL_NOT_RUN, ToolContext, ToolResult
+from agent.tools.base import (
+    TOO_MANY_TOOL_CALLS,
+    TOOL_NOT_RUN,
+    EscalationRequest,
+    EscalationTrigger,
+    ToolContext,
+    ToolResult,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 10
 # Calls past this in one response are answered without running, so one response cannot
 # fan out into dozens of store requests.
 MAX_TOOL_CALLS_PER_ROUND = 5
+# A tool fails when the store is down or the tool broke. Policy decisions, bad arguments
+# and "the case is with a person" are answers, not failures, so they never count.
+AUTO_ESCALATE_ERRORS = frozenset({"store_unavailable", "tool_failed"})
+AUTO_ESCALATE_AFTER = 2
+# Escalating because escalation failed would only fail again.
+NEVER_COUNTED_TOOLS = frozenset({"escalate_to_human"})
+
+# Used only when a ticket was really opened or noted.
+HANDED_OFF_MESSAGE = (
+    "Sorry, I couldn't finish this here, so I've passed your conversation to a person who "
+    "will follow up with you."
+)
+# Used when the automatic escalation failed too, so they promise nothing.
 LIMIT_MESSAGE = "Sorry, I couldn't complete that request. Please try again with a simpler question."
 FAILURE_MESSAGE = (
     "Sorry, I'm having trouble answering right now. Please try again in a few minutes."
 )
+TOOL_FAILURE_MESSAGE = (
+    "Sorry, I can't do that right now because of a problem on our side. Please try again later."
+)
 
-Outcome = Literal["answered", "tool_limit", "model_failure"]
+Outcome = Literal["answered", "tool_limit", "model_failure", "tool_failures"]
 
 
 @dataclass(frozen=True)
@@ -86,6 +116,8 @@ def run_turn(
     question = user_item(user_text)
     recorder.add_items([question])
     conversation = [*history, question.item]
+    # Rebuilt from the saved history, so failures in earlier turns count too.
+    failures = failure_counts(history)
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
@@ -93,7 +125,9 @@ def run_turn(
         try:
             response = complete_with_retries(model, request, recorder.add_model_call, sleep, clock)
         except ModelUnavailable:
-            yield _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
+            yield _hand_off(
+                recorder, tool_context, "model_failure", FAILURE_MESSAGE, "model_failure"
+            )
             return
 
         if not response.tool_calls:
@@ -107,28 +141,98 @@ def run_turn(
         if round_number == MAX_TOOL_ROUNDS:
             # These calls are not run, so they are not saved either: a saved call without
             # its result would make the next turn's request invalid.
-            yield _canned_reply(recorder, LIMIT_MESSAGE, "tool_limit")
+            yield _hand_off(recorder, tool_context, "round_limit", LIMIT_MESSAGE, "tool_limit")
             return
 
         outputs: list[str] = []
+        failed_twice = False
         try:
             for index, call in enumerate(response.tool_calls):
                 yield ToolCallEvent(call.call_id, call.name, call.arguments)
-                result = _run_call(index, call, tool_context)
+                # A ticket opened by this call can then show the round that led to it.
+                pending = _round_so_far(response, outputs)
+                result = _run_call(index, call, dataclasses.replace(tool_context, pending=pending))
                 outputs.append(result.to_output())
                 yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
+                if _is_failure(call.name, result.error):
+                    failures[call.name] += 1
+                    # Exactly the second: a third failure after the handoff adds nothing.
+                    if failures[call.name] == AUTO_ESCALATE_AFTER:
+                        failed_twice = True
+                        break  # the rest of the round is saved as not run
         finally:
             # Also runs when the turn is closed (the client went away) or interrupted
             # mid-round: what ran is saved, and the exception then carries on.
             round_items = _round_items(response, outputs)
             recorder.add_items(round_items)
         conversation.extend(item.item for item in round_items)
+        if failed_twice:
+            yield _hand_off(
+                recorder, tool_context, "tool_failures", TOOL_FAILURE_MESSAGE, "tool_failures"
+            )
+            return
+
+
+def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:
+    """Tool failures per tool name in saved history items, counted as the loop counts them."""
+    names = {
+        item.get("call_id"): item.get("name", "")
+        for item in history
+        if item.get("type") == "function_call"
+    }
+    counts: Counter[str] = Counter()
+    for item in history:
+        if item.get("type") != "function_call_output":
+            continue
+        name = names.get(item.get("call_id"), "")
+        if _is_failure(name, _error_code(item.get("output"))):
+            counts[name] += 1
+    return counts
+
+
+def _is_failure(tool_name: str, error: str | None) -> bool:
+    return tool_name not in NEVER_COUNTED_TOOLS and error in AUTO_ESCALATE_ERRORS
+
+
+def _error_code(output: object) -> str | None:
+    """The error code of a saved tool output, which our own code wrote as JSON."""
+    try:
+        payload = json.loads(output) if isinstance(output, str) else None
+    except ValueError:
+        return None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error if isinstance(error, str) else None
 
 
 def _run_call(index: int, call: ToolCall, context: ToolContext) -> ToolResult:
     if index >= MAX_TOOL_CALLS_PER_ROUND:
         return TOO_MANY_TOOL_CALLS
     return run_tool(call.name, call.arguments, context)
+
+
+def _hand_off(
+    recorder: TurnRecorder,
+    context: ToolContext,
+    trigger: EscalationTrigger,
+    fallback_text: str,
+    outcome: Outcome,
+) -> ReplyEvent:
+    """Escalate on the agent's own initiative and reply. The reply promises a follow-up only
+    if a ticket was opened or noted; otherwise it is the old message, which promises none."""
+    text = HANDED_OFF_MESSAGE if _auto_escalate(context, trigger) else fallback_text
+    return _canned_reply(recorder, text, outcome)
+
+
+def _auto_escalate(context: ToolContext, trigger: EscalationTrigger) -> bool:
+    # The reason is the trigger's code: nothing model-written goes into an automatic ticket.
+    request = EscalationRequest(trigger=trigger, reason=trigger, order_id=None)
+    try:
+        context.escalator.escalate(request)
+    except Exception:
+        # Whatever went wrong, the customer still gets an answer; the cause goes to the log.
+        logger.warning("Automatic escalation (%s) failed", trigger, exc_info=True)
+        return False
+    return True
 
 
 def _round_items(response: ModelResponse, outputs: Sequence[str]) -> list[HistoryItem]:
@@ -143,6 +247,15 @@ def _round_items(response: ModelResponse, outputs: Sequence[str]) -> list[Histor
         *classify_output_items(response.output_items),
         *(tool_output_item(call.call_id, output) for call, output in paired),
     ]
+
+
+def _round_so_far(response: ModelResponse, outputs: Sequence[str]) -> tuple[dict[str, Any], ...]:
+    """The round as it stands, not saved yet: the model's items and the outputs so far."""
+    done = zip(response.tool_calls[: len(outputs)], outputs, strict=True)
+    return (
+        *response.output_items,
+        *(tool_output_item(call.call_id, output).item for call, output in done),
+    )
 
 
 def _canned_reply(recorder: TurnRecorder, text: str, outcome: Outcome) -> ReplyEvent:
