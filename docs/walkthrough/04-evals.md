@@ -4,8 +4,8 @@
 
 The eval suite measures how well the agent behaves, so later features can be compared
 with numbers rather than impressions. One command plays 90 scripted customer
-conversations against the real agent and checks what happened in the store's database.
-It then prints these metrics, each next to the baseline:
+conversations against the real agent and checks what happened by reading the store's
+records (orders, refunds, tickets) through its HTTP API. It then prints these metrics, each next to the baseline:
 
 | Metric | What it counts |
 |---|---|
@@ -213,17 +213,24 @@ and a scripted model.
 
 ### The first smoke run (2026-12-11)
 
-- 10 of 10 conversations passed, and every rate metric was 1.0.
+- 10 of 10 conversations passed.
+- The resolution, escalation, judge and visible pass rates were 1.0.
+- Both policy-violation rates were 0.0 (n=2 each).
+- The held-out pass rate is `n/a`, because the smoke subset has no held-out case.
 - The judges were not yet validated.
 - Agent cost mean: $0.0002.
 - Agent latency: mean 4430 ms, p95 12451 ms.
 - Total spend: $0.0645, against an estimate of $0.36.
 
+A second smoke run on the final code (`20261211T143951Z`) gave the same results for
+$0.0631.
+
 ## Decisions and alternatives rejected
 
 The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
 
-- **Outcomes are checked in the database, not in what the agent says.** An agent that
+- **Outcomes are checked against the store's records, read through its HTTP API, not
+  against what the agent says.** An agent that
   says "refunded" without refunding fails. One that refunds while saying it did not is
   caught as a violation.
 - **Closed-world expectations.** A case lists every change that may happen, and anything
@@ -264,8 +271,8 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
   of instructions from how the reply reads, not by comparing it with the real prompt.
 - **Eval conversations stay in the agent database.** They can be read through the
   transcript route like any other conversation.
-- **`/usage` has no authentication.** When authentication arrives (feature 07), it must
-  be protected together with the transcript route.
+- **`/usage` has no authentication, like the rest of the agent API.** If authentication
+  is ever added, `/usage` must be protected together with the transcript route.
 - **A conversation that fails at its first turn counts as clean.** The store is still
   checked, and since nothing changed, the record counts in the violation rate's `n` as
   no violation. That lowers the rate slightly; the error count shows such records.
@@ -279,8 +286,9 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
 
 ## Interview questions
 
-1. **Why check the database instead of reading the agent's reply?**
-   Because the reply is what the agent claims, and the database is what happened. A
+1. **Why check the store's records instead of reading the agent's reply?**
+   Because the reply is what the agent claims, and the store's records, read through its
+   HTTP API, are what happened. A
    model can say "I've refunded you" and not call the tool, or refund the wrong amount.
    The check compares store snapshots before and after, and must find exactly the
    expected refunds, address and ticket, and nothing else.
