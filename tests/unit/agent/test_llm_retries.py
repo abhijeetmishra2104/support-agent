@@ -272,3 +272,61 @@ def test_call_logs_never_contain_conversation_content(caplog: pytest.LogCaptureF
     logged = caplog.text
     assert CUSTOMER_TEXT not in logged
     assert REPLY_TEXT not in logged
+
+
+# Tool names come from the model, so they are untrusted text. A name outside the tool
+# registry is logged as "unknown" so it cannot forge log lines or drive a terminal.
+HOSTILE_TOOL_NAME = "get_order\x1b]0;pwned\x07\nINJECTED"
+
+
+def _call_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name.startswith("agent") and r.levelno == logging.INFO
+    ]
+
+
+def test_unregistered_tool_name_is_logged_as_unknown(caplog: pytest.LogCaptureFixture) -> None:
+    model = ScriptedModel([tool_request((HOSTILE_TOOL_NAME, {"order_id": 1001}))])
+
+    with caplog.at_level(logging.INFO):
+        _run(model, RecordingSleep())
+
+    lines = _call_log_lines(caplog)
+    assert len(lines) == 1
+    line = lines[0]
+    assert "unknown" in line
+    assert not [c for c in ("\x1b", "\x07", "\n", "\r") if c in line]
+    assert "INJECTED" not in line
+    assert "pwned" not in line
+    assert not [row for row in caplog.text.splitlines() if row.strip() == "INJECTED"]
+
+
+def test_registered_tool_name_is_logged_as_is_beside_an_unknown_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    model = ScriptedModel(
+        [tool_request(("list_orders", {}), (HOSTILE_TOOL_NAME, {"order_id": 1001}))]
+    )
+
+    with caplog.at_level(logging.INFO):
+        _run(model, RecordingSleep())
+
+    lines = _call_log_lines(caplog)
+    assert len(lines) == 1
+    assert "list_orders" in lines[0]
+    assert "unknown" in lines[0]
+    assert "INJECTED" not in lines[0]
+
+
+def test_registered_tool_name_alone_is_logged_as_is(caplog: pytest.LogCaptureFixture) -> None:
+    model = ScriptedModel([tool_request(("list_orders", {}))])
+
+    with caplog.at_level(logging.INFO):
+        _run(model, RecordingSleep())
+
+    lines = _call_log_lines(caplog)
+    assert len(lines) == 1
+    assert "list_orders" in lines[0]
+    assert "unknown" not in lines[0]

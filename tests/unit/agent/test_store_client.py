@@ -188,3 +188,39 @@ def test_own_order_is_still_read_in_full() -> None:
 
     assert read.items[0].name == "Fountain pen"
     assert read.customer_id == 1
+
+
+# A body nested deeper than the JSON parser can follow is a broken store response like any
+# other: the client's contract is that it raises only StoreNotFound or StoreUnavailable.
+
+DEPTH = 100_000
+DEEP_BODIES = {
+    "object": '{"customer_id": 1, "x": ' + "[" * DEPTH + "]" * DEPTH + "}",
+    "array": "[" * DEPTH + "]" * DEPTH,
+}
+
+
+def _deep_store(body: str) -> httpx2.MockTransport:
+    return httpx2.MockTransport(
+        lambda _: httpx2.Response(
+            200, content=body.encode(), headers={"content-type": "application/json"}
+        )
+    )
+
+
+@pytest.mark.parametrize("body", DEEP_BODIES.values(), ids=DEEP_BODIES.keys())
+def test_deeply_nested_order_body_is_unavailable(body: str) -> None:
+    with pytest.raises(StoreUnavailable):
+        store_client(_deep_store(body)).get_order(1001, owner_id=1)
+
+
+@pytest.mark.parametrize("body", DEEP_BODIES.values(), ids=DEEP_BODIES.keys())
+def test_deeply_nested_customer_body_is_unavailable(body: str) -> None:
+    with pytest.raises(StoreUnavailable):
+        store_client(_deep_store(body)).get_customer(1)
+
+
+@pytest.mark.parametrize("body", DEEP_BODIES.values(), ids=DEEP_BODIES.keys())
+def test_deeply_nested_order_list_body_is_unavailable(body: str) -> None:
+    with pytest.raises(StoreUnavailable):
+        store_client(_deep_store(body)).list_orders(1)

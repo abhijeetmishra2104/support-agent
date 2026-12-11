@@ -61,3 +61,20 @@ def test_unexpected_store_status_counts_as_unavailable(status: int) -> None:
     result = run_tool("get_order", '{"order_id": 1001}', tool_context(1, transport))
 
     assert result == STORE_UNAVAILABLE
+
+
+DEPTH = 100_000
+DEEP_BODY = '{"customer_id": 1, "x": ' + "[" * DEPTH + "]" * DEPTH + "}"
+
+
+@pytest.mark.parametrize(("name", "arguments"), CALLS)
+def test_deeply_nested_store_body_counts_as_unavailable(name: str, arguments: str) -> None:
+    transport = httpx2.MockTransport(
+        lambda _: httpx2.Response(
+            200, content=DEEP_BODY.encode(), headers={"content-type": "application/json"}
+        )
+    )
+
+    result = run_tool(name, arguments, tool_context(1, transport))
+
+    assert result == STORE_UNAVAILABLE

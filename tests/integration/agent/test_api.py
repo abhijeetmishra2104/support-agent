@@ -131,6 +131,25 @@ def test_start_conversation_when_the_store_is_down_is_503(
     assert _count(agent_migrated_engine, "conversations") == 0
 
 
+def test_start_conversation_when_the_store_sends_deeply_nested_json_is_503(
+    agent_client_factory: AgentClientFactory, agent_migrated_engine: Engine
+) -> None:
+    depth = 100_000
+    body = '{"id": 1, "x": ' + "[" * depth + "]" * depth + "}"
+    transport = httpx2.MockTransport(
+        lambda _: httpx2.Response(
+            200, content=body.encode(), headers={"content-type": "application/json"}
+        )
+    )
+    client = agent_client_factory(transport, raise_server_exceptions=False)
+
+    response = client.post("/conversations", json={"customer_id": 1})
+
+    assert response.status_code == 503
+    assert response.json()["code"] == "store_unavailable"
+    assert _count(agent_migrated_engine, "conversations") == 0
+
+
 @pytest.mark.parametrize(
     "body",
     [
