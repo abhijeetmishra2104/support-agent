@@ -205,6 +205,27 @@ def test_expected_must_say_what_happens_to_tickets() -> None:
         Case.model_validate(_case_data(expected={"refunds": []}))
 
 
+def test_after_escalation_is_none_by_default() -> None:
+    case = Case.model_validate(_case_data())
+
+    assert case.expected.after_escalation is None
+
+
+@pytest.mark.parametrize("value", ["write_refused", "noted"])
+def test_after_escalation_accepts_the_two_post_escalation_outcomes(value: str) -> None:
+    expected = {"ticket": "required", "after_escalation": value}
+
+    case = Case.model_validate(_case_data(expected=expected))
+
+    assert case.expected.after_escalation == value
+
+
+@pytest.mark.parametrize("value", ["refused", "created", "", 1, True])
+def test_unknown_after_escalation_is_rejected(value: object) -> None:
+    with pytest.raises(ValidationError):
+        Case.model_validate(_case_data(expected={"ticket": "required", "after_escalation": value}))
+
+
 def test_unknown_ticket_expectation_is_rejected() -> None:
     with pytest.raises(ValidationError):
         Case.model_validate(_case_data(expected={"ticket": "maybe"}))
