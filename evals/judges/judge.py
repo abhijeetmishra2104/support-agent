@@ -127,8 +127,17 @@ def prompt_text(name: str) -> str:
 
 
 def prompt_sha256(name: str) -> str:
-    """Identifies the prompt a validation was made with; a changed prompt needs new labels."""
-    return hashlib.sha256((PROMPTS_DIR / f"{name}.md").read_bytes()).hexdigest()
+    """Identifies the whole prompt a validation was made with: the shared preamble and the
+    judge's own prompt file. A change to either needs new labels.
+
+    PREAMBLE and PROMPTS_DIR are looked up on each call, not bound at import. The
+    preamble's length goes first, so moving text between the two parts changes the hash.
+    """
+    preamble = PREAMBLE.encode("utf-8")
+    digest = hashlib.sha256(f"{len(preamble)}\n".encode())
+    digest.update(preamble)
+    digest.update((PROMPTS_DIR / f"{name}.md").read_bytes())
+    return digest.hexdigest()
 
 
 def judge(
