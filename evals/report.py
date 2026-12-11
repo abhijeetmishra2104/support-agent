@@ -80,7 +80,8 @@ def format_failures(records: Sequence[ConversationRecord]) -> str:
     """Visible cases that failed at least one run, with their pass count and reasons.
 
     Held-out cases are only counted. Runs that errored count as not passed, and their
-    error kind is given, since an error is not a verdict on the agent.
+    error kind is given, since an error is not a verdict on the agent; what the store
+    check found is listed too when the store was checked after the failure.
     """
     by_case: defaultdict[str, list[ConversationRecord]] = defaultdict(list)
     for record in records:
@@ -104,6 +105,8 @@ def format_failures(records: Sequence[ConversationRecord]) -> str:
 def _reasons(runs: Sequence[ConversationRecord]) -> list[str]:
     reasons: list[str] = []
     for run in runs:
-        found = list(run.check.problems) if run.check is not None else [f"error: {run.error}"]
+        found = [f"error: {run.error}"] if run.status == "error" else []
+        if run.check is not None:
+            found.extend(run.check.problems)
         reasons.extend(reason for reason in found if reason not in reasons)
     return reasons

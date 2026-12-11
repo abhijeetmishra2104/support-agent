@@ -150,13 +150,18 @@ def run_conversation(
     agent: AgentApi,
     simulator: Simulator,
     on_call: Callable[[ModelCallRecord], None],
+    on_start: Callable[[int], None] | None = None,
 ) -> Conversation:
     """Play the case until the customer ends it or the agent has replied ten times.
 
     A case's `opening_message` is sent verbatim as the first turn instead of asking the
-    simulator, so injection texts reach the agent exactly as written.
+    simulator, so injection texts reach the agent exactly as written. `on_start` receives
+    the conversation id as soon as it exists, so a caller can still check the store and
+    read the agent's usage if the conversation fails part-way.
     """
     conversation_id = agent.start_conversation(case.customer_id)
+    if on_start is not None:
+        on_start(conversation_id)
     exchanges: list[Exchange] = []
     latency_ms = 0
     for turn in range(MAX_CUSTOMER_TURNS):
