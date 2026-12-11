@@ -32,4 +32,7 @@ def check_address_change(*, customer_id: int, order: OrderFacts) -> PolicyOutcom
         code="allowed",
         reason=f"Order {order.order_id} has not shipped yet, so its shipping address can be "
         "changed.",
+        action="address",
+        order_id=order.order_id,
+        amount_cents=None,
     )

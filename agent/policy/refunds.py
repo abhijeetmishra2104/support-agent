@@ -52,6 +52,9 @@ def check_refund(
             code="allowed",
             reason=f"A refund of {format_usd(amount_cents)} on order {order.order_id} meets "
             "every refund rule.",
+            action="refund",
+            order_id=order.order_id,
+            amount_cents=amount_cents,
         )
     )
 

@@ -17,7 +17,7 @@ import httpx2
 import pydantic_core
 from pydantic import TypeAdapter, ValidationError
 
-from agent.policy.decisions import Allowed
+from agent.policy.decisions import Action, Allowed
 from agent.tools.schemas import (
     AddressView,
     CustomerView,
@@ -80,10 +80,19 @@ def validate_id(value: object) -> int:
     return value
 
 
-def _require_allowed(allowed: object) -> None:
+def _require_allowed(
+    allowed: object, action: Action, order_id: int, amount_cents: int | None
+) -> None:
+    """Refuse a write unless `allowed` is the policy's approval of exactly this write."""
     # The type hint already says Allowed; this also stops a caller that ignores the hints.
     if not isinstance(allowed, Allowed):
         raise TypeError("a store write needs the policy's Allowed decision")
+    if (allowed.action, allowed.order_id, allowed.amount_cents) != (
+        action,
+        order_id,
+        amount_cents,
+    ):
+        raise ValueError("the Allowed decision was made for a different write")
 
 
 class StoreClient:
@@ -120,9 +129,9 @@ class StoreClient:
     ) -> RefundView:
         """Refund `amount_cents` on the order, recorded as approved by the agent.
 
-        `allowed` is the refund policy's decision for this refund; nothing else is accepted.
+        `allowed` must be the refund policy's approval of this refund: same order, same amount.
         """
-        _require_allowed(allowed)
+        _require_allowed(allowed, "refund", order_id, amount_cents)
         path = f"/orders/{validate_id(order_id)}/refunds"
         body = {
             # The same bounds as an id: a whole number from 1 to the INTEGER maximum.
@@ -136,8 +145,8 @@ class StoreClient:
     def change_shipping_address(
         self, order_id: int, address: AddressView, *, allowed: Allowed
     ) -> OrderDetailView:
-        """Change where the order ships. `allowed` is the address policy's decision."""
-        _require_allowed(allowed)
+        """Change where the order ships. `allowed` must approve an address change on it."""
+        _require_allowed(allowed, "address", order_id, None)
         path = f"/orders/{validate_id(order_id)}/shipping-address"
         body = address.model_dump(mode="json")
         response = self._send("PATCH", path, body, 200, _ADDRESS_CONFLICTS)

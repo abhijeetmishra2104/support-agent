@@ -10,12 +10,24 @@ missing order.
 """
 
 from dataclasses import dataclass
+from typing import Literal
+
+Action = Literal["refund", "address"]
 
 
 @dataclass(frozen=True, kw_only=True)
 class Allowed:
+    """Approval for one write: this action, on this order, for this amount.
+
+    The store client checks all three against the write it is asked to make, so an Allowed
+    for a $40 refund on one order cannot be reused for another order, amount or action.
+    """
+
     code: str
     reason: str
+    action: Action
+    order_id: int
+    amount_cents: int | None  # None for an address change
 
 
 @dataclass(frozen=True, kw_only=True)
