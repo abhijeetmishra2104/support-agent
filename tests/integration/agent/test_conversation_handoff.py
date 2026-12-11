@@ -1729,3 +1729,146 @@ def test_a_successful_address_change_shows_the_order_id_from_its_result(
     facts = [json.dumps(e) for e in _handoff_of(case)["checked"] + _handoff_of(case)["tried"]]
     assert any("change_shipping_address" in e and "1001" in e for e in facts)
     assert "51006" not in "".join(facts)
+
+
+# R16: each group of 3+ digits is checked on its own; only short groups are joined
+
+ORDERS_50105_AND_50905: list[ToolStep] = [
+    _get_order(id=50105),
+    ("get_order", {"order_id": 50905}, {"ok": True, "data": _order(id=50905, total_cents=18000)}),
+]
+
+ID_BESIDE_QUANTITY = {
+    "comma-then-count": "Order 50105, 1 mug was chipped.",
+    "dash-counts": "Order 50105 - 4 mugs, 1 chipped.",
+    "dash-count-and-money": "Order 50905 - 1 lamp - $180.00.",
+    "hash-and-times": "Order #50905, 1 x lamp.",
+}
+
+
+@pytest.mark.parametrize("sentence", ID_BESIDE_QUANTITY.values(), ids=ID_BESIDE_QUANTITY.keys())
+def test_a_known_id_next_to_a_small_quantity_grounds(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _results_case(
+        agent_sessions, summary_reply(customer_goal=sentence), tools=ORDERS_50105_AND_50905
+    )
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+SHORT_GROUPS_STILL_JOINED = {
+    "spaces": "Compare with parcel 5 0 9 9 9.",
+    "commas": "Compare with parcel 5,0,9,9,9.",
+    "long-then-short": "Compare with parcel 509 99.",
+}
+
+
+@pytest.mark.parametrize(
+    "sentence", SHORT_GROUPS_STILL_JOINED.values(), ids=SHORT_GROUPS_STILL_JOINED.keys()
+)
+def test_short_digit_groups_are_still_joined_and_checked(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _results_case(
+        agent_sessions, summary_reply(next_step=sentence), tools=ORDERS_50105_AND_50905
+    )
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+# R17: a cents value grounds only when written as money
+
+REFUND_OF_1043: list[ToolStep] = [
+    _get_order(),
+    (
+        "create_refund",
+        {"order_id": 1001, "amount_cents": 1043, "reason": "Broken"},
+        {
+            "ok": True,
+            "data": {"id": 5, "order_id": 1001, "amount_cents": 1043},
+            "decision": "Allowed",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["Compare with order 1043.", "Check 1043 as well."],
+    ids=["after-order", "bare"],
+)
+def test_a_cents_value_written_as_a_bare_number_grounds_nothing(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=REFUND_OF_1043)
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+def test_a_cents_value_written_as_money_grounds(agent_sessions: sessionmaker[Session]) -> None:
+    sentence = "$10.43 refunded on order 1001."
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=REFUND_OF_1043)
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+# R18: money written straight after "order", "customer" or "#" is read as a reference
+
+
+def _judged_case_of(sessions: sessionmaker[Session], cents: int, sentence: str) -> Case:
+    tools: list[ToolStep] = [
+        _get_order(),
+        (
+            "create_refund",
+            {"order_id": 1001, "amount_cents": cents, "reason": "Broken"},
+            DENIED_50999,
+        ),
+    ]
+    return _results_case(sessions, summary_reply(next_step=sentence), tools=tools)
+
+
+MONEY_AFTER_A_REFERENCE = {
+    "order-dollar": "Compare with order $50999.",
+    "order-hash-dollars": "Compare with order #50999 dollars.",
+    "order-number-dollar": "Compare with order number: $50999.",
+    "customer-id-dollar": "Same as customer id: $50999.",
+}
+
+
+@pytest.mark.parametrize("cents", [5_099_900, 50_999], ids=["judged-dollars", "judged-cents"])
+@pytest.mark.parametrize(
+    "sentence", MONEY_AFTER_A_REFERENCE.values(), ids=MONEY_AFTER_A_REFERENCE.keys()
+)
+def test_money_written_as_a_reference_is_checked_as_one(
+    agent_sessions: sessionmaker[Session], cents: int, sentence: str
+) -> None:
+    case = _judged_case_of(agent_sessions, cents, sentence)
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+def test_the_same_judged_amount_written_as_plain_money_grounds(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _judged_case_of(agent_sessions, 5_099_900, "The customer asked for $50,999.00.")
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
