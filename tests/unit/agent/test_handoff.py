@@ -9,6 +9,7 @@ tests/integration/agent/test_conversation_handoff.py.
 """
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
@@ -364,7 +365,7 @@ def test_a_summary_naming_the_customers_own_email_and_id_passes() -> None:
     assert _mentions(summary) is False
 
 
-TEXT_FIELDS = {
+TEXT_FIELDS: dict[str, Callable[[str], dict[str, Any]]] = {
     "customer_goal": lambda text: {"customer_goal": text},
     "stop_reason": lambda text: {"stop_reason": text},
     "next_step": lambda text: {"next_step": text},
