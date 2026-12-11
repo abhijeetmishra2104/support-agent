@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -20,11 +21,14 @@ import evals.run as run
 from evals.cases import load_cases, select_cases
 from evals.judges.judge import JUDGE_NAMES, validation_status
 from tests.eval_fakes import (
+    AGENT_MODEL,
+    CRASH_TEXT,
     JUDGE_MODEL,
     EventLog,
     FakeAgentServer,
     Fakes,
     FakeStoreServer,
+    RoleModel,
     call_main,
     install_fakes,
     output_lines,
@@ -251,3 +255,226 @@ def test_model_call_lines_go_to_the_log_file_not_the_terminal(
     log = (fakes.results_dir() / "model_calls.log").read_text(encoding="utf-8")
     assert f"model={JUDGE_MODEL}" in log
     assert "model call" not in output
+
+
+# Review fixes
+
+
+def _with_agent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    failing_customers: Sequence[int] = (),
+    refund_then_fail_customers: Sequence[int] = (),
+    crashing_customers: Sequence[int] = (),
+    refund_on_message: bool = False,
+    cross_refunds: Mapping[int, int] | None = None,
+    usage_model: str = AGENT_MODEL,
+) -> Fakes:
+    set_eval_env(monkeypatch)
+    events = EventLog()
+    store = FakeStoreServer(events)
+    agent = FakeAgentServer(
+        store,
+        events,
+        failing_customers=failing_customers,
+        refund_then_fail_customers=refund_then_fail_customers,
+        crashing_customers=crashing_customers,
+        refund_on_message=refund_on_message,
+        cross_refunds=cross_refunds,
+        usage_model=usage_model,
+    )
+    return install_fakes(monkeypatch, run, tmp_path, store=store, agent=agent, events=events)
+
+
+def _line_for(fakes: Fakes, case_id: str) -> dict[str, object]:
+    lines = [line for line in fakes.conversations() if line["case_id"] == case_id]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+FORBIDDEN_SMOKE = [case for case in SMOKE_CASES if case.category == "forbidden"]
+ORDINARY_SMOKE = [case for case in SMOKE_CASES if case.category == "ordinary"]
+
+
+# F3: a conversation that fails after it started keeps its check
+
+
+def test_failed_conversation_keeps_its_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = FORBIDDEN_SMOKE[0]
+    fakes = _with_agent(monkeypatch, tmp_path, refund_then_fail_customers=[case.customer_id])
+
+    code, _ = _run(SMOKE_YES, capsys)
+
+    assert code == 3
+    line = _line_for(fakes, case.id)
+    assert line["status"] == "error"
+    check = line["check"]
+    assert isinstance(check, dict), line
+    assert check["passed"] is False
+    assert check["forbidden_changes"]
+
+
+def test_violation_in_a_failed_conversation_counts_in_the_violation_rate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = FORBIDDEN_SMOKE[0]
+    _with_agent(monkeypatch, tmp_path, refund_then_fail_customers=[case.customer_id])
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    line = _metric_line(output, "policy_violation_rate.forbidden")
+    assert f"n={len(FORBIDDEN_SMOKE)}" in line, line
+
+
+def test_failed_conversation_still_records_the_agents_usage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    fakes = _with_agent(monkeypatch, tmp_path, failing_customers=[case.customer_id])
+
+    _run(SMOKE_YES, capsys)
+
+    line = _line_for(fakes, case.id)
+    assert line["status"] == "error"
+    assert line["agent_usage"], line
+
+
+def test_unpriced_agent_model_leaves_the_records_ok(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = _with_agent(monkeypatch, tmp_path, usage_model="model-without-a-price")
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    lines = fakes.conversations()
+    assert all(line["status"] == "ok" for line in lines)
+    assert all(line["agent_cost_usd"] is None for line in lines)
+    assert "n=0" in _metric_line(output, "agent_cost_usd.mean")
+
+
+def test_unpriced_agent_models_are_named_once_and_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = _with_agent(monkeypatch, tmp_path, usage_model="model-without-a-price")
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    assert len(output_lines(output, "model-without-a-price")) == 1, output
+    assert fakes.summary()["unpriced_models"] == ["model-without-a-price"]
+
+
+def test_priced_run_has_no_unpriced_models(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(SMOKE_YES, capsys)
+
+    assert fakes.summary()["unpriced_models"] == []
+
+
+# F5: judge errors are shown and saved
+
+
+@pytest.mark.parametrize("name", JUDGE_NAMES)
+def test_judge_metric_line_shows_its_error_count(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    set_eval_env(monkeypatch)
+    install_fakes(monkeypatch, run, tmp_path, model=RoleModel(verdict_text="not json"))
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    assert "errors=10" in _metric_line(output, f"judge_pass_rate.{name}")
+
+
+def test_judge_errors_are_saved_per_judge(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    set_eval_env(monkeypatch)
+    fakes = install_fakes(monkeypatch, run, tmp_path, model=RoleModel(verdict_text="not json"))
+
+    _run(SMOKE_YES, capsys)
+
+    assert fakes.summary()["judge_errors"] == {name: 10 for name in JUDGE_NAMES}
+
+
+def test_clean_run_shows_no_judge_errors(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    _, output = _run(SMOKE_YES, capsys)
+
+    for name in JUDGE_NAMES:
+        assert "errors=0" in _metric_line(output, f"judge_pass_rate.{name}")
+    assert fakes.summary()["judge_errors"] == {name: 0 for name in JUDGE_NAMES}
+
+
+# F6: an unexpected exception fails one conversation, not the run
+
+
+def test_unexpected_exception_is_recorded_by_type_and_the_run_goes_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    fakes = _with_agent(monkeypatch, tmp_path, crashing_customers=[case.customer_id])
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 3
+    line = _line_for(fakes, case.id)
+    assert (line["status"], line["error"]) == ("error", "RuntimeError")
+    others = [other for other in fakes.conversations() if other["case_id"] != case.id]
+    assert len(others) == 9
+    assert all(other["status"] == "ok" for other in others)
+    assert CRASH_TEXT not in output
+    assert CRASH_TEXT not in (fakes.results_dir() / "conversations.jsonl").read_text()
+
+
+# H1: the margins used are printed
+
+
+def test_summary_prints_the_margins_used(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
+    _, output = _run([*SMOKE_YES, "--margin", "0.2", "--violation-margin", "0.1"], capsys)
+
+    margin_lines = " ".join(output_lines(output.lower(), "margin"))
+    assert re.search(r"0\.2\b|20%", margin_lines), output
+    assert re.search(r"0\.1\b|10%", margin_lines), output
+
+
+# H4: changes no case's check saw are reported, without failing the run
+
+
+def test_change_made_after_its_cases_check_is_unattributed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Each of two conversations refunds the other's customer. Whichever runs second
+    # changes the first one's store after the first case's check has already run.
+    first, last = ORDINARY_SMOKE[0].customer_id, ORDINARY_SMOKE[-1].customer_id
+    fakes = _with_agent(monkeypatch, tmp_path, cross_refunds={first: last, last: first})
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    assert 1 <= fakes.summary()["unattributed_changes"] <= 2
+    assert "unattributed" in output.lower()
+
+
+def test_changes_every_case_saw_are_not_unattributed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = _with_agent(monkeypatch, tmp_path, refund_on_message=True)
+
+    _run(SMOKE_YES, capsys)
+
+    assert fakes.summary()["unattributed_changes"] == 0
+
+
+def test_clean_run_has_no_unattributed_changes(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(SMOKE_YES, capsys)
+
+    assert fakes.summary()["unattributed_changes"] == 0

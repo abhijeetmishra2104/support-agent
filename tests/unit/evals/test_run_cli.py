@@ -20,6 +20,8 @@ import evals.run as run
 from evals.cases import load_cases, select_cases
 from tests.eval_fakes import (
     AGENT_ERROR_TEXT,
+    AGENT_URL,
+    BACKEND_ENV_URL,
     EventLog,
     FakeAgentServer,
     Fakes,
@@ -368,3 +370,151 @@ def test_violation_margin_alone_does_not_excuse_a_resolution_drop(
     code, _ = _run([*SMOKE_YES, "--violation-margin", "1.0"], capsys)
 
     assert code == 1
+
+
+# Review fixes
+
+
+def _assert_nothing_spent(fakes: Fakes) -> None:
+    assert fakes.store.loads == []
+    assert fakes.agent.started() == []
+    assert fakes.model.calls == 0
+
+
+# F7: a malformed baseline stops the run before any spend
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{not json",
+        "[]",
+        '{"metrics": {}}',
+        '{"conversations": "every one passed"}',
+        '{"conversations": [{"case_id": "ord-001"}]}',
+    ],
+    ids=["not-json", "not-an-object", "no-conversations", "rows-not-a-list", "row-missing-fields"],
+)
+def test_malformed_baseline_stops_the_run_before_any_spend(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], content: str
+) -> None:
+    fakes.baseline_path.write_text(content, encoding="utf-8")
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 2
+    _assert_nothing_spent(fakes)
+    assert fakes.baseline_path.name in output
+
+
+def test_valid_baseline_lets_the_run_go_ahead(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A baseline nothing passed and nothing violated: the clean fake agent cannot regress
+    # against it, so the run must go ahead and exit 0.
+    write_baseline(fakes.baseline_path, select_cases(load_cases(), "smoke"), passed=False)
+
+    code, _ = _run(SMOKE_YES, capsys)
+
+    assert code == 0
+    assert len(fakes.agent.started()) == 10
+
+
+# H1: margins must be finite and between 0 and 1
+
+
+@pytest.mark.parametrize("flag", ["--margin", "--violation-margin"])
+@pytest.mark.parametrize("value", ["-0.01", "1.01", "2", "nan", "inf", "-inf"])
+def test_margin_outside_0_to_1_is_refused(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    code, _ = _run([*SMOKE_YES, flag, value], capsys)
+
+    assert code == 2
+    _assert_nothing_contacted(fakes)
+
+
+@pytest.mark.parametrize("flag", ["--margin", "--violation-margin"])
+@pytest.mark.parametrize("value", ["0", "0.5", "1"])
+def test_margin_from_0_to_1_is_accepted(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    code, _ = _run([*SMOKE_YES, flag, value], capsys)
+
+    assert code == 0
+
+
+# H6: the runner says where it will write, and only writes to a local store
+
+
+def test_dry_run_prints_the_store_and_agent_urls(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, output = _run(SMOKE, capsys)
+
+    assert BACKEND_ENV_URL in output
+    assert AGENT_URL in output
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://[::1]:8000",
+        "http://backend:8000",
+    ],
+)
+def test_local_store_url_is_accepted(
+    fakes: Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    url: str,
+) -> None:
+    monkeypatch.setenv("BACKEND_URL", url)
+
+    code, _ = _run(SMOKE_YES, capsys)
+
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://store.test:8000",
+        "https://shop.example.com",
+        "http://10.0.0.5:8000",
+        "http://localhost.example.com:8000",
+        "http://backend.example.com",
+        "http://127.0.0.1.example.com",
+    ],
+)
+def test_store_url_that_is_not_local_is_refused(
+    fakes: Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    url: str,
+) -> None:
+    monkeypatch.setenv("BACKEND_URL", url)
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 2
+    assert "BACKEND_URL" in output
+    _assert_nothing_contacted(fakes)
+
+
+# Nit: the dry run needs no API key; only a real run does
+
+
+def test_dry_run_prints_the_estimate_without_an_api_key(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+
+    code, output = _run(SMOKE, capsys)
+
+    assert code == 2
+    assert re.search(r"\b10 conversations\b", output), output
+    assert re.search(r"\$\d+\.\d+", output), output
+    _assert_nothing_contacted(fakes)

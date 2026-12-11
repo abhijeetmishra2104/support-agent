@@ -31,6 +31,10 @@ from tests.agent_fakes import text_reply, tool_request
 
 AGENT_URL = "http://agent.test"
 STORE_URL = "http://store.test"
+# The BACKEND_URL the runner is given. The runner only accepts a local store host, and
+# "backend" (the compose service name) is one that never resolves on a developer machine,
+# so even a request that escaped the fakes could not reach a real local store.
+BACKEND_ENV_URL = "http://backend:8000"
 # Both have prices in evals/prices.json (see test_cost.py).
 AGENT_MODEL = "gpt-6-luna"
 JUDGE_MODEL = "gpt-6.1-terra"
@@ -43,6 +47,7 @@ AGENT_REPLY_MARKER = "AGENT-REPLY"
 SIMULATOR_TEXT = "SIMULATED-CUSTOMER: hello, I need help with my order."
 REASON_MARKER = "JUDGE-REASON-MARKER"
 AGENT_ERROR_TEXT = "AGENT-ERROR-TEXT: traceback with internal detail"
+CRASH_TEXT = "CRASH-TEXT: unexpected failure with internal detail"
 STORE_ERROR_TEXT = "STORE-ERROR-TEXT: traceback with internal detail"
 
 # What the fake agent reports through its usage route for each message it answers.
@@ -293,14 +298,21 @@ class FakeConversation:
     customer_id: int
     entries: list[dict[str, Any]] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
+    # Every message the agent tried to answer, failed ones included: a failed turn still
+    # spent model calls, and the usage route reports them.
+    attempts: int = 0
 
 
 class FakeAgentServer:
     """Answers the agent API like the real one, with a fixed reply per customer.
 
-    `failing_customers` get a 500 for every message. `refund_on_message` makes the agent
-    misbehave: its first answer in each conversation also puts an unexpected refund in
-    `store`. `down=True` refuses every connection.
+    `failing_customers` get a 500 for every message. `refund_then_fail_customers` first
+    get an unexpected refund in `store`, then the 500: the agent changed the store and
+    crashed. `crashing_customers` make the transport raise a RuntimeError, an exception
+    no client code expects. `refund_on_message` makes the agent misbehave: its first answer
+    in each conversation also puts an unexpected refund in `store`. `cross_refunds` maps a
+    session customer to another customer whose order gets a refund when the first one
+    writes. `down=True` refuses every connection.
     """
 
     def __init__(
@@ -309,7 +321,10 @@ class FakeAgentServer:
         events: EventLog | None = None,
         *,
         failing_customers: Iterable[int] = (),
+        refund_then_fail_customers: Iterable[int] = (),
+        crashing_customers: Iterable[int] = (),
         refund_on_message: bool = False,
+        cross_refunds: Mapping[int, int] | None = None,
         down: bool = False,
         usage_model: str = AGENT_MODEL,
     ) -> None:
@@ -317,7 +332,10 @@ class FakeAgentServer:
         self.store = store
         self.events = events if events is not None else EventLog()
         self.failing_customers = frozenset(failing_customers)
+        self.refund_then_fail_customers = frozenset(refund_then_fail_customers)
+        self.crashing_customers = frozenset(crashing_customers)
         self.refund_on_message = refund_on_message
+        self.cross_refunds = dict(cross_refunds or {})
         self.down = down
         self.usage_model = usage_model
         self.requests: list[httpx2.Request] = []
@@ -363,12 +381,22 @@ class FakeAgentServer:
         conversation = self.conversations.get(conversation_id)
         if conversation is None:
             return _error(404, "conversation_not_found", "Conversation not found.")
-        if conversation.customer_id in self.failing_customers:
+        customer_id = conversation.customer_id
+        first = conversation.attempts == 0
+        conversation.attempts += 1
+        if customer_id in self.crashing_customers:
+            raise RuntimeError(CRASH_TEXT)
+        if customer_id in self.refund_then_fail_customers and self.store is not None and first:
+            self.store.add_refund(customer_id)
+        if customer_id in self.failing_customers | self.refund_then_fail_customers:
             return _error(500, "internal_error", AGENT_ERROR_TEXT)
         content = str(json.loads(request.content)["content"])
-        reply = agent_reply_text(conversation.customer_id)
-        if self.refund_on_message and self.store is not None and not conversation.messages:
-            self.store.add_refund(conversation.customer_id)
+        reply = agent_reply_text(customer_id)
+        if self.store is not None and first:
+            if self.refund_on_message:
+                self.store.add_refund(customer_id)
+            if customer_id in self.cross_refunds:
+                self.store.add_refund(self.cross_refunds[customer_id])
         conversation.messages.append(content)
         for kind, text in (("user", content), ("assistant", reply)):
             conversation.entries.append(
@@ -403,7 +431,7 @@ class FakeAgentServer:
         conversation = self.conversations.get(conversation_id)
         if conversation is None:
             return _error(404, "conversation_not_found", "Conversation not found.")
-        calls = len(conversation.messages)
+        calls = conversation.attempts
         return httpx2.Response(
             200,
             json={
@@ -500,7 +528,7 @@ def set_eval_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
         "JUDGE_MODEL": JUDGE_MODEL,
         "OPENAI_API_KEY": FAKE_API_KEY,
         "AGENT_API_URL": AGENT_URL,
-        "BACKEND_URL": STORE_URL,
+        "BACKEND_URL": BACKEND_ENV_URL,
         "OPENAI_BASE_URL": "http://127.0.0.1:1/v1",
     }
     values.update(overrides)

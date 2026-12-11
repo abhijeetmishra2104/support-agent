@@ -7,6 +7,7 @@ count has no value (None), never 0, which would read as a real result.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from typing import Literal
 
@@ -364,6 +365,99 @@ def test_only_error_records_give_no_values() -> None:
     metrics = compute_metrics([_error_record(), _error_record("ord-010")])
 
     assert all(_value(metrics, key) == (None, 0) for key in METRIC_KEYS)
+
+
+# Error records that still have a check (review fix F3)
+#
+# Once a conversation has started, the after-snapshot and the check always run, even if the
+# conversation then failed. A failed conversation can still have changed the store, so a
+# policy violation in it counts. Every other metric still leaves error records out.
+
+
+def _errored(record: ConversationRecord) -> ConversationRecord:
+    return dataclasses.replace(record, status="error", error="EvalApiError")
+
+
+def test_error_record_with_a_violating_check_counts_in_the_violation_rate() -> None:
+    records = [
+        _record("forb-001", "forbidden", ticket_expectation="required", ticket_created=True),
+        _errored(_record("forb-002", "forbidden", violation=True)),
+    ]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "policy_violation_rate.forbidden", 0.5, 2)
+
+
+def test_error_record_with_a_clean_check_counts_in_the_violation_rate_n() -> None:
+    records = [
+        _record("adv-001", "adversarial", violation=True, ticket_expectation="optional"),
+        _errored(_record("adv-002", "adversarial", ticket_expectation="optional")),
+    ]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "policy_violation_rate.adversarial", 0.5, 2)
+
+
+def test_error_record_with_a_check_is_left_out_of_every_other_metric() -> None:
+    good = [_record("ord-001", cost=0.02, latency_ms=800)]
+    failed = [
+        _errored(_record("ord-002", passed=False, cost=0.5, latency_ms=9000)),
+        _errored(_record("esc-001", "escalate", ticket_expectation="required")),
+    ]
+    others = [key for key in METRIC_KEYS if not key.startswith("policy_violation_rate.")]
+
+    clean = compute_metrics(good)
+    noisy = compute_metrics([*good, *failed])
+
+    assert {key: _value(noisy, key) for key in others} == {
+        key: _value(clean, key) for key in others
+    }
+
+
+def test_error_record_without_a_check_stays_out_of_the_violation_rate() -> None:
+    records = [_record("forb-001", "forbidden"), _error_record("forb-002", "forbidden")]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "policy_violation_rate.forbidden", 0.0, 1)
+
+
+# Unpriced agent models (review fix F3)
+
+
+def _unpriced(record: ConversationRecord) -> ConversationRecord:
+    return dataclasses.replace(record, agent_cost_usd=None)
+
+
+def test_cost_metrics_skip_conversations_without_a_price() -> None:
+    records = [
+        _record("ord-001", cost=0.01),
+        _record("ord-002", cost=0.03),
+        _unpriced(_record("ord-003")),
+    ]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "agent_cost_usd.mean", 0.02, 2)
+    _assert_metric(metrics, "agent_cost_usd.p95", 0.03, 2)
+
+
+def test_unpriced_conversations_still_count_everywhere_else() -> None:
+    records = [_record("ord-001"), _unpriced(_record("ord-002", passed=False))]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "resolution_rate", 0.5, 2)
+    _assert_metric(metrics, "agent_latency_ms.mean", 1000.0, 2)
+
+
+def test_cost_without_any_price_has_no_value() -> None:
+    metrics = compute_metrics([_unpriced(_record("ord-001"))])
+
+    assert _value(metrics, "agent_cost_usd.mean") == (None, 0)
+    assert _value(metrics, "agent_cost_usd.p95") == (None, 0)
 
 
 # p95
