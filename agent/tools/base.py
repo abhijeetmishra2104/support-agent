@@ -23,6 +23,25 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# What started an escalation: the model asking for it, or one of the automatic triggers.
+EscalationTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class EscalationRequest:
+    trigger: EscalationTrigger
+    # Short and model-written for model_requested, a code for the automatic triggers.
+    reason: str
+    # Already checked as the session customer's order, or None.
+    order_id: int | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class EscalationResult:
+    ticket_id: int
+    action: Literal["created", "noted"]
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler may trust. The customer comes from the conversation, never the model.
