@@ -81,12 +81,15 @@ def create_refund(arguments: dict[str, Any], context: ToolContext) -> ToolResult
 
 
 def _parse(arguments: dict[str, Any]) -> RefundArgs | ToolResult:
-    """The arguments, or the error to return. A bad amount is reported as such, before the
-    store or the policy sees anything."""
+    """The arguments, or the error to return, before the store or the policy sees anything.
+
+    A bad amount on its own gets its own code, so the model works the amount out again.
+    When other fields are wrong too, the call as a whole is malformed: invalid_arguments.
+    """
     try:
         return RefundArgs.model_validate(arguments)
     except ValidationError as error:
-        if any(detail["loc"][:1] == ("amount_cents",) for detail in error.errors()):
+        if all(detail["loc"][:1] == ("amount_cents",) for detail in error.errors()):
             return INVALID_AMOUNT
         return INVALID_ARGUMENTS
 
