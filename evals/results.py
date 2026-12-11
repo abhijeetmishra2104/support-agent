@@ -52,11 +52,17 @@ class ResultsWriter:
 
     @contextmanager
     def model_call_log(self) -> Iterator[None]:
-        """Send agent.llm's per-call log lines to model_calls.log instead of the terminal."""
+        """Send agent.llm's per-call log lines to model_calls.log instead of the terminal.
+
+        Handlers already on the logger (such as the stderr one `agent.logs` installs) are
+        set aside for the duration, so no per-call line reaches the terminal.
+        """
         logger = logging.getLogger(MODEL_CALL_LOGGER)
         handler = logging.FileHandler(self.folder / MODEL_CALLS_FILE, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-        level, propagate = logger.level, logger.propagate
+        level, propagate, others = logger.level, logger.propagate, list(logger.handlers)
+        for other in others:
+            logger.removeHandler(other)
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
         logger.propagate = False
@@ -64,6 +70,8 @@ class ResultsWriter:
             yield
         finally:
             logger.removeHandler(handler)
+            for other in others:
+                logger.addHandler(other)
             logger.setLevel(level)
             logger.propagate = propagate
             handler.close()

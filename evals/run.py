@@ -58,7 +58,7 @@ from evals.judges.judge import (
     judge_all,
     validation_status,
 )
-from evals.metrics import ConversationRecord, compute_metrics, error_count
+from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
 from evals.model_calls import CallLog, make_judge_model
 from evals.report import format_failures, format_summary
 from evals.results import ResultsWriter, read_json
@@ -451,6 +451,7 @@ def _finish(
         name: validation_status(name, settings.judge_model) for name in JUDGE_NAMES
     }
     errors = error_count(records)
+    no_verdict = judge_errors(records)
     # Unpriced conversations are left out of the spend rather than guessed at.
     agent_spend = sum(r.agent_cost_usd or 0.0 for r in records)
     unpriced = unpriced_models(records, prices)
@@ -459,6 +460,7 @@ def _finish(
         format_summary(
             comparison=comparison,
             judge_status=judge_status,
+            judge_errors=no_verdict,
             error_count=errors,
             conversations=len(records),
             agent_spend_usd=agent_spend,
@@ -484,6 +486,7 @@ def _finish(
             "eval_spend_usd": eval_spend,
             "total_eval_spend_usd": agent_spend + eval_spend,
             "judge_validation": judge_status,
+            "judge_errors": no_verdict,
             "unpriced_models": unpriced,
         }
     )

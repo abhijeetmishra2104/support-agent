@@ -106,6 +106,16 @@ def error_count(records: Sequence[ConversationRecord]) -> int:
     return sum(not _finished(r) for r in records)
 
 
+def judge_errors(records: Sequence[ConversationRecord]) -> dict[str, int]:
+    """Per judge, the finished conversations it gave no verdict on. These are left out of
+    the judge's pass rate, so they are counted here instead of disappearing."""
+    finished = [r for r in records if _finished(r)]
+    return {
+        name: sum(1 for r in finished if name in r.verdicts and r.verdicts[name].result == "error")
+        for name in JUDGE_NAMES
+    }
+
+
 def _finished(record: ConversationRecord) -> bool:
     return record.status == "ok" and record.check is not None
 

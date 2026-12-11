@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from agent.config import ConfigError
+from agent.logs import configure_logging
 from evals.config import load_settings
 from evals.cost import TokenUse, UnknownModelPrice, cost_usd, load_prices
 from evals.judges import judge as judges
@@ -84,6 +85,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ConfigError as error:
             print(error)
             return 2
+        # The project rules ask for every model call to be logged; the agent's per-call
+        # line goes to stderr here, as it does for the agent itself.
+        configure_logging()
         log = CallLog()
         for labelled_file in files:
             for name, label in labelled_file.labels.items():

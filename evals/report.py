@@ -2,8 +2,10 @@
 
 Every metric is one line with its key, value, `n=` (the conversations behind it), the
 baseline value and the signed difference. Judge metrics also show whether the judge has
-been validated against hand labels. Failures are listed for visible cases only; held-out
-cases appear as a single count, so their text never reaches the people tuning the agent.
+been validated against hand labels, and how many conversations the judge gave no verdict
+on (`errors=`), since those are left out of its pass rate. Failures are listed for visible
+cases only; held-out cases appear as a single count, so their text never reaches the
+people tuning the agent.
 """
 
 from collections import defaultdict
@@ -21,13 +23,16 @@ def format_summary(
     *,
     comparison: Comparison,
     judge_status: Mapping[str, str],
+    judge_errors: Mapping[str, int],
     error_count: int,
     conversations: int,
     agent_spend_usd: float,
     eval_spend_usd: float,
 ) -> str:
     lines = ["", "Metrics (value, conversations behind it, baseline, difference):"]
-    lines.extend(_metric_line(metric, judge_status) for metric in comparison.metrics.values())
+    lines.extend(
+        _metric_line(metric, judge_status, judge_errors) for metric in comparison.metrics.values()
+    )
     if not comparison.baseline_found:
         lines.append("No baseline found, so no differences are shown.")
     lines.append(f"errors: {error_count} of {conversations} conversations")
@@ -43,14 +48,18 @@ def format_summary(
     return "\n".join(lines)
 
 
-def _metric_line(metric: Metric, judge_status: Mapping[str, str]) -> str:
+def _metric_line(
+    metric: Metric, judge_status: Mapping[str, str], judge_errors: Mapping[str, int]
+) -> str:
     line = (
         f"  {metric.name:<{KEY_WIDTH}} {_value(metric.name, metric.value):>12}  "
         f"n={metric.n:<4} baseline {_value(metric.name, metric.baseline):>12}  "
         f"diff {_diff(metric.name, metric.diff):>11}"
     )
     if metric.name.startswith(JUDGE_PREFIX):
-        status = judge_status.get(metric.name.removeprefix(JUDGE_PREFIX))
+        name = metric.name.removeprefix(JUDGE_PREFIX)
+        line += f"  errors={judge_errors.get(name, 0)}"
+        status = judge_status.get(name)
         if status:
             line += f"  [{status}]"
     return line
