@@ -32,7 +32,8 @@ class Allowed:
 
 @dataclass(frozen=True, kw_only=True)
 class Denied:
-    """Not possible for anyone, a human included."""
+    """The policy does not allow it. The agent cannot do it, and escalating does not make
+    it allowed, though some reasons note that a human can review the request."""
 
     code: str
     reason: str
