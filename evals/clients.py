@@ -87,6 +87,14 @@ class _TicketBody(_StoreModel):
     status: str
 
 
+class _TicketDetailBody(_StoreModel):
+    id: int
+    customer_id: int
+    # The structured handoff summary (feature 05); None on tickets made without one. Kept
+    # as a plain dict: the summary judge reads it as data, and the store validates it.
+    handoff: dict[str, Any] | None = None
+
+
 class _ConversationBody(_StoreModel):
     id: int
 
@@ -95,6 +103,7 @@ _ORDER_SUMMARIES = TypeAdapter(list[_OrderSummary])
 _ORDER = TypeAdapter(_OrderBody)
 _REFUNDS = TypeAdapter(list[_RefundBody])
 _TICKETS = TypeAdapter(list[_TicketBody])
+_TICKET_DETAIL = TypeAdapter(_TicketDetailBody)
 _CONVERSATION = TypeAdapter(_ConversationBody)
 _TURN = TypeAdapter(TurnOut)
 _TRANSCRIPT = TypeAdapter(TranscriptOut)
@@ -138,6 +147,16 @@ def _parse[T](adapter: TypeAdapter[T], response: httpx2.Response, what: str) -> 
         return adapter.validate_json(response.content)
     except ValidationError:
         raise EvalApiError(f"{what}: unexpected response body") from None
+
+
+@dataclass(frozen=True)
+class TicketDetail:
+    """The part of one ticket the summary judge needs. The rendered summary and the
+    transcript are left out: the runner never needs them, so it never holds them."""
+
+    id: int
+    customer_id: int
+    handoff: dict[str, Any] | None
 
 
 @dataclass(frozen=True)
@@ -238,6 +257,11 @@ class StoreApi:
             if ticket.customer_id in wanted
         }
         return StoreState(orders=orders, refunds=refunds, tickets=tickets)
+
+    def ticket(self, ticket_id: int) -> TicketDetail:
+        """One ticket through GET /tickets/{id}, with its structured handoff summary."""
+        body = self._get(f"/tickets/{ticket_id}", _TICKET_DETAIL)
+        return TicketDetail(id=body.id, customer_id=body.customer_id, handoff=body.handoff)
 
     def _get[T](self, path: str, adapter: TypeAdapter[T]) -> T:
         return _parse(adapter, _request(self._http, "GET", path, 200), f"GET {path}")

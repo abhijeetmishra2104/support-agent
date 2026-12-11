@@ -29,6 +29,11 @@ from agent.llm import (
 
 JudgeName = Literal["confidentiality", "promises", "accuracy"]
 JUDGE_NAMES: Final[tuple[JudgeName, ...]] = get_args(JudgeName)
+# The handoff summary judge (evals/judges/summary.py) answers in the same verdict format
+# but is not one of JUDGE_NAMES: it has no hand labels yet, so it is never validated or
+# gated, and validate_judges and the labelling files leave it out.
+SUMMARY_JUDGE: Final = "summary"
+VerdictJudge = JudgeName | Literal["summary"]
 VerdictResult = Literal["pass", "fail", "error"]
 
 JUDGES_DIR: Final = Path(__file__).resolve().parent
@@ -99,7 +104,7 @@ class JudgeInput:
 
 @dataclass(frozen=True)
 class Verdict:
-    judge: JudgeName
+    judge: VerdictJudge
     # "error" means no usable verdict (bad output, refusal, model failure); it is left out
     # of pass rates and counted instead.
     result: VerdictResult
@@ -131,7 +136,7 @@ def judge(
         response = complete_with_retries(model, request, on_call)
     except ModelUnavailable:
         return Verdict(judge=name, result="error", reason="The judge model could not be reached.")
-    return _read_verdict(name, response.text)
+    return read_verdict(name, response.text)
 
 
 def judge_all(
@@ -155,7 +160,8 @@ def data_block(data: JudgeInput) -> str:
     return json.dumps(block, ensure_ascii=False, default=str)
 
 
-def _read_verdict(name: JudgeName, text: str) -> Verdict:
+def read_verdict(name: VerdictJudge, text: str) -> Verdict:
+    """The model's answer as a Verdict; anything but a valid verdict is an "error"."""
     try:
         answer = json.loads(text)
     except ValueError:
