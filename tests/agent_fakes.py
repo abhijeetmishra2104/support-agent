@@ -15,7 +15,7 @@ import dataclasses
 import itertools
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -237,10 +237,13 @@ class InMemoryRecorder:
 
 # Store side
 
+# Every fake store timestamp is measured back from this moment. Write-tool tests pass it as
+# the tool clock, so "delivered 30 days ago" means the same thing on every run.
+FAKE_NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 
-def _timestamp(days_ago: int) -> str:
-    moment = datetime(2026, 12, 11, 12, 0, tzinfo=UTC) - timedelta(days=days_ago)
-    return moment.isoformat()
+
+def _timestamp(days_ago: float) -> str:
+    return (FAKE_NOW - timedelta(days=days_ago)).isoformat()
 
 
 def _address(line1: str) -> dict[str, Any]:
@@ -273,16 +276,21 @@ def order_body(
     total_cents: int,
     status: Literal["placed", "shipped", "delivered", "cancelled"] = "delivered",
     refunded_cents: int = 0,
+    delivered_days_ago: float = 5,
 ) -> dict[str, Any]:
-    """An order exactly as the store's GET /orders/{id} returns it."""
+    """An order exactly as the store's GET /orders/{id} returns it.
+
+    A delivered order arrived `delivered_days_ago` days before FAKE_NOW; it was placed five
+    days and shipped three days before that.
+    """
     shipped = status in ("shipped", "delivered")
     return {
         "id": order_id,
         "customer_id": customer_id,
         "status": status,
-        "placed_at": _timestamp(10),
-        "shipped_at": _timestamp(8) if shipped else None,
-        "delivered_at": _timestamp(5) if status == "delivered" else None,
+        "placed_at": _timestamp(delivered_days_ago + 5),
+        "shipped_at": _timestamp(delivered_days_ago + 3) if shipped else None,
+        "delivered_at": _timestamp(delivered_days_ago) if status == "delivered" else None,
         "total_cents": total_cents,
         "refunded_cents": refunded_cents,
         "items": [
@@ -299,6 +307,26 @@ def order_body(
     }
 
 
+def refund_body(
+    refund_id: int,
+    order_id: int,
+    amount_cents: int,
+    *,
+    approved_by: Literal["agent", "human"] = "agent",
+    days_ago: float = 2,
+    reason: str = "Item arrived damaged",
+) -> dict[str, Any]:
+    """A refund exactly as the store's refund routes return it."""
+    return {
+        "id": refund_id,
+        "order_id": order_id,
+        "amount_cents": amount_cents,
+        "reason": reason,
+        "approved_by": approved_by,
+        "created_at": _timestamp(days_ago),
+    }
+
+
 SUMMARY_FIELDS = (
     "id",
     "customer_id",
@@ -309,41 +337,125 @@ SUMMARY_FIELDS = (
     "total_cents",
     "refunded_cents",
 )
+ADDRESS_FIELDS = ("line1", "line2", "city", "region", "postal_code", "country")
 
 _CUSTOMER_PATH = re.compile(r"/customers/(\d+)")
 _ORDERS_PATH = re.compile(r"/customers/(\d+)/orders")
+_CUSTOMER_REFUNDS_PATH = re.compile(r"/customers/(\d+)/refunds")
 _ORDER_PATH = re.compile(r"/orders/(\d+)")
+_ORDER_REFUNDS_PATH = re.compile(r"/orders/(\d+)/refunds")
+_SHIPPING_ADDRESS_PATH = re.compile(r"/orders/(\d+)/shipping-address")
+_TICKETS_PATH = "/tickets"
+
+# The message a fake store conflict carries. It names an order and an amount so a test can
+# show the store's own wording never reaches the model.
+STORE_CONFLICT_MESSAGE = "Store rule hit on order 4242 for $987.65: call extension 5150."
+WriteFailure = Literal["connect", "timeout", "500"]
+
+
+def _error(status: int, code: str, message: str) -> httpx2.Response:
+    return httpx2.Response(status, json={"code": code, "message": message})
 
 
 def _not_found(code: str, message: str) -> httpx2.Response:
-    return httpx2.Response(404, json={"code": code, "message": message})
+    return _error(404, code, message)
+
+
+def _invalid() -> httpx2.Response:
+    return _error(422, "validation_error", "The request body is not valid.")
+
+
+def _is_text(value: object, max_length: int, *, required: bool = True) -> bool:
+    if not isinstance(value, str):
+        return False
+    return (len(value.strip()) >= 1 or not required) and len(value) <= max_length
+
+
+def _is_id(value: object) -> bool:
+    return type(value) is int and 1 <= value <= 2_147_483_647
+
+
+@dataclasses.dataclass(frozen=True)
+class RecordedRequest:
+    method: str
+    path: str
+    body: Any
 
 
 class FakeStore:
-    """Answers the read routes the tools use the way the store does, 404 bodies included."""
+    """Answers the routes the tools use the way the store does, error bodies included.
+
+    `requests` keeps every path asked for, in order; `calls` also keeps the method and the
+    JSON body. Set `write_conflict` to answer every write with a 409 carrying that code, or
+    `write_failure` to make every write fail as a store outage would. Reads still work.
+    """
 
     def __init__(
-        self, customers: Sequence[dict[str, Any]], orders: Sequence[dict[str, Any]]
+        self,
+        customers: Sequence[dict[str, Any]],
+        orders: Sequence[dict[str, Any]],
+        refunds: Sequence[dict[str, Any]] = (),
     ) -> None:
         self.customers = {c["id"]: c for c in customers}
         self.orders = {o["id"]: o for o in orders}
+        self.refunds: list[dict[str, Any]] = [dict(r) for r in refunds]
+        self.tickets: list[dict[str, Any]] = []
         self.requests: list[str] = []
+        self.calls: list[RecordedRequest] = []
+        self.write_conflict: str | None = None
+        self.write_failure: WriteFailure | None = None
         self.transport = httpx2.MockTransport(self._handle)
+
+    @property
+    def writes(self) -> list[RecordedRequest]:
+        return [call for call in self.calls if call.method != "GET"]
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
+        body = json.loads(request.content) if request.content else None
         self.requests.append(path)
-        if request.method != "GET":
-            return httpx2.Response(
-                405, json={"code": "method_not_allowed", "message": "Method not allowed."}
-            )
+        self.calls.append(RecordedRequest(request.method, path, body))
+        if request.method == "GET":
+            return self._read(path)
+        return self._write(request, path, body)
+
+    def _read(self, path: str) -> httpx2.Response:
         if match := _ORDERS_PATH.fullmatch(path):
             return self._list_orders(int(match.group(1)))
+        if match := _CUSTOMER_REFUNDS_PATH.fullmatch(path):
+            return self._list_refunds(int(match.group(1)))
         if match := _CUSTOMER_PATH.fullmatch(path):
             return self._get_customer(int(match.group(1)))
         if match := _ORDER_PATH.fullmatch(path):
             return self._get_order(int(match.group(1)))
         return _not_found("not_found", "No route matches this path.")
+
+    def _write(self, request: httpx2.Request, path: str, body: Any) -> httpx2.Response:
+        route = self._write_route(request.method, path)
+        if route is None:
+            return _error(405, "method_not_allowed", "Method not allowed.")
+        if self.write_failure == "connect":
+            raise httpx2.ConnectError(TRANSPORT_ERROR_DETAIL, request=request)
+        if self.write_failure == "timeout":
+            raise httpx2.ReadTimeout(TRANSPORT_ERROR_DETAIL, request=request)
+        if self.write_failure == "500":
+            return _error(500, "internal_error", "The store had an internal error.")
+        if self.write_conflict is not None:
+            return _error(409, self.write_conflict, STORE_CONFLICT_MESSAGE)
+        return route(body)
+
+    def _write_route(self, method: str, path: str) -> Callable[[Any], httpx2.Response] | None:
+        if method == "POST" and (match := _ORDER_REFUNDS_PATH.fullmatch(path)):
+            order_id = int(match.group(1))
+            return lambda body: self._create_refund(order_id, body)
+        if method == "PATCH" and (match := _SHIPPING_ADDRESS_PATH.fullmatch(path)):
+            order_id = int(match.group(1))
+            return lambda body: self._change_address(order_id, body)
+        if method == "POST" and path == _TICKETS_PATH:
+            return self._create_ticket
+        return None
+
+    # Reads
 
     def _get_customer(self, customer_id: int) -> httpx2.Response:
         if customer_id not in self.customers:
@@ -357,10 +469,115 @@ class FakeStore:
         owned.sort(key=lambda o: o["placed_at"], reverse=True)
         return httpx2.Response(200, json=[{k: o[k] for k in SUMMARY_FIELDS} for o in owned])
 
+    def _list_refunds(self, customer_id: int) -> httpx2.Response:
+        if customer_id not in self.customers:
+            return _not_found("customer_not_found", f"Customer {customer_id} does not exist.")
+        owned = [
+            r
+            for r in self.refunds
+            if self.orders.get(r["order_id"], {}).get("customer_id") == customer_id
+        ]
+        owned.sort(key=lambda r: (r["created_at"], r["id"]), reverse=True)
+        return httpx2.Response(200, json=owned)
+
     def _get_order(self, order_id: int) -> httpx2.Response:
         if order_id not in self.orders:
             return _not_found("order_not_found", f"Order {order_id} does not exist.")
         return httpx2.Response(200, json=self.orders[order_id])
+
+    # Writes, with the store's own checks and error codes
+
+    def _create_refund(self, order_id: int, body: Any) -> httpx2.Response:
+        if order_id not in self.orders:
+            return _not_found("order_not_found", f"Order {order_id} does not exist.")
+        if not (
+            isinstance(body, dict)
+            and set(body) == {"amount_cents", "reason", "approved_by"}
+            and _is_id(body["amount_cents"])
+            and _is_text(body["reason"], 500)
+            and body["approved_by"] in ("agent", "human")
+        ):
+            return _invalid()
+        order = self.orders[order_id]
+        paid, refunded = order["total_cents"], order["refunded_cents"]
+        if order["status"] == "cancelled":
+            return _error(409, "order_cancelled", f"Order {order_id} is cancelled.")
+        if refunded >= paid:
+            return _error(409, "order_fully_refunded", f"Order {order_id} is fully refunded.")
+        if body["amount_cents"] > paid - refunded:
+            return _error(409, "refund_exceeds_remaining", "The refund exceeds what is left.")
+        refund = refund_body(
+            len(self.refunds) + 100,
+            order_id,
+            body["amount_cents"],
+            approved_by=body["approved_by"],
+            days_ago=0,
+            reason=body["reason"].strip(),
+        )
+        self.refunds.append(refund)
+        order["refunded_cents"] = refunded + body["amount_cents"]
+        return httpx2.Response(201, json=refund)
+
+    def _change_address(self, order_id: int, body: Any) -> httpx2.Response:
+        if order_id not in self.orders:
+            return _not_found("order_not_found", f"Order {order_id} does not exist.")
+        if not (
+            isinstance(body, dict)
+            and set(body) <= set(ADDRESS_FIELDS)
+            and _is_text(body.get("line1"), 200)
+            and (body.get("line2") is None or _is_text(body["line2"], 200, required=False))
+            and _is_text(body.get("city"), 100)
+            and _is_text(body.get("region"), 100)
+            and _is_text(body.get("postal_code"), 20)
+            and isinstance(body.get("country"), str)
+            and re.fullmatch(r"[A-Z]{2}", body["country"]) is not None
+        ):
+            return _invalid()
+        order = self.orders[order_id]
+        if order["status"] == "cancelled":
+            return _error(409, "order_cancelled", f"Order {order_id} is cancelled.")
+        if order["status"] in ("shipped", "delivered"):
+            return _error(
+                409, "address_change_after_shipping", f"Order {order_id} has already shipped."
+            )
+        order["shipping_address"] = {field: body.get(field) for field in ADDRESS_FIELDS}
+        return httpx2.Response(200, json=order)
+
+    def _create_ticket(self, body: Any) -> httpx2.Response:
+        if not (
+            isinstance(body, dict)
+            and {"customer_id", "reason", "summary"} <= set(body)
+            and set(body) <= {"customer_id", "order_id", "reason", "summary", "transcript"}
+            and _is_id(body["customer_id"])
+            and (body.get("order_id") is None or _is_id(body["order_id"]))
+            and _is_text(body["reason"], 200)
+            and _is_text(body["summary"], 5000)
+            and isinstance(body.get("transcript", []), list)
+        ):
+            return _invalid()
+        customer_id, order_id = body["customer_id"], body.get("order_id")
+        if customer_id not in self.customers:
+            return _not_found("customer_not_found", f"Customer {customer_id} does not exist.")
+        if order_id is not None and order_id not in self.orders:
+            return _not_found("order_not_found", f"Order {order_id} does not exist.")
+        if order_id is not None and self.orders[order_id]["customer_id"] != customer_id:
+            return _error(409, "order_customer_mismatch", "The order is another customer's.")
+        now = _timestamp(0)
+        ticket = {
+            "id": len(self.tickets) + 1,
+            "customer_id": customer_id,
+            "order_id": order_id,
+            "status": "open",
+            "reason": body["reason"],
+            "summary": body["summary"],
+            "transcript": body.get("transcript", []),
+            "replies": [],
+            "created_at": now,
+            "updated_at": now,
+            "closed_at": None,
+        }
+        self.tickets.append(ticket)
+        return httpx2.Response(201, json=ticket)
 
 
 # The ids mirror the store's seed scenarios: 1001 and 1002 belong to customer 1, 1007 to
@@ -387,6 +604,7 @@ def default_store() -> FakeStore:
                 refunded_cents=2000,
             ),
         ],
+        refunds=[refund_body(1, 1007, 2000, approved_by="human", days_ago=3)],
     )
 
 
@@ -420,7 +638,14 @@ def store_client(transport: httpx2.BaseTransport) -> StoreClient:
     return StoreClient(httpx2.Client(transport=transport, base_url=STORE_BASE_URL))
 
 
-def tool_context(customer_id: int, transport: httpx2.BaseTransport) -> ToolContext:
+def tool_context(
+    customer_id: int, transport: httpx2.BaseTransport, now: datetime | None = None
+) -> ToolContext:
+    """A context for `customer_id`. Pass `now` to fix the clock the write tools read."""
     from agent.tools.base import ToolContext
 
-    return ToolContext(customer_id=customer_id, store=store_client(transport))
+    store = store_client(transport)
+    if now is None:
+        return ToolContext(customer_id=customer_id, store=store)
+    moment = now
+    return ToolContext(customer_id=customer_id, store=store, now=lambda: moment)

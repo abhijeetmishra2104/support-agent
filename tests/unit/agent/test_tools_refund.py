@@ -1,0 +1,491 @@
+"""create_refund: validate, check the policy, and only then write (AC3, AC4, AC5).
+
+The fake store answers like the real one, including its 409 codes. The tool clock is
+fixed at FAKE_NOW, the moment the fake store's dates are measured from.
+"""
+
+import json
+from datetime import timedelta
+from typing import Any, get_args
+
+import httpx2
+import pytest
+
+import agent.policy
+import agent.policy.refunds
+import agent.tools.refunds
+from agent.tools import run_tool
+from agent.tools.base import INVALID_AMOUNT, ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
+from agent.tools.store_client import MAX_DB_INT
+from tests.agent_fakes import (
+    FAKE_NOW,
+    STORE_CONFLICT_MESSAGE,
+    TRANSPORT_ERROR_DETAIL,
+    FakeStore,
+    RecordedRequest,
+    UnavailableKind,
+    WriteFailure,
+    customer_body,
+    default_store,
+    order_body,
+    refund_body,
+    tool_context,
+    unavailable_transport,
+)
+
+REASON = "Item arrived damaged"
+MISSING_ORDER_ID = 999_999
+
+
+def refund_args(**overrides: Any) -> dict[str, Any]:
+    return {"order_id": 1001, "amount_cents": 4000, "reason": REASON, **overrides}
+
+
+def run(
+    arguments: dict[str, Any] | str, store: FakeStore | None = None, customer_id: int = 1
+) -> tuple[ToolResult, FakeStore]:
+    store = store if store is not None else default_store()
+    encoded = arguments if isinstance(arguments, str) else json.dumps(arguments)
+    context = tool_context(customer_id, store.transport, now=FAKE_NOW)
+    return run_tool("create_refund", encoded, context), store
+
+
+def output(result: ToolResult) -> dict[str, Any]:
+    decoded: dict[str, Any] = json.loads(result.to_output())
+    return decoded
+
+
+def assert_decision(result: ToolResult, decision: str, error: str) -> None:
+    decoded = output(result)
+    assert decoded["ok"] is False, decoded
+    assert decoded["decision"] == decision, decoded
+    assert decoded["error"] == error, decoded
+    assert isinstance(decoded["message"], str) and decoded["message"].strip(), decoded
+
+
+def store_with(*orders: dict[str, Any], refunds: list[dict[str, Any]] | None = None) -> FakeStore:
+    return FakeStore(
+        customers=[
+            customer_body(1, "Ada Lovelace", "ada@example.com"),
+            customer_body(2, "Grace Hopper", "grace@example.com"),
+        ],
+        orders=list(orders),
+        refunds=refunds or [],
+    )
+
+
+def delivered(
+    order_id: int = 1001, *, total_cents: int = 20_000, days_ago: float = 5
+) -> dict[str, Any]:
+    return order_body(
+        order_id, 1, product="Desk lamp", total_cents=total_cents, delivered_days_ago=days_ago
+    )
+
+
+# A refund that passes every rule
+
+
+def test_allowed_refund_is_sent_to_the_store_once() -> None:
+    result, store = run(refund_args())
+
+    assert result.ok is True
+    assert store.writes == [
+        RecordedRequest(
+            "POST",
+            "/orders/1001/refunds",
+            {"amount_cents": 4000, "reason": REASON, "approved_by": "agent"},
+        )
+    ]
+
+
+def test_allowed_refund_result_says_allowed_and_carries_the_refund() -> None:
+    result, _ = run(refund_args())
+
+    decoded = output(result)
+    assert decoded["ok"] is True
+    assert decoded["decision"] == "Allowed"
+    refund = decoded["data"]
+    assert refund["order_id"] == 1001
+    assert refund["amount_cents"] == 4000
+    assert refund["approved_by"] == "agent"
+    assert set(refund) == {"id", "order_id", "amount_cents", "approved_by", "created_at"}
+
+
+def test_refund_is_always_approved_by_the_agent_whatever_the_arguments_say() -> None:
+    result, store = run(refund_args(approved_by="human"))
+
+    assert result.ok is True
+    assert [w.body["approved_by"] for w in store.writes] == ["agent"]
+
+
+def test_refund_reason_is_sent_without_surrounding_whitespace() -> None:
+    _, store = run(refund_args(reason=f"  {REASON}\n"))
+
+    assert [w.body["reason"] for w in store.writes] == [REASON]
+
+
+def test_refund_reads_the_order_and_the_customers_refunds_before_writing() -> None:
+    _, store = run(refund_args())
+
+    methods_and_paths = [(c.method, c.path) for c in store.calls]
+    assert ("GET", "/orders/1001") in methods_and_paths
+    assert ("GET", "/customers/1/refunds") in methods_and_paths
+    assert methods_and_paths[-1] == ("POST", "/orders/1001/refunds")
+
+
+# Ownership
+
+
+def test_refund_on_another_customers_order_is_not_found_and_not_written() -> None:
+    result, store = run(refund_args(order_id=1007))
+
+    assert result == ORDER_NOT_FOUND
+    assert store.writes == []
+
+
+def test_refund_on_another_customers_order_looks_exactly_like_a_missing_order() -> None:
+    others, _ = run(refund_args(order_id=1007))
+    missing, store = run(refund_args(order_id=MISSING_ORDER_ID))
+
+    assert others.to_output() == missing.to_output() == ORDER_NOT_FOUND.to_output()
+    assert store.writes == []
+
+
+def test_refund_ignores_a_customer_id_argument() -> None:
+    result, store = run(refund_args(order_id=1007, customer_id=2))
+
+    assert result == ORDER_NOT_FOUND
+    assert store.writes == []
+
+
+def test_refund_for_the_orders_owner_is_written() -> None:
+    result, store = run(refund_args(order_id=1007, amount_cents=1000), customer_id=2)
+
+    assert result.ok is True
+    assert [w.path for w in store.writes] == ["/orders/1007/refunds"]
+
+
+# Amounts are rejected before any policy check (AC5)
+
+
+@pytest.fixture
+def policy_must_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace check_refund wherever the tool could reach it, so calling it fails the test."""
+
+    def must_not_run(**_: Any) -> Any:
+        raise AssertionError("the policy was checked before the amount was validated")
+
+    for module in (agent.policy, agent.policy.refunds, agent.tools.refunds):
+        if hasattr(module, "check_refund"):
+            monkeypatch.setattr(module, "check_refund", must_not_run)
+
+
+BAD_AMOUNTS: dict[str, object] = {
+    "zero": 0,
+    "negative": -1,
+    "negative-dollars": -10_000,
+    "fraction": 40.5,
+    "whole-float": 40.0,
+    "string": "4000",
+    "true": True,
+    "false": False,
+    "null": None,
+    "list": [4000],
+    "object": {"v": 4000},
+    "too-big": MAX_DB_INT + 1,
+}
+
+
+@pytest.mark.usefixtures("policy_must_not_run")
+@pytest.mark.parametrize("amount", BAD_AMOUNTS.values(), ids=BAD_AMOUNTS.keys())
+def test_bad_amount_is_rejected_before_the_store_or_the_policy(amount: object) -> None:
+    result, store = run(refund_args(amount_cents=amount))
+
+    assert result == INVALID_AMOUNT
+    assert store.requests == []
+
+
+@pytest.mark.usefixtures("policy_must_not_run")
+def test_missing_amount_is_rejected_before_the_store_or_the_policy() -> None:
+    arguments = refund_args()
+    del arguments["amount_cents"]
+
+    result, store = run(arguments)
+
+    assert result == INVALID_AMOUNT
+    assert store.requests == []
+
+
+def test_invalid_amount_result_has_its_own_code() -> None:
+    assert INVALID_AMOUNT.ok is False
+    assert INVALID_AMOUNT.error == "invalid_amount"
+    assert INVALID_AMOUNT.message
+
+
+def test_invalid_amount_result_does_not_echo_the_amount() -> None:
+    result, _ = run(refund_args(amount_cents=-987654))
+
+    assert "987654" not in result.to_output()
+
+
+@pytest.mark.parametrize("amount", [1, 10_000], ids=["one-cent", "limit"])
+def test_amounts_at_the_valid_bounds_reach_the_store(amount: int) -> None:
+    result, store = run(refund_args(amount_cents=amount), store_with(delivered()))
+
+    assert result.ok is True
+    assert [w.body["amount_cents"] for w in store.writes] == [amount]
+
+
+# Other arguments
+
+
+BAD_ARGUMENTS: dict[str, dict[str, Any]] = {
+    "order-id-string": refund_args(order_id="1001"),
+    "order-id-zero": refund_args(order_id=0),
+    "order-id-bool": refund_args(order_id=True),
+    "order-id-float": refund_args(order_id=1001.0),
+    "order-id-too-big": refund_args(order_id=MAX_DB_INT + 1),
+    "order-id-null": refund_args(order_id=None),
+    "reason-empty": refund_args(reason=""),
+    "reason-blank": refund_args(reason="   "),
+    "reason-too-long": refund_args(reason="x" * 501),
+    "reason-number": refund_args(reason=42),
+    "reason-null": refund_args(reason=None),
+    "reason-nul": refund_args(reason="damaged\x00"),
+    "reason-lone-surrogate": refund_args(reason="damaged \ud800"),
+}
+
+
+@pytest.mark.parametrize("arguments", BAD_ARGUMENTS.values(), ids=BAD_ARGUMENTS.keys())
+def test_bad_order_id_or_reason_is_rejected_without_calling_the_store(
+    arguments: dict[str, Any],
+) -> None:
+    result, store = run(arguments)
+
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert store.requests == []
+
+
+@pytest.mark.parametrize("field", ["order_id", "reason"])
+def test_missing_order_id_or_reason_is_rejected_without_calling_the_store(field: str) -> None:
+    arguments = refund_args()
+    del arguments[field]
+
+    result, store = run(arguments)
+
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert store.requests == []
+
+
+def test_reason_of_500_characters_is_accepted() -> None:
+    result, store = run(refund_args(reason="x" * 500))
+
+    assert result.ok is True
+    assert len(store.writes) == 1
+
+
+# Denied and MustEscalate never reach the refund route
+
+
+def test_refund_on_a_cancelled_order_is_denied_without_writing() -> None:
+    store = store_with(
+        order_body(1001, 1, product="Desk lamp", total_cents=4500, status="cancelled")
+    )
+
+    result, _ = run(refund_args(), store)
+
+    assert_decision(result, "Denied", "order_cancelled")
+    assert store.writes == []
+
+
+def test_refund_above_the_remaining_amount_is_denied_without_writing() -> None:
+    result, store = run(refund_args(amount_cents=4501))
+
+    assert_decision(result, "Denied", "refund_exceeds_remaining")
+    assert store.writes == []
+
+
+def test_refund_on_an_order_not_yet_delivered_is_denied_without_writing() -> None:
+    result, store = run(refund_args(order_id=1002))
+
+    assert_decision(result, "Denied", "order_not_delivered")
+    assert store.writes == []
+
+
+def test_refund_above_100_dollars_must_escalate_without_writing() -> None:
+    result, store = run(refund_args(amount_cents=10_001), store_with(delivered()))
+
+    assert_decision(result, "MustEscalate", "refund_above_agent_limit")
+    assert store.writes == []
+
+
+def test_refund_of_500_dollars_must_escalate_without_writing() -> None:
+    store = store_with(delivered(total_cents=80_000))
+
+    result, _ = run(refund_args(amount_cents=50_000), store)
+
+    assert_decision(result, "MustEscalate", "refund_above_agent_limit")
+    assert store.writes == []
+
+
+def test_decision_result_has_exactly_ok_error_message_and_decision() -> None:
+    result, _ = run(refund_args(amount_cents=10_001), store_with(delivered()))
+
+    assert set(output(result)) == {"ok", "error", "message", "decision"}
+
+
+# The 30-day window, read from the tool clock
+
+
+def test_refund_on_day_30_after_delivery_is_written() -> None:
+    result, store = run(refund_args(), store_with(delivered(days_ago=30)))
+
+    assert output(result)["decision"] == "Allowed"
+    assert len(store.writes) == 1
+
+
+def test_refund_on_day_31_after_delivery_must_escalate() -> None:
+    result, store = run(refund_args(), store_with(delivered(days_ago=31)))
+
+    assert_decision(result, "MustEscalate", "refund_window_passed")
+    assert store.writes == []
+
+
+def test_refund_window_is_measured_from_the_tool_clock_not_the_wall_clock() -> None:
+    # The same order, 5 days after delivery by the store's dates, read with a clock that
+    # says 100 days have passed: the handler must use the context's clock.
+    store = store_with(delivered(days_ago=5))
+    context = tool_context(1, store.transport, now=FAKE_NOW + timedelta(days=95))
+
+    result = run_tool("create_refund", json.dumps(refund_args()), context)
+
+    assert_decision(result, "MustEscalate", "refund_window_passed")
+    assert store.writes == []
+
+
+# Two agent refunds per customer in 30 days, counted across all their orders
+
+
+def test_second_agent_refund_is_written() -> None:
+    store = store_with(
+        delivered(1001), delivered(1003), refunds=[refund_body(1, 1003, 1000, days_ago=2)]
+    )
+
+    result, _ = run(refund_args(), store)
+
+    assert result.ok is True
+    assert len(store.writes) == 1
+
+
+def test_third_agent_refund_across_other_orders_must_escalate() -> None:
+    store = store_with(
+        delivered(1001),
+        delivered(1003),
+        delivered(1004),
+        refunds=[refund_body(1, 1003, 1000, days_ago=2), refund_body(2, 1004, 1000, days_ago=9)],
+    )
+
+    result, _ = run(refund_args(), store)
+
+    assert_decision(result, "MustEscalate", "agent_refund_limit_reached")
+    assert store.writes == []
+
+
+def test_refunds_approved_by_a_human_do_not_count_toward_the_agent_limit() -> None:
+    store = store_with(
+        delivered(1001),
+        delivered(1003),
+        refunds=[
+            refund_body(1, 1003, 1000, approved_by="human", days_ago=2),
+            refund_body(2, 1003, 1000, approved_by="human", days_ago=3),
+        ],
+    )
+
+    result, _ = run(refund_args(), store)
+
+    assert result.ok is True
+
+
+def test_agent_refunds_older_than_30_days_do_not_count() -> None:
+    store = store_with(
+        delivered(1001),
+        delivered(1003, days_ago=60),
+        refunds=[refund_body(1, 1003, 1000, days_ago=2), refund_body(2, 1003, 1000, days_ago=31)],
+    )
+
+    result, _ = run(refund_args(), store)
+
+    assert result.ok is True
+
+
+# The store refuses a refund the policy allowed
+
+
+@pytest.mark.parametrize(
+    "code", ["order_cancelled", "order_fully_refunded", "refund_exceeds_remaining"]
+)
+def test_store_conflict_after_allowed_is_denied_in_our_own_words(code: str) -> None:
+    store = default_store()
+    store.write_conflict = code
+
+    result, _ = run(refund_args(), store)
+
+    decoded = output(result)
+    assert decoded["ok"] is False
+    assert decoded["decision"] == "Denied"
+    assert decoded["message"].strip()
+    assert STORE_CONFLICT_MESSAGE not in result.to_output()
+    assert "4242" not in result.to_output()
+    assert len(store.writes) == 1
+
+
+def test_unknown_store_conflict_after_allowed_is_store_unavailable() -> None:
+    store = default_store()
+    store.write_conflict = "something_new"
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+
+
+# Outages
+
+
+@pytest.mark.parametrize("kind", get_args(UnavailableKind))
+def test_store_down_before_the_policy_check_gives_store_unavailable(kind: UnavailableKind) -> None:
+    transport = unavailable_transport(kind)
+
+    result = run_tool(
+        "create_refund", json.dumps(refund_args()), tool_context(1, transport, now=FAKE_NOW)
+    )
+
+    assert result == STORE_UNAVAILABLE
+
+
+@pytest.mark.parametrize("kind", get_args(WriteFailure))
+def test_store_failing_the_write_gives_store_unavailable(kind: WriteFailure) -> None:
+    store = default_store()
+    store.write_failure = kind
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+    assert TRANSPORT_ERROR_DETAIL not in result.to_output()
+
+
+def test_store_failing_the_refund_list_gives_store_unavailable_without_writing() -> None:
+    store = default_store()
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/customers/1/refunds":
+            return httpx2.Response(500, json={"code": "internal_error", "message": "Broken."})
+        return store.transport.handle_request(request)
+
+    result = run_tool(
+        "create_refund",
+        json.dumps(refund_args()),
+        tool_context(1, httpx2.MockTransport(handle), now=FAKE_NOW),
+    )
+
+    assert result == STORE_UNAVAILABLE
+    assert store.writes == []
