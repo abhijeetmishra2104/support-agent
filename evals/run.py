@@ -12,6 +12,10 @@ per conversation. When a conversation opened a ticket, the runner reads that tic
 structured summary from the store; a model-written one also goes to the summary judge. It
 ends with the metrics against the baseline and the failed cases.
 
+The comparison with the baseline is like for like: it covers only the cases that have
+baseline rows, so cases added since the baseline was made are printed but never counted
+against it.
+
 It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
 between 0 and 1, and an existing baseline file must be valid, before anything is spent.
@@ -664,10 +668,13 @@ def _finish(
 ) -> int:
     records = totals.records
     metrics = compute_metrics(records)
+    compared_ids, uncompared = split_by_baseline(plan.cases, baseline)
+    # Like for like: the gates see only the cases the baseline has rows for, measured the
+    # same way on both sides, so a new case can neither hide nor fake a regression.
     comparison = compare(
-        metrics=metrics,
+        metrics=compute_metrics([r for r in records if r.case_id in compared_ids]),
         baseline=baseline,
-        case_ids=[case.id for case in plan.cases],
+        case_ids=compared_ids,
         margin=plan.margin,
         violation_margin=plan.violation_margin,
     )
@@ -682,7 +689,9 @@ def _finish(
     eval_spend = sum(r.eval_cost_usd for r in records)
     print(
         format_summary(
+            metrics=metrics,
             comparison=comparison,
+            uncompared=uncompared,
             judge_status=judge_status,
             judge_errors=no_verdict,
             error_count=errors,
@@ -701,9 +710,14 @@ def _finish(
     print(format_failures(records))
     print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
+    # Over every case; the baseline and the difference come from the like-for-like
+    # comparison, so they are filled in only when every case has baseline rows.
+    summary_metrics = comparison.metrics if not uncompared else metrics
     writer.write_summary(
         {
-            "metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "metrics": {key: asdict(metric) for key, metric in summary_metrics.items()},
+            "compared_metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "cases_without_baseline_rows": len(uncompared),
             "baseline_found": comparison.baseline_found,
             "regressions": comparison.regressions,
             "error_count": errors,
@@ -724,6 +738,21 @@ def _finish(
     if errors or totals.stopped_early:
         return EXIT_INFRA_ERRORS
     return EXIT_OK
+
+
+def split_by_baseline(
+    cases: Sequence[Case], baseline: Mapping[str, Any] | None
+) -> tuple[list[str], list[Case]]:
+    """The ids of the cases the baseline has rows for, and the cases it has none for.
+
+    Without a baseline nothing is compared, so every case counts as compared and none is
+    listed as missing.
+    """
+    if baseline is None:
+        return [case.id for case in cases], []
+    with_rows = {row.get("case_id") for row in baseline.get("conversations", [])}
+    compared = [case.id for case in cases if case.id in with_rows]
+    return compared, [case for case in cases if case.id not in with_rows]
 
 
 def unpriced_models(records: Sequence[ConversationRecord], prices: PriceConfig) -> list[str]:

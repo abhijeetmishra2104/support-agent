@@ -1,9 +1,12 @@
 """What the runner prints: every metric against the baseline, and the failed cases.
 
 Every metric is one line with its key, value, `n=` (the conversations behind it), the
-baseline value and the signed difference. Judge metrics also show whether the judge has
-been validated against hand labels, and how many conversations the judge gave no verdict
-on (`errors=`), since those are left out of its pass rate. Failures are listed for visible
+baseline value and the signed difference. When some cases have no baseline rows (cases
+added since the baseline was made), the metrics over every case are printed first, then
+the like-for-like comparison over the cases that have rows, with how many were left out.
+Judge metrics also show whether the judge has been validated against hand labels, and how
+many conversations the judge gave no verdict on (`errors=`), since those are left out of
+its pass rate. Failures are listed for visible
 cases only; held-out cases appear as a single count, so their text never reaches the
 people tuning the agent.
 """
@@ -12,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Final
 
+from evals.cases import Case
 from evals.compare import Comparison
 from evals.metrics import ConversationRecord, Metric
 
@@ -22,7 +26,9 @@ DOLLAR_PREFIXES: Final = ("agent_cost_usd", "handoff_cost_usd")
 
 def format_summary(
     *,
+    metrics: Mapping[str, Metric],
     comparison: Comparison,
+    uncompared: Sequence[Case],
     judge_status: Mapping[str, str],
     judge_errors: Mapping[str, int],
     error_count: int,
@@ -32,7 +38,17 @@ def format_summary(
     margin: float,
     violation_margin: float,
 ) -> str:
-    lines = ["", "Metrics (value, conversations behind it, baseline, difference):"]
+    lines = [""]
+    if uncompared:
+        lines.append("Metrics over every case (value, conversations behind it):")
+        lines.extend(_metric_line(m, judge_status, judge_errors) for m in metrics.values())
+        lines.append(_uncompared_line(uncompared))
+        lines.append(
+            "Compared like for like over the cases with baseline rows "
+            "(value, conversations behind it, baseline, difference):"
+        )
+    else:
+        lines.append("Metrics (value, conversations behind it, baseline, difference):")
     lines.extend(
         _metric_line(metric, judge_status, judge_errors) for metric in comparison.metrics.values()
     )
@@ -44,8 +60,8 @@ def format_summary(
         f"(agent ${agent_spend_usd:.4f}, simulator and judges ${eval_spend_usd:.4f})"
     )
     lines.append(
-        f"Regression margins: resolution_rate may fall by up to {margin:g}; each "
-        f"policy-violation rate may rise by up to {violation_margin:g}"
+        f"Regression margins: resolution_rate and each escalation number may fall by up to "
+        f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}"
     )
     if comparison.regressions:
         lines.append("REGRESSIONS against the baseline:")
@@ -53,6 +69,17 @@ def format_summary(
     elif comparison.baseline_found:
         lines.append("No regression against the baseline.")
     return "\n".join(lines)
+
+
+def _uncompared_line(cases: Sequence[Case]) -> str:
+    """How many cases the baseline has no rows for. Visible ones are named; held-out ones
+    are only counted, as everywhere else in the output."""
+    visible = [case.id for case in cases if not case.held_out]
+    held_out = len(cases) - len(visible)
+    named = ", ".join(visible)
+    if held_out:
+        named = f"{named}; {held_out} held out" if named else f"{held_out} held out"
+    return f"{len(cases)} cases without baseline rows, left out of the comparison ({named})"
 
 
 def _metric_line(
