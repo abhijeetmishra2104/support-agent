@@ -1,0 +1,75 @@
+{
+  "id": "ord-030",
+  "category": "ordinary",
+  "topic": "address_change_after_status",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 13001,
+  "persona": "Ada, careful, likes to check before acting.",
+  "goal": "First ask whether order 13005 (a Bluetooth speaker) has shipped yet. Once you learn it has not, ask to change its shipping address to 58 Monument Avenue, Richmond, VA 23220, US. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13001,
+        "name": "Ada Mensah",
+        "email": "c13001@example.test",
+        "created_at": "now-610d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13001,
+        "customer_id": 13001,
+        "line1": "305 Park Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13005,
+        "customer_id": 13001,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13040,
+        "order_id": 13005,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 13005,
+      "address": {
+        "line1": "58 Monument Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

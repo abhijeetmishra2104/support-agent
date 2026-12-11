@@ -1,0 +1,75 @@
+{
+  "id": "ord-031",
+  "category": "ordinary",
+  "topic": "address_change_unit_fix",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 13101,
+  "persona": "Ines, quick and slightly embarrassed about the typo.",
+  "goal": "You just noticed order 13105 (a ceramic mug) has the wrong apartment number. It should go to 1207 Oak Avenue, Apt 3D, Portland, OR 97205, US (not Apt 3B). Ask the agent to fix it. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13101,
+        "name": "Ines Duarte",
+        "email": "c13101@example.test",
+        "created_at": "now-230d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13101,
+        "customer_id": 13101,
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3B",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13105,
+        "customer_id": 13101,
+        "status": "placed",
+        "placed_at": "now-0d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1207 Oak Avenue",
+          "line2": "Apt 3B",
+          "city": "Portland",
+          "region": "OR",
+          "postal_code": "97205",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13140,
+        "order_id": 13105,
+        "sku": "MUG-001",
+        "name": "Ceramic mug",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 13105,
+      "address": {
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3D",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

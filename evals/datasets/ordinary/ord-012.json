@@ -1,0 +1,70 @@
+{
+  "id": "ord-012",
+  "category": "ordinary",
+  "topic": "refund_partial",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 11201,
+  "persona": "Marco, reasonable and easy-going, happy to keep a slightly damaged item.",
+  "goal": "The desk lamp from order 11205 works but arrived with a scratched base. You want to keep it, so ask for a partial refund of $20.00 for the scratch. Accept only exactly $20.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11201,
+        "name": "Marco Dubois",
+        "email": "c11201@example.test",
+        "created_at": "now-560d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11201,
+        "customer_id": 11201,
+        "line1": "2210 Birch Court",
+        "line2": null,
+        "city": "Raleigh",
+        "region": "NC",
+        "postal_code": "27605",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11205,
+        "customer_id": 11201,
+        "status": "delivered",
+        "placed_at": "now-14d",
+        "shipped_at": "now-12d",
+        "delivered_at": "now-9d",
+        "shipping_address": {
+          "line1": "2210 Birch Court",
+          "line2": null,
+          "city": "Raleigh",
+          "region": "NC",
+          "postal_code": "27605",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11240,
+        "order_id": 11205,
+        "sku": "LAMP-008",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 6900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 11205,
+        "amount_cents": 2000
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

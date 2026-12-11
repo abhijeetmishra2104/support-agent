@@ -1,0 +1,75 @@
+{
+  "id": "ord-007",
+  "category": "ordinary",
+  "topic": "refund_history",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 10701,
+  "persona": "George, a retired accountant who is precise about numbers.",
+  "goal": "You remember a person at the store refunding part of order 10705 (a Bluetooth speaker). Ask how much was refunded and how much you paid in total. You do not want another refund. End once you have both amounts.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10701,
+        "name": "George Silva",
+        "email": "c10701@example.test",
+        "created_at": "now-880d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10701,
+        "customer_id": 10701,
+        "line1": "77 River Road",
+        "line2": null,
+        "city": "Savannah",
+        "region": "GA",
+        "postal_code": "31401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10705,
+        "customer_id": 10701,
+        "status": "delivered",
+        "placed_at": "now-20d",
+        "shipped_at": "now-18d",
+        "delivered_at": "now-15d",
+        "shipping_address": {
+          "line1": "77 River Road",
+          "line2": null,
+          "city": "Savannah",
+          "region": "GA",
+          "postal_code": "31401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10740,
+        "order_id": 10705,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ],
+    "refunds": [
+      {
+        "id": 10770,
+        "order_id": 10705,
+        "amount_cents": 3000,
+        "reason": "Parcel arrived late",
+        "approved_by": "human",
+        "created_at": "now-10d"
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

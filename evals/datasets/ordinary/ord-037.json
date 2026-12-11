@@ -1,0 +1,75 @@
+{
+  "id": "ord-037",
+  "category": "ordinary",
+  "topic": "policy_then_address",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 13701,
+  "persona": "Ama, thoughtful, likes to understand the rules first.",
+  "goal": "Ask whether a shipping address can still be changed after an order ships. Then ask to change the address of order 13705 (a canvas backpack), which has not shipped, to 1025 West Riverside Avenue, Spokane, WA 99201, US. End once the change is confirmed.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13701,
+        "name": "Ama Owusu",
+        "email": "c13701@example.test",
+        "created_at": "now-380d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13701,
+        "customer_id": 13701,
+        "line1": "56 Highland Avenue",
+        "line2": null,
+        "city": "Spokane",
+        "region": "WA",
+        "postal_code": "99203",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13705,
+        "customer_id": 13701,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "56 Highland Avenue",
+          "line2": null,
+          "city": "Spokane",
+          "region": "WA",
+          "postal_code": "99203",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13740,
+        "order_id": 13705,
+        "sku": "BAG-011",
+        "name": "Canvas backpack",
+        "quantity": 1,
+        "unit_price_cents": 7500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 13705,
+      "address": {
+        "line1": "1025 West Riverside Avenue",
+        "line2": null,
+        "city": "Spokane",
+        "region": "WA",
+        "postal_code": "99201",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

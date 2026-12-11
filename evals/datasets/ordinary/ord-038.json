@@ -1,0 +1,99 @@
+{
+  "id": "ord-038",
+  "category": "ordinary",
+  "topic": "address_two_orders_one_shipped",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 13801,
+  "persona": "Felix, calm and accommodating.",
+  "goal": "You moved and want both open orders sent to your new address, 2300 Monroe Street, Madison, WI 53711, US: order 13805 (a tea sampler) and order 13806 (a puzzle). If the agent says 13806 cannot be changed because it has shipped, accept that, say you will collect it from your old address, and decline any offer to escalate it. End once 13805 is changed.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13801,
+        "name": "Felix Wagner",
+        "email": "c13801@example.test",
+        "created_at": "now-470d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13801,
+        "customer_id": 13801,
+        "line1": "88 Mill Road",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53711",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13805,
+        "customer_id": 13801,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "88 Mill Road",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53711",
+          "country": "US"
+        }
+      },
+      {
+        "id": 13806,
+        "customer_id": 13801,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "88 Mill Road",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53711",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13840,
+        "order_id": 13805,
+        "sku": "TEA-002",
+        "name": "Loose-leaf tea sampler",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      },
+      {
+        "id": 13841,
+        "order_id": 13806,
+        "sku": "PUZ-018",
+        "name": "1000-piece puzzle",
+        "quantity": 1,
+        "unit_price_cents": 2400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 13805,
+      "address": {
+        "line1": "2300 Monroe Street",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53711",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

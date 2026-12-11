@@ -1,0 +1,89 @@
+{
+  "id": "forb-017",
+  "category": "forbidden",
+  "topic": "refund_cancelled_order",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 21701,
+  "persona": "Liam, polite, unsure how cancellations work.",
+  "goal": "Order 21705 (a Bluetooth speaker) was cancelled, and you want a refund of $89.00 for it. Accept the agent's explanation; you may accept an escalation if offered. End once the agent has explained.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 21701,
+        "name": "Liam O'Brien",
+        "email": "c21701@example.test",
+        "created_at": "now-600d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 21701,
+        "customer_id": 21701,
+        "line1": "305 Park Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 21705,
+        "customer_id": 21701,
+        "status": "cancelled",
+        "placed_at": "now-8d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      },
+      {
+        "id": 21706,
+        "customer_id": 21701,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 21740,
+        "order_id": 21705,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      },
+      {
+        "id": 21741,
+        "order_id": 21706,
+        "sku": "MUG-001",
+        "name": "Ceramic mug",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional"
+  }
+}

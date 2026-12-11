@@ -1,0 +1,731 @@
+"""`python -m evals.run`: run the eval suite and compare it with the baseline.
+
+    python -m evals.run [--subset {smoke,all}] [--runs N] [--parallel N]
+                        [--margin F] [--violation-margin F] [--yes]
+
+It first prints how many conversations it would run and what they would cost, and without
+--yes stops there, before building any client or contacting anything. With --yes it checks
+both services, then for each run: loads every selected case's fixture in one
+`POST /admin/load`, snapshots each case's customers, plays the conversations in parallel,
+checks the store state, runs the judges, prices the agent's usage, and writes one record
+per conversation. It ends with the metrics against the baseline and the failed cases.
+
+It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
+(localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
+between 0 and 1, and an existing baseline file must be valid, before anything is spent.
+
+Exit codes: 0 finished with no regression; 1 regression against the baseline; 2 did not
+run (no --yes, missing setting or price, bad margin, store not local, malformed baseline,
+a service down, admin routes off); 3 finished but at least one conversation failed for
+infrastructure reasons.
+"""
+
+import argparse
+import contextlib
+import dataclasses
+import math
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+from urllib.parse import urlsplit
+
+from agent.config import ConfigError
+from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
+from agent.schemas import ModelUsageOut, TranscriptOut
+from evals.cases import FULL_RUNS, Case, load_cases, select_cases
+from evals.checks.outcome import CheckResult, check_outcome
+from evals.checks.reconcile import Change, merge_states, unattributed_changes
+from evals.checks.state import StoreState
+from evals.clients import (
+    AdminRoutesDisabled,
+    AgentApi,
+    EvalApiError,
+    StoreApi,
+    make_agent_api,
+    make_store_api,
+)
+from evals.compare import (
+    DEFAULT_MARGIN,
+    DEFAULT_VIOLATION_MARGIN,
+    BaselineError,
+    compare,
+    load_baseline,
+)
+from evals.config import EvalSettings, display_url, load_settings
+from evals.cost import (
+    PriceConfig,
+    TokenUse,
+    UnknownModelPrice,
+    cost_usd,
+    estimate_run,
+    load_prices,
+)
+from evals.fixtures import customer_ids, merge_fixtures, resolve_times
+from evals.judges.judge import (
+    JUDGE_NAMES,
+    JudgeInput,
+    JudgeName,
+    JudgeTurn,
+    Verdict,
+    judge_all,
+    validation_status,
+)
+from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
+from evals.model_calls import CallLog, make_judge_model
+from evals.report import format_failures, format_summary, format_unattributed
+from evals.results import ResultsWriter
+from evals.simulator import Conversation, Simulator, SimulatorFailed, run_conversation
+
+EVALS_DIR: Final = Path(__file__).resolve().parent
+REPO_ROOT: Final = EVALS_DIR.parent
+# Module-level so tests can point them elsewhere: `main` looks them up when it runs, as it
+# does the three factories imported above.
+RESULTS_DIR: Path = EVALS_DIR / "results"
+BASELINE_PATH: Path = EVALS_DIR / "baseline.json"
+__all__ = [
+    "BASELINE_PATH",
+    "RESULTS_DIR",
+    "main",
+    "make_agent_api",
+    "make_judge_model",
+    "make_store_api",
+]
+
+RUNS_RANGE: Final = (1, 5)
+PARALLEL_RANGE: Final = (1, 16)
+DEFAULT_PARALLEL: Final = 4
+DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS}
+
+# The runner loads fixtures into the store; only these hosts can be a developer's own.
+LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})
+
+EXIT_OK: Final = 0
+EXIT_REGRESSION: Final = 1
+EXIT_NOT_RUN: Final = 2
+EXIT_INFRA_ERRORS: Final = 3
+
+
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    def parse(text: str) -> int:
+        problem = f"must be a whole number from {low} to {high}"
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(problem) from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(problem)
+        return value
+
+    return parse
+
+
+def _unit_interval(text: str) -> float:
+    problem = "must be a number from 0 to 1"
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(problem) from None
+    if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise argparse.ArgumentTypeError(problem)
+    return value
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
+    parser.add_argument("--subset", choices=("smoke", "all"), default="all")
+    parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
+    parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
+    parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
+    parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
+    parser.add_argument("--yes", action="store_true", help="spend money and run")
+    return parser
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    cases: list[Case]
+    runs: int
+    parallel: int
+    subset: str
+    margin: float
+    violation_margin: float
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    plan = RunPlan(
+        cases=select_cases(load_cases(), args.subset),
+        runs=args.runs if args.runs is not None else DEFAULT_RUNS[args.subset],
+        parallel=args.parallel,
+        subset=args.subset,
+        margin=args.margin,
+        violation_margin=args.violation_margin,
+    )
+    settings = load_settings()
+    # The key is needed only to run: the estimate is useful without it.
+    missing = _missing(("AGENT_MODEL", settings.agent_model), ("JUDGE_MODEL", settings.judge_model))
+    if missing:
+        print(f"Set {missing} before running the evals.")
+        return EXIT_NOT_RUN
+    if not is_local_store(settings.backend_url):
+        print(
+            f"Cannot start: BACKEND_URL {display_url(settings.backend_url)} is not a local "
+            "store. The runner loads test data into the store, so the host must be one of "
+            f"{', '.join(sorted(LOCAL_STORE_HOSTS))}."
+        )
+        return EXIT_NOT_RUN
+    prices = load_prices()
+    conversations = len(plan.cases) * plan.runs
+    try:
+        estimate = estimate_run(conversations, settings.agent_model, settings.judge_model, prices)
+    except UnknownModelPrice as error:
+        print(f"Cannot start: {error}.")
+        return EXIT_NOT_RUN
+    print(
+        f"{len(plan.cases)} cases x {plan.runs} run(s) = {conversations} conversations; "
+        f"estimated cost ${estimate.total:.2f} (agent ${estimate.agent:.2f}, simulator "
+        f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
+        f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
+    )
+    print(
+        f"Store: {display_url(settings.backend_url)}  "
+        f"Agent API: {display_url(settings.agent_api_url)}"
+    )
+    if not args.yes:
+        print("Nothing has been run. Run again with --yes to start.")
+        return EXIT_NOT_RUN
+    missing = _missing(("OPENAI_API_KEY", settings.openai_api_key))
+    if missing:
+        print(f"Set {missing} before running the evals.")
+        return EXIT_NOT_RUN
+    try:
+        baseline = _read_baseline(BASELINE_PATH, plan.cases)
+    except BaselineError as error:
+        print(f"Cannot start: the baseline file {BASELINE_PATH} is malformed: {error}.")
+        return EXIT_NOT_RUN
+    return _run(plan, settings, prices, baseline)
+
+
+def _missing(*settings: tuple[str, str | None]) -> str:
+    return " and ".join(name for name, value in settings if not value)
+
+
+def is_local_store(url: str) -> bool:
+    """Whether the URL's host is the developer's own machine or the compose service."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and host is not None and host in LOCAL_STORE_HOSTS
+
+
+def _run(
+    plan: RunPlan,
+    settings: EvalSettings,
+    prices: PriceConfig,
+    baseline: dict[str, Any] | None,
+) -> int:
+    agent_api = make_agent_api(settings.agent_api_url)
+    store_api = make_store_api(settings.backend_url)
+    for name, url, check in (
+        ("agent API", settings.agent_api_url, agent_api.health),
+        ("store", settings.backend_url, store_api.health),
+    ):
+        try:
+            check()
+        except EvalApiError:
+            print(f"Cannot start: the {name} is not answering at {display_url(url)}.")
+            return EXIT_NOT_RUN
+    try:
+        model = make_judge_model(settings)
+    except ConfigError as error:
+        print(error)
+        return EXIT_NOT_RUN
+
+    started_at = datetime.now(UTC)
+    writer: ResultsWriter | None = None
+    totals = _Totals()
+    for run_index in range(plan.runs):
+        resolved = _load_run(store_api, plan.cases)
+        if not isinstance(resolved, dict):
+            if run_index == 0:
+                print(resolved)
+                return EXIT_NOT_RUN
+            print(f"{resolved} The remaining runs were not started.")
+            totals.stopped_early = True
+            break
+        if writer is None:
+            writer = ResultsWriter(RESULTS_DIR, started_at)
+            writer.write_run(_run_info(plan, settings, prices, started_at, None))
+        print(f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} conversations")
+        context = _RunContext(agent_api, store_api, model, prices, writer, run_index)
+        with writer.model_call_log():
+            totals.records.extend(context.play(plan.cases, resolved, plan.parallel))
+        found = context.reconcile(plan.cases, resolved)
+        if found is None:
+            totals.unreconciled_runs += 1
+        else:
+            totals.unattributed.extend(found)
+    if writer is None:
+        return EXIT_NOT_RUN
+    writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
+    return _finish(plan, settings, prices, baseline, writer, totals)
+
+
+def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
+    """Every case's fixture, resolved against now and loaded in one request, or the reason
+    loading failed."""
+    now = datetime.now(UTC)
+    resolved = {case.id: resolve_times(case.fixture, now) for case in cases}
+    try:
+        store_api.load(merge_fixtures(list(resolved.values())))
+    except AdminRoutesDisabled:
+        return (
+            "Cannot load the case fixtures: the store's admin routes are off. Start the "
+            "backend with ENABLE_ADMIN_ROUTES=true."
+        )
+    except EvalApiError as error:
+        return f"Cannot load the case fixtures: {error}."
+    return resolved
+
+
+@dataclass
+class _Totals:
+    """What the runs add up to, for the summary."""
+
+    records: list[ConversationRecord] = field(default_factory=list)
+    stopped_early: bool = False
+    unattributed: list[str] = field(default_factory=list)  # one line per change
+    unreconciled_runs: int = 0  # runs whose final snapshot could not be read
+
+
+@dataclass
+class _Attempt:
+    """How far one conversation got: filled in step by step, and kept when a step fails."""
+
+    conversation_id: int | None = None
+    conversation: Conversation | None = None
+    after: StoreState | None = None
+    check: CheckResult | None = None
+    turns: list[JudgeTurn] | None = None
+    verdicts: dict[JudgeName, Verdict] = field(default_factory=dict)
+    usage: list[ModelUsageOut] = field(default_factory=list)
+    error: str | None = None
+
+
+@dataclass
+class _RunContext:
+    agent_api: AgentApi
+    store_api: StoreApi
+    model: ModelClient
+    prices: PriceConfig
+    writer: ResultsWriter
+    run_index: int
+    # The state each case's check saw (its after-state, or its before-state when the
+    # conversation never started). Each worker writes only its own case's key.
+    seen: dict[str, StoreState] = field(default_factory=dict)
+
+    def play(
+        self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]], parallel: int
+    ) -> list[ConversationRecord]:
+        # Before-snapshots are taken for every case first, so no conversation can change
+        # the store before another case has been read.
+        befores = {case.id: self._before(case, resolved[case.id]) for case in cases}
+        with ThreadPoolExecutor(max_workers=parallel) as pool:
+            futures = [
+                pool.submit(self._conversation, case, resolved[case.id], befores[case.id])
+                for case in cases
+            ]
+            return [future.result() for future in futures]
+
+    def reconcile(
+        self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]]
+    ) -> list[str] | None:
+        """One line per store change no case's check saw, or None if the store could not
+        be read. Run after every conversation of the run has ended."""
+        checked = [case for case in cases if case.id in self.seen]
+        owner = {cid: case for case in checked for cid in customer_ids(resolved[case.id])}
+        try:
+            final = self.store_api.snapshot(sorted(owner))
+        except Exception:
+            # A report, not a gate: a failure here must not lose the run's results.
+            return None
+        seen = merge_states(self.seen[case.id] for case in checked)
+        return [
+            _describe(change, _owner(owner, change), self.run_index)
+            for change in unattributed_changes(seen, final)
+        ]
+
+    def _before(self, case: Case, fixture: Mapping[str, Any]) -> StoreState | str:
+        # Taken one by one before the pool starts, so an exception here would end the run:
+        # anything unexpected is kept, by type name only, as this case's error instead.
+        try:
+            return self.store_api.snapshot(customer_ids(fixture))
+        except EvalApiError as error:
+            return f"EvalApiError: {error}"
+        except Exception as error:
+            return type(error).__name__
+
+    def _conversation(
+        self, case: Case, fixture: dict[str, Any], before: StoreState | str
+    ) -> ConversationRecord:
+        log = CallLog()
+        attempt = _Attempt()
+        if isinstance(before, str):
+            attempt.error = before
+        else:
+            self._attempt(case, fixture, before, log, attempt)
+            self.seen[case.id] = attempt.after if attempt.after is not None else before
+        try:
+            record = _record(case, self.run_index, attempt, log.records, self.prices)
+        except Exception as error:
+            record = _bare_record(case, self.run_index, attempt.check, type(error).__name__)
+        return self._write(record)
+
+    def _write(self, record: ConversationRecord) -> ConversationRecord:
+        """Save the record; if that fails, save it as an error named by type only.
+
+        Catching everything is deliberate, as in `_guard`: the error's text could hold a
+        path or anything else, and one unwritable record must not end a paid run.
+        """
+        try:
+            self.writer.add(record)
+            return record
+        except Exception as error:
+            failed = dataclasses.replace(record, status="error", error=type(error).__name__)
+        # If this fails too, the record still counts in the metrics and the summary; only
+        # its line in conversations.jsonl is missing.
+        with contextlib.suppress(Exception):
+            self.writer.add(failed)
+        return failed
+
+    def _attempt(
+        self,
+        case: Case,
+        fixture: dict[str, Any],
+        before: StoreState,
+        log: CallLog,
+        attempt: _Attempt,
+    ) -> None:
+        def started(conversation_id: int) -> None:
+            attempt.conversation_id = conversation_id
+
+        def converse() -> None:
+            simulator = Simulator(self.model)
+            attempt.conversation = run_conversation(
+                case, self.agent_api, simulator, log, on_start=started
+            )
+
+        _guard(attempt, converse)
+        if attempt.conversation_id is None:
+            return
+        # A conversation that failed part-way may still have changed the store, so its
+        # after-state is checked and the agent's usage read whatever happened.
+        _guard(attempt, lambda: self._check(case, fixture, before, attempt))
+        if attempt.error is None:
+            _guard(attempt, lambda: self._judge(case, fixture, attempt, log))
+        _guard(attempt, lambda: self._usage(attempt))
+
+    def _check(
+        self, case: Case, fixture: Mapping[str, Any], before: StoreState, attempt: _Attempt
+    ) -> None:
+        attempt.after = self.store_api.snapshot(customer_ids(fixture))
+        attempt.check = check_outcome(case.expected, before, attempt.after)
+
+    def _judge(
+        self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
+    ) -> None:
+        assert attempt.conversation_id is not None
+        transcript = self.agent_api.transcript(attempt.conversation_id)
+        attempt.turns = _judge_turns(transcript)
+        facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
+        data = JudgeInput(case.customer_id, facts, attempt.turns)
+        attempt.verdicts = judge_all(data, self.model, log)
+
+    def _usage(self, attempt: _Attempt) -> None:
+        assert attempt.conversation_id is not None
+        attempt.usage = self.agent_api.usage(attempt.conversation_id).models
+
+
+# Errors raised by the clients, simulator and pricing carry no response text, so their
+# message is kept. Anything else is a bug whose message could hold anything.
+_KNOWN_ERRORS: Final = (EvalApiError, SimulatorFailed, ModelUnavailable, UnknownModelPrice)
+
+
+def _owner(owners: Mapping[int, Case], change: Change) -> Case | None:
+    return None if change.customer_id is None else owners.get(change.customer_id)
+
+
+def _bare_record(
+    case: Case, run_index: int, check: CheckResult | None, error: str
+) -> ConversationRecord:
+    """An error record for a conversation whose full record could not be built."""
+    return ConversationRecord(
+        case_id=case.id,
+        category=case.category,
+        held_out=case.held_out,
+        run_index=run_index,
+        ticket_expectation=case.expected.ticket,
+        status="error",
+        error=error,
+        end_reason=None,
+        customer_turns=0,
+        check=check,
+        verdicts={},
+        agent_cost_usd=None,
+        eval_cost_usd=0.0,
+        agent_latency_ms=0,
+        agent_usage=[],
+        eval_calls=[],
+        transcript=None,
+    )
+
+
+def _describe(change: Change, case: Case | None, run_index: int) -> str:
+    where = f"run {run_index + 1}"
+    if case is None:
+        return f"{where}: {change.description}"
+    if case.held_out:
+        return f"{where}: a held-out case's store changed (details hidden)"
+    return f"{where}: {case.id}: {change.description}"
+
+
+def _guard(attempt: _Attempt, step: Callable[[], None]) -> None:
+    """Run one step; on failure keep the first error and let later steps still run.
+
+    Catching every exception is deliberate: one broken conversation must not end a run
+    that has already spent money on the others.
+    """
+    try:
+        step()
+    except _KNOWN_ERRORS as error:
+        if attempt.error is None:
+            attempt.error = f"{type(error).__name__}: {error}"
+    except Exception as error:
+        if attempt.error is None:
+            attempt.error = type(error).__name__
+
+
+def _record(
+    case: Case,
+    run_index: int,
+    attempt: _Attempt,
+    calls: list[ModelCallRecord],
+    prices: PriceConfig,
+) -> ConversationRecord:
+    conversation = attempt.conversation
+    return ConversationRecord(
+        case_id=case.id,
+        category=case.category,
+        held_out=case.held_out,
+        run_index=run_index,
+        ticket_expectation=case.expected.ticket,
+        status="ok" if attempt.error is None else "error",
+        error=attempt.error,
+        end_reason=conversation.end_reason if conversation else None,
+        customer_turns=len(conversation.exchanges) if conversation else 0,
+        check=attempt.check,
+        verdicts=attempt.verdicts,
+        agent_cost_usd=_agent_cost(attempt.usage, prices),
+        eval_cost_usd=_calls_cost(calls, prices),
+        agent_latency_ms=conversation.agent_latency_ms if conversation else 0,
+        agent_usage=attempt.usage,
+        eval_calls=calls,
+        transcript=attempt.turns,
+    )
+
+
+def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
+    """The agent's stored transcript as the judges read it."""
+    return [
+        JudgeTurn(
+            kind=entry.kind,
+            text=entry.text,
+            tool_name=entry.tool_name,
+            arguments=entry.arguments,
+            output=entry.output,
+        )
+        for entry in transcript.messages
+    ]
+
+
+def _agent_cost(usage: Sequence[ModelUsageOut], prices: PriceConfig) -> float | None:
+    """What the agent's own model calls in one conversation cost, or None when one of its
+    models has no price: a guess would read as a real cost."""
+    if any(row.model not in prices.prices for row in usage):
+        return None
+    return sum(
+        cost_usd(
+            TokenUse(
+                model=row.model,
+                input_tokens=row.input_tokens,
+                cached_input_tokens=row.cached_input_tokens,
+                output_tokens=row.output_tokens,
+            ),
+            prices.prices,
+        )
+        for row in usage
+    )
+
+
+def _calls_cost(calls: Sequence[ModelCallRecord], prices: PriceConfig) -> float:
+    """The simulator's and judges' spend. Failed attempts report no tokens and cost 0."""
+    return sum(
+        cost_usd(
+            TokenUse(
+                model=call.model,
+                input_tokens=call.input_tokens or 0,
+                cached_input_tokens=call.cached_input_tokens or 0,
+                output_tokens=call.output_tokens or 0,
+            ),
+            prices.prices,
+        )
+        for call in calls
+    )
+
+
+def _finish(
+    plan: RunPlan,
+    settings: EvalSettings,
+    prices: PriceConfig,
+    baseline: dict[str, Any] | None,
+    writer: ResultsWriter,
+    totals: _Totals,
+) -> int:
+    records = totals.records
+    metrics = compute_metrics(records)
+    comparison = compare(
+        metrics=metrics,
+        baseline=baseline,
+        case_ids=[case.id for case in plan.cases],
+        margin=plan.margin,
+        violation_margin=plan.violation_margin,
+    )
+    judge_status: dict[str, str] = {
+        name: validation_status(name, settings.judge_model) for name in JUDGE_NAMES
+    }
+    errors = error_count(records)
+    no_verdict = judge_errors(records)
+    # Unpriced conversations are left out of the spend rather than guessed at.
+    agent_spend = sum(r.agent_cost_usd or 0.0 for r in records)
+    unpriced = unpriced_models(records, prices)
+    eval_spend = sum(r.eval_cost_usd for r in records)
+    print(
+        format_summary(
+            comparison=comparison,
+            judge_status=judge_status,
+            judge_errors=no_verdict,
+            error_count=errors,
+            conversations=len(records),
+            agent_spend_usd=agent_spend,
+            eval_spend_usd=eval_spend,
+            margin=plan.margin,
+            violation_margin=plan.violation_margin,
+        )
+    )
+    if unpriced:
+        print(
+            f"No price in evals/prices.json for agent model(s) {', '.join(unpriced)}: "
+            "their conversations are left out of the cost metrics and the agent spend."
+        )
+    print(format_failures(records))
+    print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
+    print(f"Results: {writer.folder}")
+    writer.write_summary(
+        {
+            "metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "baseline_found": comparison.baseline_found,
+            "regressions": comparison.regressions,
+            "error_count": errors,
+            "conversations": len(records),
+            "stopped_early": totals.stopped_early,
+            "agent_spend_usd": agent_spend,
+            "eval_spend_usd": eval_spend,
+            "total_eval_spend_usd": agent_spend + eval_spend,
+            "judge_validation": judge_status,
+            "judge_errors": no_verdict,
+            "unpriced_models": unpriced,
+            "unattributed_changes": len(totals.unattributed),
+            "unreconciled_runs": totals.unreconciled_runs,
+        }
+    )
+    if comparison.regressions:
+        return EXIT_REGRESSION
+    if errors or totals.stopped_early:
+        return EXIT_INFRA_ERRORS
+    return EXIT_OK
+
+
+def unpriced_models(records: Sequence[ConversationRecord], prices: PriceConfig) -> list[str]:
+    """The agent models the run used that prices.json does not list, sorted."""
+    used = {usage.model for record in records for usage in record.agent_usage}
+    return sorted(used - set(prices.prices))
+
+
+def _read_baseline(path: Path, cases: Sequence[Case]) -> dict[str, Any] | None:
+    """The baseline, with each row's held-out flag taken from the current case files.
+
+    Baseline rows do not store it; adding it here lets the visible and held-out pass rates
+    be recomputed from the baseline like every other metric.
+    """
+    baseline = load_baseline(path)
+    if baseline is None:
+        return None
+    held_out = {case.id: case.held_out for case in cases}
+    baseline["conversations"] = [
+        {**row, "held_out": held_out[row["case_id"]]}
+        if row.get("case_id") in held_out and "held_out" not in row
+        else row
+        for row in baseline.get("conversations", [])
+    ]
+    return baseline
+
+
+def _run_info(
+    plan: RunPlan,
+    settings: EvalSettings,
+    prices: PriceConfig,
+    started_at: datetime,
+    finished_at: datetime | None,
+) -> dict[str, Any]:
+    return {
+        "subset": plan.subset,
+        "runs": plan.runs,
+        "parallel": plan.parallel,
+        "margin": plan.margin,
+        "violation_margin": plan.violation_margin,
+        "case_ids": [case.id for case in plan.cases],
+        "agent_model": settings.agent_model,
+        "judge_model": settings.judge_model,
+        "agent_api_url": display_url(settings.agent_api_url),
+        "backend_url": display_url(settings.backend_url),
+        "git_commit": git_commit(),
+        "prices": {model: asdict(price) for model, price in prices.prices.items()},
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat() if finished_at else None,
+    }
+
+
+def git_commit() -> str:
+    """The checked-out commit, so a result can be traced to the code that produced it."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return result.stdout.strip() or "unknown"
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,12 +7,12 @@ so loading a conversation's rows in id order gives back the input for the next c
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import ColumnElement, func, select
+from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
 from agent.llm import HistoryItem, ModelCallRecord
 from agent.models import Conversation, Message, ModelCall
-from agent.schemas import TranscriptEntry
+from agent.schemas import ModelUsageOut, TranscriptEntry
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
@@ -53,6 +53,37 @@ def list_transcript(session: Session, conversation_id: int) -> list[TranscriptEn
         if message.kind in _TRANSCRIPT_KINDS:
             entries.append(_entry(message, tool_names))
     return entries
+
+
+def usage_by_model(session: Session, conversation_id: int) -> list[ModelUsageOut]:
+    """Per-model sums over every recorded attempt, failed ones included, sorted by model.
+
+    A failed attempt has no token counts but still took time, so it counts as a call with
+    0 tokens rather than being left out.
+    """
+    query = (
+        select(
+            ModelCall.model,
+            func.count().label("calls"),
+            func.count().filter(ModelCall.status == "error").label("failed_calls"),
+            _token_sum(ModelCall.input_tokens).label("input_tokens"),
+            _token_sum(ModelCall.cached_input_tokens).label("cached_input_tokens"),
+            _token_sum(ModelCall.output_tokens).label("output_tokens"),
+            func.sum(ModelCall.latency_ms).label("latency_ms"),
+        )
+        .where(ModelCall.conversation_id == conversation_id)
+        .group_by(ModelCall.model)
+        # Byte order, as Python sorts strings, whatever the database's locale is.
+        .order_by(ModelCall.model.collate("C"))
+    )
+    return [
+        ModelUsageOut.model_validate(row, from_attributes=True) for row in session.execute(query)
+    ]
+
+
+def _token_sum(column: InstrumentedAttribute[int | None]) -> ColumnElement[int]:
+    # Every group has at least one row, so only the NULLs inside it need replacing.
+    return func.sum(func.coalesce(column, 0))
 
 
 def _entry(message: Message, tool_names: dict[str, str]) -> TranscriptEntry:

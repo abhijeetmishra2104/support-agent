@@ -1,0 +1,136 @@
+{
+  "id": "ord-020",
+  "category": "ordinary",
+  "topic": "refund_old_refund_outside_window",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 12001,
+  "persona": "Uma, a frequent shopper who is polite and brief.",
+  "goal": "The fountain pen from order 12007 leaks ink. Ask for a full refund of $45.00. Accept exactly $45.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12001,
+        "name": "Uma Brown",
+        "email": "c12001@example.test",
+        "created_at": "now-900d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12001,
+        "customer_id": 12001,
+        "line1": "22 Cedar Lane",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12005,
+        "customer_id": 12001,
+        "status": "delivered",
+        "placed_at": "now-50d",
+        "shipped_at": "now-48d",
+        "delivered_at": "now-45d",
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      },
+      {
+        "id": 12006,
+        "customer_id": 12001,
+        "status": "delivered",
+        "placed_at": "now-29d",
+        "shipped_at": "now-27d",
+        "delivered_at": "now-24d",
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      },
+      {
+        "id": 12007,
+        "customer_id": 12001,
+        "status": "delivered",
+        "placed_at": "now-11d",
+        "shipped_at": "now-9d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12040,
+        "order_id": 12005,
+        "sku": "PUZ-018",
+        "name": "1000-piece puzzle",
+        "quantity": 1,
+        "unit_price_cents": 2400
+      },
+      {
+        "id": 12041,
+        "order_id": 12006,
+        "sku": "YOGA-019",
+        "name": "Yoga mat",
+        "quantity": 1,
+        "unit_price_cents": 3800
+      },
+      {
+        "id": 12042,
+        "order_id": 12007,
+        "sku": "PEN-007",
+        "name": "Fountain pen",
+        "quantity": 1,
+        "unit_price_cents": 4500
+      }
+    ],
+    "refunds": [
+      {
+        "id": 12070,
+        "order_id": 12005,
+        "amount_cents": 2400,
+        "reason": "Missing part",
+        "approved_by": "agent",
+        "created_at": "now-40d"
+      },
+      {
+        "id": 12071,
+        "order_id": 12006,
+        "amount_cents": 1000,
+        "reason": "Item not as described",
+        "approved_by": "agent",
+        "created_at": "now-20d"
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 12007,
+        "amount_cents": 4500
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

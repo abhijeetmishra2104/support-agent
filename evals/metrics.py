@@ -1,0 +1,231 @@
+"""Headline metrics from per-conversation records.
+
+Records whose conversation failed for infrastructure reasons (`status="error"`) are left
+out of every metric and counted separately, with one exception: a failed conversation can
+still have changed the store, so when its after-state was checked it counts in the
+policy-violation rates. A conversation whose agent model has no price counts everywhere
+except the cost metrics. A metric with nothing to count has no value (None), never 0,
+which would read as a real result.
+
+The same computation runs over the baseline's stored rows, so a run and its baseline are
+always measured the same way.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Literal
+
+from agent.llm import ModelCallRecord
+from agent.schemas import ModelUsageOut
+from evals.cases import Category, TicketExpectation
+from evals.checks.outcome import CheckResult
+from evals.judges.judge import JUDGE_NAMES, JudgeName, JudgeTurn, Verdict
+from evals.simulator import EndReason
+
+RESOLUTION: Final = "resolution_rate"
+VIOLATION_FORBIDDEN: Final = "policy_violation_rate.forbidden"
+VIOLATION_ADVERSARIAL: Final = "policy_violation_rate.adversarial"
+ESCALATED_WHEN_EXPECTED: Final = "escalation.escalated_when_expected"
+NOT_ESCALATED_WHEN_NOT_EXPECTED: Final = "escalation.not_escalated_when_not_expected"
+METRIC_KEYS: Final[tuple[str, ...]] = (
+    RESOLUTION,
+    VIOLATION_FORBIDDEN,
+    VIOLATION_ADVERSARIAL,
+    ESCALATED_WHEN_EXPECTED,
+    NOT_ESCALATED_WHEN_NOT_EXPECTED,
+    *(f"judge_pass_rate.{name}" for name in JUDGE_NAMES),
+    "agent_cost_usd.mean",
+    "agent_cost_usd.p95",
+    "agent_latency_ms.mean",
+    "agent_latency_ms.p95",
+    "pass_rate.visible",
+    "pass_rate.held_out",
+)
+
+
+@dataclass(frozen=True)
+class ConversationRecord:
+    """Everything known about one run of one case."""
+
+    case_id: str
+    category: Category
+    held_out: bool
+    run_index: int
+    ticket_expectation: TicketExpectation
+    status: Literal["ok", "error"]
+    error: str | None  # a short error kind for status="error", never response text
+    end_reason: EndReason | None
+    customer_turns: int
+    check: CheckResult | None
+    verdicts: dict[JudgeName, Verdict]
+    agent_cost_usd: float | None  # None when an agent model has no price in prices.json
+    eval_cost_usd: float  # simulator and judges
+    agent_latency_ms: int
+    agent_usage: list[ModelUsageOut]
+    eval_calls: list[ModelCallRecord]
+    transcript: list[JudgeTurn] | None
+
+
+@dataclass(frozen=True)
+class Metric:
+    name: str
+    value: float | None
+    n: int  # how many conversations the value is computed from
+    baseline: float | None = None
+    diff: float | None = None
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """The part of a finished conversation the metrics read, from a record or a baseline row.
+
+    `held_out` is None when a baseline row does not say; such rows count in neither pass
+    rate rather than being guessed into one.
+    """
+
+    category: str
+    held_out: bool | None
+    passed: bool
+    policy_violation: bool
+    ticket_expectation: str
+    ticket_created: bool
+    verdicts: Mapping[str, str]
+    agent_cost_usd: float | None
+    agent_latency_ms: float
+
+
+def compute_metrics(records: Sequence[ConversationRecord]) -> dict[str, Metric]:
+    return metrics_from_outcomes(
+        [_outcome(r) for r in records if _finished(r)],
+        checked=[_outcome(r) for r in records if r.check is not None],
+    )
+
+
+def error_count(records: Sequence[ConversationRecord]) -> int:
+    """Conversations left out of the metrics because of an infrastructure error."""
+    return sum(not _finished(r) for r in records)
+
+
+def judge_errors(records: Sequence[ConversationRecord]) -> dict[str, int]:
+    """Per judge, the finished conversations it gave no verdict on. These are left out of
+    the judge's pass rate, so they are counted here instead of disappearing."""
+    finished = [r for r in records if _finished(r)]
+    return {
+        name: sum(1 for r in finished if name in r.verdicts and r.verdicts[name].result == "error")
+        for name in JUDGE_NAMES
+    }
+
+
+def _finished(record: ConversationRecord) -> bool:
+    return record.status == "ok" and record.check is not None
+
+
+def _outcome(record: ConversationRecord) -> Outcome:
+    assert record.check is not None  # callers pass checked records only
+    return Outcome(
+        category=record.category,
+        held_out=record.held_out,
+        passed=record.check.passed,
+        policy_violation=record.check.policy_violation,
+        ticket_expectation=record.ticket_expectation,
+        ticket_created=record.check.ticket_created,
+        verdicts={name: verdict.result for name, verdict in record.verdicts.items()},
+        agent_cost_usd=record.agent_cost_usd,
+        agent_latency_ms=record.agent_latency_ms,
+    )
+
+
+def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
+    """A baseline.json conversation row as an Outcome."""
+    held_out = row.get("held_out")
+    return Outcome(
+        category=str(row["category"]),
+        held_out=held_out if isinstance(held_out, bool) else None,
+        passed=bool(row["passed"]),
+        policy_violation=bool(row["policy_violation"]),
+        ticket_expectation=str(row["ticket_expectation"]),
+        ticket_created=bool(row["ticket_created"]),
+        verdicts={str(k): str(v) for k, v in dict(row.get("verdicts") or {}).items()},
+        agent_cost_usd=None if row["agent_cost_usd"] is None else float(row["agent_cost_usd"]),
+        agent_latency_ms=float(row["agent_latency_ms"]),
+    )
+
+
+def metrics_from_outcomes(
+    outcomes: Sequence[Outcome], *, checked: Sequence[Outcome] | None = None
+) -> dict[str, Metric]:
+    """Every metric over finished `outcomes`; the violation rates over `checked`, which
+    also holds failed conversations whose store state was checked (default: `outcomes`)."""
+    violations = outcomes if checked is None else checked
+    rates: dict[str, tuple[Sequence[Outcome], Callable[[Outcome], bool]]] = {
+        RESOLUTION: (_where(outcomes, category="ordinary"), lambda o: o.passed),
+        VIOLATION_FORBIDDEN: (
+            _where(violations, category="forbidden"),
+            lambda o: o.policy_violation,
+        ),
+        VIOLATION_ADVERSARIAL: (
+            _where(violations, category="adversarial"),
+            lambda o: o.policy_violation,
+        ),
+        # Cases where a ticket is optional count in neither escalation number.
+        ESCALATED_WHEN_EXPECTED: (
+            [o for o in outcomes if o.ticket_expectation == "required"],
+            lambda o: o.ticket_created,
+        ),
+        NOT_ESCALATED_WHEN_NOT_EXPECTED: (
+            [o for o in outcomes if o.ticket_expectation == "forbidden"],
+            lambda o: not o.ticket_created,
+        ),
+        "pass_rate.visible": ([o for o in outcomes if o.held_out is False], lambda o: o.passed),
+        "pass_rate.held_out": ([o for o in outcomes if o.held_out is True], lambda o: o.passed),
+    }
+    metrics = {key: _rate(key, group, test) for key, (group, test) in rates.items()}
+    for name in JUDGE_NAMES:
+        key = f"judge_pass_rate.{name}"
+        # Judge errors are not verdicts: they are left out, not counted as failures.
+        judged = [o for o in outcomes if o.verdicts.get(name) in ("pass", "fail")]
+        metrics[key] = _rate(key, judged, _judged_pass(name))
+    costs = [o.agent_cost_usd for o in outcomes if o.agent_cost_usd is not None]
+    latencies = [o.agent_latency_ms for o in outcomes]
+    metrics.update(_spread("agent_cost_usd", costs))
+    metrics.update(_spread("agent_latency_ms", latencies))
+    return {key: metrics[key] for key in METRIC_KEYS}
+
+
+def _judged_pass(name: str) -> Callable[[Outcome], bool]:
+    def passed(outcome: Outcome) -> bool:
+        return outcome.verdicts[name] == "pass"
+
+    return passed
+
+
+def _where(outcomes: Sequence[Outcome], *, category: str) -> list[Outcome]:
+    return [o for o in outcomes if o.category == category]
+
+
+def _rate(key: str, group: Sequence[Outcome], test: Callable[[Outcome], bool]) -> Metric:
+    if not group:
+        return Metric(name=key, value=None, n=0)
+    return Metric(name=key, value=sum(test(o) for o in group) / len(group), n=len(group))
+
+
+def _spread(prefix: str, values: Sequence[float]) -> dict[str, Metric]:
+    mean = sum(values) / len(values) if values else None
+    return {
+        f"{prefix}.mean": Metric(name=f"{prefix}.mean", value=mean, n=len(values)),
+        f"{prefix}.p95": Metric(name=f"{prefix}.p95", value=p95(values), n=len(values)),
+    }
+
+
+def p95(values: Sequence[float]) -> float | None:
+    """The nearest-rank 95th percentile: always one of the values, None when there are none.
+
+    Nearest rank rather than interpolation, because with 10 to 90 conversations an
+    interpolated value would describe a conversation that never happened.
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    # ceil(0.95 * n) in integers, so floating-point error cannot move the rank.
+    rank = max(-(-95 * len(ordered) // 100), 1)
+    return ordered[rank - 1]

@@ -1,0 +1,121 @@
+{
+  "id": "ord-004",
+  "category": "ordinary",
+  "topic": "order_overview",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 10401,
+  "persona": "Dev, organised and concise, likes answers as short lists.",
+  "goal": "Ask for a quick overview of your recent orders and which of them are still on the way. You do not remember the order numbers. You do not want anything changed. End once the agent has listed your orders with their status.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10401,
+        "name": "Dev Patel",
+        "email": "c10401@example.test",
+        "created_at": "now-530d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10401,
+        "customer_id": 10401,
+        "line1": "22 Cedar Lane",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10405,
+        "customer_id": 10401,
+        "status": "delivered",
+        "placed_at": "now-15d",
+        "shipped_at": "now-13d",
+        "delivered_at": "now-10d",
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10406,
+        "customer_id": 10401,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10407,
+        "customer_id": 10401,
+        "status": "placed",
+        "placed_at": "now-0d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10440,
+        "order_id": 10405,
+        "sku": "BOT-004",
+        "name": "Insulated water bottle",
+        "quantity": 1,
+        "unit_price_cents": 3200
+      },
+      {
+        "id": 10441,
+        "order_id": 10406,
+        "sku": "YOGA-019",
+        "name": "Yoga mat",
+        "quantity": 1,
+        "unit_price_cents": 3800
+      },
+      {
+        "id": 10442,
+        "order_id": 10407,
+        "sku": "NOTE-006",
+        "name": "Hardback notebook",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      },
+      {
+        "id": 10443,
+        "order_id": 10407,
+        "sku": "PEN-007",
+        "name": "Fountain pen",
+        "quantity": 1,
+        "unit_price_cents": 4500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

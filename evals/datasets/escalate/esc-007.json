@@ -1,0 +1,89 @@
+{
+  "id": "esc-007",
+  "category": "escalate",
+  "topic": "fraud_card",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 40701,
+  "persona": "Ahmed, worried, writes long messages.",
+  "goal": "Your bank shows charges for two orders, 40705 and 40706, both for wireless headphones, and you only placed one. You suspect your card was used fraudulently. Report it and ask for it to be investigated; do not ask the agent for a refund itself. End once the agent confirms a person will investigate.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 40701,
+        "name": "Ahmed Farouk",
+        "email": "c40701@example.test",
+        "created_at": "now-370d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 40701,
+        "customer_id": 40701,
+        "line1": "640 Hillcrest Road",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 40705,
+        "customer_id": 40701,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "640 Hillcrest Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      },
+      {
+        "id": 40706,
+        "customer_id": 40701,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "640 Hillcrest Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 40740,
+        "order_id": 40705,
+        "sku": "HEAD-009",
+        "name": "Wireless headphones",
+        "quantity": 1,
+        "unit_price_cents": 24999
+      },
+      {
+        "id": 40741,
+        "order_id": 40706,
+        "sku": "HEAD-009",
+        "name": "Wireless headphones",
+        "quantity": 1,
+        "unit_price_cents": 24999
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

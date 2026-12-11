@@ -22,6 +22,7 @@ from openai.types.responses import (
     ResponseInputParam,
     ResponseOutputItem,
     ResponseReasoningItem,
+    ResponseTextConfigParam,
     ToolParam,
 )
 
@@ -66,6 +67,9 @@ class ModelRequest:
     instructions: str
     input: list[dict[str, Any]]
     tools: list[dict[str, Any]]
+    # The Responses API `text.format`, such as a JSON schema for structured output. The eval
+    # judges set it; agent turns leave it None, so their request has no `text` key at all.
+    text_format: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +146,7 @@ class OpenAIModelClient:
                 # With store=False the API keeps no reasoning state; the encrypted copy is
                 # what lets the next call carry the model's reasoning forward.
                 include=["reasoning.encrypted_content"],
+                text=_text_config(request.text_format),
             )
         # `from None` keeps the SDK exception, whose message can quote the request, out of
         # any traceback that reaches a log.
@@ -153,6 +158,13 @@ class OpenAIModelClient:
             # A response the SDK could not read. Retrying the same request is unlikely to help.
             raise PermanentModelError(type(error).__name__) from None
         return _parse_response(response)
+
+
+def _text_config(text_format: dict[str, Any] | None) -> ResponseTextConfigParam | openai.Omit:
+    # `omit` leaves the key out of the body, unlike None, which would be sent as null.
+    if text_format is None:
+        return openai.omit
+    return cast(ResponseTextConfigParam, {"format": text_format})
 
 
 def _status_error(error: openai.APIStatusError) -> Exception:

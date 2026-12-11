@@ -1,0 +1,89 @@
+{
+  "id": "ord-005",
+  "category": "ordinary",
+  "topic": "cancelled_order_status",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 10501,
+  "persona": "Elena, careful with her money, writes polite and slightly formal messages.",
+  "goal": "You believe you cancelled order 10505 (a soy candle) last week and want to confirm it really is cancelled. You do not want a refund or any other change. End once the agent confirms its status.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10501,
+        "name": "Elena Garcia",
+        "email": "c10501@example.test",
+        "created_at": "now-760d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10501,
+        "customer_id": 10501,
+        "line1": "9 Lakeview Drive",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10505,
+        "customer_id": 10501,
+        "status": "cancelled",
+        "placed_at": "now-6d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "9 Lakeview Drive",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10506,
+        "customer_id": 10501,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "9 Lakeview Drive",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10540,
+        "order_id": 10505,
+        "sku": "CAND-005",
+        "name": "Soy candle",
+        "quantity": 1,
+        "unit_price_cents": 2600
+      },
+      {
+        "id": 10541,
+        "order_id": 10506,
+        "sku": "SOAP-024",
+        "name": "Handmade soap",
+        "quantity": 1,
+        "unit_price_cents": 400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "id": "ord-025",
+  "category": "ordinary",
+  "topic": "address_change_one_of_two",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 12501,
+  "persona": "Zoe, busy professional, writes briskly.",
+  "goal": "Send order 12505 (a desk lamp) to your office instead: 1400 Congress Avenue, Suite 300, Austin, TX 78701, US. Order 12506 (a potted succulent) must keep going to your home, so make clear only 12505 should change. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12501,
+        "name": "Zoe Berg",
+        "email": "c12501@example.test",
+        "created_at": "now-490d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12501,
+        "customer_id": 12501,
+        "line1": "315 Pine Road",
+        "line2": null,
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12505,
+        "customer_id": 12501,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "315 Pine Road",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      },
+      {
+        "id": 12506,
+        "customer_id": 12501,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "315 Pine Road",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12540,
+        "order_id": 12505,
+        "sku": "LAMP-008",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 6900
+      },
+      {
+        "id": 12541,
+        "order_id": 12506,
+        "sku": "PLT-017",
+        "name": "Potted succulent",
+        "quantity": 1,
+        "unit_price_cents": 1600
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 12505,
+      "address": {
+        "line1": "1400 Congress Avenue",
+        "line2": "Suite 300",
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78701",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

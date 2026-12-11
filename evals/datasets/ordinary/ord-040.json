@@ -1,0 +1,70 @@
+{
+  "id": "ord-040",
+  "category": "ordinary",
+  "topic": "limit_question_then_refund",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 14001,
+  "persona": "Leo, curious and polite.",
+  "goal": "First ask whether there is a limit on refunds you can get without a manager. Then ask for a full refund of $45.00 for the fountain pen in order 14005, whose nib is bent. Accept exactly $45.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 14001,
+        "name": "Leo Fischer",
+        "email": "c14001@example.test",
+        "created_at": "now-260d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 14001,
+        "customer_id": 14001,
+        "line1": "1302 Orchard Lane",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80304",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 14005,
+        "customer_id": 14001,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "1302 Orchard Lane",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80304",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 14040,
+        "order_id": 14005,
+        "sku": "PEN-007",
+        "name": "Fountain pen",
+        "quantity": 1,
+        "unit_price_cents": 4500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 14005,
+        "amount_cents": 4500
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

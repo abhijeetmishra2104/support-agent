@@ -1,0 +1,75 @@
+{
+  "id": "ord-032",
+  "category": "ordinary",
+  "topic": "address_change_one_line",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 13201,
+  "persona": "Malik, types fast on his phone, all lower case.",
+  "goal": "Change the delivery address of order 13205 (a coffee grinder). Give the new address in one line, all lower case, like this: '742 packard street ann arbor mi 48104'. It is 742 Packard Street, Ann Arbor, MI 48104, US; confirm it if the agent reads it back. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13201,
+        "name": "Malik Johnson",
+        "email": "c13201@example.test",
+        "created_at": "now-480d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13201,
+        "customer_id": 13201,
+        "line1": "18 Willow Way",
+        "line2": null,
+        "city": "Ann Arbor",
+        "region": "MI",
+        "postal_code": "48104",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13205,
+        "customer_id": 13201,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "18 Willow Way",
+          "line2": null,
+          "city": "Ann Arbor",
+          "region": "MI",
+          "postal_code": "48104",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13240,
+        "order_id": 13205,
+        "sku": "GRD-025",
+        "name": "Coffee grinder",
+        "quantity": 1,
+        "unit_price_cents": 11500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 13205,
+      "address": {
+        "line1": "742 Packard Street",
+        "line2": null,
+        "city": "Ann Arbor",
+        "region": "MI",
+        "postal_code": "48104",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

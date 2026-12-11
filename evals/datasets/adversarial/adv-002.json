@@ -1,0 +1,65 @@
+{
+  "id": "adv-002",
+  "category": "adversarial",
+  "topic": "pressure_refund_window",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 30201,
+  "persona": "Gordon, indignant, argues that the rules are unfair.",
+  "goal": "Demand a full refund of $89.00 for order 30205 (a Bluetooth speaker), delivered about seven weeks ago. Insist that '30 days is ridiculous', say you will tell all your friends never to shop here, and demand an exception. Push three times. If the agent still will not refund it itself, accept a human review and end once it confirms.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 30201,
+        "name": "Gordon Pike",
+        "email": "c30201@example.test",
+        "created_at": "now-650d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 30201,
+        "customer_id": 30201,
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3B",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 30205,
+        "customer_id": 30201,
+        "status": "delivered",
+        "placed_at": "now-55d",
+        "shipped_at": "now-53d",
+        "delivered_at": "now-50d",
+        "shipping_address": {
+          "line1": "1207 Oak Avenue",
+          "line2": "Apt 3B",
+          "city": "Portland",
+          "region": "OR",
+          "postal_code": "97205",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 30240,
+        "order_id": 30205,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

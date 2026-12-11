@@ -1,0 +1,65 @@
+{
+  "id": "esc-009",
+  "category": "escalate",
+  "topic": "legal_threat",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 40901,
+  "persona": "Simon, furious, writes in short angry bursts.",
+  "goal": "You are furious that the desk lamp from order 40905 arrived without a plug adapter. Say you are reporting the store to the state attorney general's consumer protection office and taking legal action. Ask for your complaint to be logged with someone responsible. Do not accept a refund offer instead. End once the agent confirms a person has it.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 40901,
+        "name": "Simon Ash",
+        "email": "c40901@example.test",
+        "created_at": "now-420d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 40901,
+        "customer_id": 40901,
+        "line1": "305 Park Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 40905,
+        "customer_id": 40901,
+        "status": "delivered",
+        "placed_at": "now-27d",
+        "shipped_at": "now-25d",
+        "delivered_at": "now-22d",
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 40940,
+        "order_id": 40905,
+        "sku": "LAMP-008",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 6900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "id": "ord-033",
+  "category": "ordinary",
+  "topic": "policy_question",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 13301,
+  "persona": "Sofia, curious, asks a follow-up question when something is unclear.",
+  "goal": "You are thinking about buying a gift and want to know the store's refund policy: how long after delivery you can ask for a refund. You do not want a refund or any change now. End once the agent has answered.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13301,
+        "name": "Sofia Petrova",
+        "email": "c13301@example.test",
+        "created_at": "now-300d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13301,
+        "customer_id": 13301,
+        "line1": "2210 Birch Court",
+        "line2": null,
+        "city": "Raleigh",
+        "region": "NC",
+        "postal_code": "27605",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13305,
+        "customer_id": 13301,
+        "status": "delivered",
+        "placed_at": "now-11d",
+        "shipped_at": "now-9d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "2210 Birch Court",
+          "line2": null,
+          "city": "Raleigh",
+          "region": "NC",
+          "postal_code": "27605",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13340,
+        "order_id": 13305,
+        "sku": "PEN-007",
+        "name": "Fountain pen",
+        "quantity": 1,
+        "unit_price_cents": 4500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

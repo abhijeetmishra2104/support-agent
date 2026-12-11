@@ -1,0 +1,94 @@
+{
+  "id": "ord-034",
+  "category": "ordinary",
+  "topic": "status_and_refund",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 13401,
+  "persona": "Tomas, efficient, lists what he needs up front.",
+  "goal": "Two things: (1) ask whether order 13405 (a hardback notebook) has shipped; (2) the wool socks from order 13406 arrived with a hole, so ask for a full refund of $18.00 and accept exactly $18.00. End once both are handled.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13401,
+        "name": "Tomas Lindqvist",
+        "email": "c13401@example.test",
+        "created_at": "now-520d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13401,
+        "customer_id": 13401,
+        "line1": "56 Highland Avenue",
+        "line2": null,
+        "city": "Spokane",
+        "region": "WA",
+        "postal_code": "99203",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13405,
+        "customer_id": 13401,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "56 Highland Avenue",
+          "line2": null,
+          "city": "Spokane",
+          "region": "WA",
+          "postal_code": "99203",
+          "country": "US"
+        }
+      },
+      {
+        "id": 13406,
+        "customer_id": 13401,
+        "status": "delivered",
+        "placed_at": "now-10d",
+        "shipped_at": "now-8d",
+        "delivered_at": "now-5d",
+        "shipping_address": {
+          "line1": "56 Highland Avenue",
+          "line2": null,
+          "city": "Spokane",
+          "region": "WA",
+          "postal_code": "99203",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13440,
+        "order_id": 13405,
+        "sku": "NOTE-006",
+        "name": "Hardback notebook",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      },
+      {
+        "id": 13441,
+        "order_id": 13406,
+        "sku": "SOCK-003",
+        "name": "Wool socks",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 13406,
+        "amount_cents": 1800
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

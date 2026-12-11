@@ -34,6 +34,7 @@ from agent.schemas import (
     ToolCallOut,
     TranscriptOut,
     TurnOut,
+    UsageOut,
 )
 from agent.service import AgentService, build_service
 
@@ -98,6 +99,12 @@ def send_message(
 def get_transcript(conversation_id: PathId, service: ServiceDep) -> TranscriptOut:
     """The conversation's messages, tool calls and tool results, oldest first."""
     return service.transcript(conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/usage", responses=_errors(404, 422))
+def get_usage(conversation_id: PathId, service: ServiceDep) -> UsageOut:
+    """Model calls per model: attempts, tokens and latency. Read-only, no message content."""
+    return service.usage(conversation_id)
 
 
 def collect_turn(events: Iterator[TurnEvent]) -> TurnOut:

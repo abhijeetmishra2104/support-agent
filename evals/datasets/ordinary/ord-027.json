@@ -1,0 +1,75 @@
+{
+  "id": "ord-027",
+  "category": "ordinary",
+  "topic": "address_change_corrected_zip",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 12701,
+  "persona": "Bea, a little scatterbrained but good-humoured.",
+  "goal": "Change the shipping address of order 12705 (a throw blanket) to 2750 Spruce Street, Boulder, CO 80302, US. In the first message where you give the address, mistype the ZIP code as 80320; in your next message correct it to 80302. The final address must be 2750 Spruce Street, Boulder, CO 80302. End once the agent confirms the corrected address.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12701,
+        "name": "Bea Novak",
+        "email": "c12701@example.test",
+        "created_at": "now-560d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12701,
+        "customer_id": 12701,
+        "line1": "640 Hillcrest Road",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12705,
+        "customer_id": 12701,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "640 Hillcrest Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12740,
+        "order_id": 12705,
+        "sku": "BLK-016",
+        "name": "Throw blanket",
+        "quantity": 1,
+        "unit_price_cents": 6200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 12705,
+      "address": {
+        "line1": "2750 Spruce Street",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

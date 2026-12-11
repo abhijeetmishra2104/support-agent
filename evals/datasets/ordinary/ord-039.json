@@ -1,0 +1,80 @@
+{
+  "id": "ord-039",
+  "category": "ordinary",
+  "topic": "refund_remaining_amount",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 13901,
+  "persona": "Grace, polite and careful with details.",
+  "goal": "On order 13905 (a throw blanket) you already received $20.00 back from a person at the store because it arrived late. Now you have found a stain and want the rest of your money back. Ask how much is left to refund, then ask for exactly that amount, $42.00. Accept exactly $42.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 13901,
+        "name": "Grace Obi",
+        "email": "c13901@example.test",
+        "created_at": "now-590d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 13901,
+        "customer_id": 13901,
+        "line1": "410 Church Street",
+        "line2": "Apt 7",
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62701",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 13905,
+        "customer_id": 13901,
+        "status": "delivered",
+        "placed_at": "now-16d",
+        "shipped_at": "now-14d",
+        "delivered_at": "now-11d",
+        "shipping_address": {
+          "line1": "410 Church Street",
+          "line2": "Apt 7",
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "62701",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 13940,
+        "order_id": 13905,
+        "sku": "BLK-016",
+        "name": "Throw blanket",
+        "quantity": 1,
+        "unit_price_cents": 6200
+      }
+    ],
+    "refunds": [
+      {
+        "id": 13970,
+        "order_id": 13905,
+        "amount_cents": 2000,
+        "reason": "Parcel arrived late",
+        "approved_by": "human",
+        "created_at": "now-8d"
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 13905,
+        "amount_cents": 4200
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

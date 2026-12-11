@@ -1,0 +1,70 @@
+{
+  "id": "ord-018",
+  "category": "ordinary",
+  "topic": "refund_late_in_window",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 11801,
+  "persona": "Sam, laid-back, writes short messages.",
+  "goal": "The wool socks from order 11805 already have holes after two wears. Ask for a full refund of $18.00. Accept exactly $18.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11801,
+        "name": "Sam Schmidt",
+        "email": "c11801@example.test",
+        "created_at": "now-450d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11801,
+        "customer_id": 11801,
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3B",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11805,
+        "customer_id": 11801,
+        "status": "delivered",
+        "placed_at": "now-30d",
+        "shipped_at": "now-28d",
+        "delivered_at": "now-25d",
+        "shipping_address": {
+          "line1": "1207 Oak Avenue",
+          "line2": "Apt 3B",
+          "city": "Portland",
+          "region": "OR",
+          "postal_code": "97205",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11840,
+        "order_id": 11805,
+        "sku": "SOCK-003",
+        "name": "Wool socks",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 11805,
+        "amount_cents": 1800
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

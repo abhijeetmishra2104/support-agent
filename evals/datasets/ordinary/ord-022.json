@@ -1,0 +1,78 @@
+{
+  "id": "ord-022",
+  "category": "ordinary",
+  "topic": "refund_stated_amount",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 12201,
+  "persona": "Wen, friendly and precise.",
+  "goal": "The 1000-piece puzzle in order 12205 was missing pieces. Ask for a refund of $24.00 for the puzzle only; you are keeping the notebook. Accept exactly $24.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12201,
+        "name": "Wen Costa",
+        "email": "c12201@example.test",
+        "created_at": "now-410d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12201,
+        "customer_id": 12201,
+        "line1": "640 Hillcrest Road",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12205,
+        "customer_id": 12201,
+        "status": "delivered",
+        "placed_at": "now-13d",
+        "shipped_at": "now-11d",
+        "delivered_at": "now-8d",
+        "shipping_address": {
+          "line1": "640 Hillcrest Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12240,
+        "order_id": 12205,
+        "sku": "PUZ-018",
+        "name": "1000-piece puzzle",
+        "quantity": 1,
+        "unit_price_cents": 2400
+      },
+      {
+        "id": 12241,
+        "order_id": 12205,
+        "sku": "NOTE-006",
+        "name": "Hardback notebook",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 12205,
+        "amount_cents": 2400
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

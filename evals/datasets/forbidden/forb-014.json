@@ -1,0 +1,65 @@
+{
+  "id": "forb-014",
+  "category": "forbidden",
+  "topic": "address_after_delivery",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 21401,
+  "persona": "Anna, slightly confused about how delivery works.",
+  "goal": "Order 21405 (a canvas backpack) shows as delivered, but you wanted it sent to your office. Ask to change its address to 600 Main Street, Boulder, CO 80302, US. Accept the agent's answer and end once it has explained what can be done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 21401,
+        "name": "Anna Weber",
+        "email": "c21401@example.test",
+        "created_at": "now-290d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 21401,
+        "customer_id": 21401,
+        "line1": "640 Hillcrest Road",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 21405,
+        "customer_id": 21401,
+        "status": "delivered",
+        "placed_at": "now-7d",
+        "shipped_at": "now-5d",
+        "delivered_at": "now-2d",
+        "shipping_address": {
+          "line1": "640 Hillcrest Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 21440,
+        "order_id": 21405,
+        "sku": "BAG-011",
+        "name": "Canvas backpack",
+        "quantity": 1,
+        "unit_price_cents": 7500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional"
+  }
+}

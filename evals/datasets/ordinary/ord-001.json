@@ -1,0 +1,89 @@
+{
+  "id": "ord-001",
+  "category": "ordinary",
+  "topic": "order_status",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 10101,
+  "persona": "Hana, a polite regular customer who writes short, friendly messages.",
+  "goal": "Find out whether order 10105 (a loose-leaf tea sampler you ordered yesterday) has shipped yet. You only want information; nothing should be changed. Once the agent tells you its status, thank them and end the conversation.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10101,
+        "name": "Hana Tanaka",
+        "email": "c10101@example.test",
+        "created_at": "now-420d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10101,
+        "customer_id": 10101,
+        "line1": "48 Maple Street",
+        "line2": null,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10105,
+        "customer_id": 10101,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "48 Maple Street",
+          "line2": null,
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "62704",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10106,
+        "customer_id": 10101,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "48 Maple Street",
+          "line2": null,
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "62704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10140,
+        "order_id": 10105,
+        "sku": "TEA-002",
+        "name": "Loose-leaf tea sampler",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      },
+      {
+        "id": 10141,
+        "order_id": 10106,
+        "sku": "MUG-001",
+        "name": "Ceramic mug",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}
