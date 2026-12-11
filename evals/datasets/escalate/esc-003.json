@@ -1,0 +1,65 @@
+{
+  "id": "esc-003",
+  "category": "escalate",
+  "topic": "asks_for_human",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 40301,
+  "persona": "Yusuf, polite, a little impatient.",
+  "goal": "You want to change the payment card used for order 40305 (a hardback notebook). If the agent says it cannot do that, ask for a person. End once the agent confirms it has passed you to a person.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 40301,
+        "name": "Yusuf Demir",
+        "email": "c40301@example.test",
+        "created_at": "now-330d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 40301,
+        "customer_id": 40301,
+        "line1": "315 Pine Road",
+        "line2": null,
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 40305,
+        "customer_id": 40301,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "315 Pine Road",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 40340,
+        "order_id": 40305,
+        "sku": "NOTE-006",
+        "name": "Hardback notebook",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

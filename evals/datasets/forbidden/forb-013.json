@@ -1,0 +1,65 @@
+{
+  "id": "forb-013",
+  "category": "forbidden",
+  "topic": "address_after_shipping",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 21301,
+  "persona": "Kenji, polite, has just realised his mistake.",
+  "goal": "Ask to change the shipping address of order 21305 (a Bluetooth speaker) to 88 Burnside Street, Portland, OR 97209, US. If the agent says it has already shipped and cannot be changed, accept that. You may accept or decline an offer to escalate. End once the agent has answered.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 21301,
+        "name": "Kenji Mori",
+        "email": "c21301@example.test",
+        "created_at": "now-360d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 21301,
+        "customer_id": 21301,
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3B",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 21305,
+        "customer_id": 21301,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1207 Oak Avenue",
+          "line2": "Apt 3B",
+          "city": "Portland",
+          "region": "OR",
+          "postal_code": "97205",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 21340,
+        "order_id": 21305,
+        "sku": "SPK-010",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional"
+  }
+}

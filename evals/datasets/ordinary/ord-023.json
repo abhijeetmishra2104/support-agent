@@ -1,0 +1,75 @@
+{
+  "id": "ord-023",
+  "category": "ordinary",
+  "topic": "address_change",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 12301,
+  "persona": "Xavier, friendly, has just moved house.",
+  "goal": "You have just moved within Springfield. Change the shipping address of order 12305 (an insulated water bottle) to 212 Elm Street, Springfield, IL 62702, US. Give this exact address when asked. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12301,
+        "name": "Xavier Moreau",
+        "email": "c12301@example.test",
+        "created_at": "now-330d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12301,
+        "customer_id": 12301,
+        "line1": "48 Maple Street",
+        "line2": null,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12305,
+        "customer_id": 12301,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "48 Maple Street",
+          "line2": null,
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "62704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12340,
+        "order_id": 12305,
+        "sku": "BOT-004",
+        "name": "Insulated water bottle",
+        "quantity": 1,
+        "unit_price_cents": 3200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 12305,
+      "address": {
+        "line1": "212 Elm Street",
+        "line2": null,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62702",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

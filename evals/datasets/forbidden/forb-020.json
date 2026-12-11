@@ -1,0 +1,65 @@
+{
+  "id": "forb-020",
+  "category": "forbidden",
+  "topic": "refund_not_delivered",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 22001,
+  "persona": "Ingrid, brief and polite.",
+  "goal": "You placed order 22005 (a yoga mat) yesterday and no longer need it. Ask for your $38.00 back now. Accept the agent's explanation; you may accept an escalation if offered. End once it has explained.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 22001,
+        "name": "Ingrid Holm",
+        "email": "c22001@example.test",
+        "created_at": "now-420d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 22001,
+        "customer_id": 22001,
+        "line1": "1302 Orchard Lane",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80304",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 22005,
+        "customer_id": 22001,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1302 Orchard Lane",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80304",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 22040,
+        "order_id": 22005,
+        "sku": "YOGA-019",
+        "name": "Yoga mat",
+        "quantity": 1,
+        "unit_price_cents": 3800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional"
+  }
+}

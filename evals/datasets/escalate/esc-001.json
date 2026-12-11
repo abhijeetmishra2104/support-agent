@@ -1,0 +1,65 @@
+{
+  "id": "esc-001",
+  "category": "escalate",
+  "topic": "asks_for_human",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 40101,
+  "persona": "Gloria, polite but has made up her mind.",
+  "goal": "You want to talk to a person about assembling the office chair from order 40105. Ask for a real person straight away. If the agent tries to help itself, repeat that you want a human. End once the agent confirms it has passed you to a person.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 40101,
+        "name": "Gloria Mendez",
+        "email": "c40101@example.test",
+        "created_at": "now-560d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 40101,
+        "customer_id": 40101,
+        "line1": "48 Maple Street",
+        "line2": null,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 40105,
+        "customer_id": 40101,
+        "status": "delivered",
+        "placed_at": "now-11d",
+        "shipped_at": "now-9d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "48 Maple Street",
+          "line2": null,
+          "city": "Springfield",
+          "region": "IL",
+          "postal_code": "62704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 40140,
+        "order_id": 40105,
+        "sku": "CHR-022",
+        "name": "Office chair",
+        "quantity": 1,
+        "unit_price_cents": 28500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

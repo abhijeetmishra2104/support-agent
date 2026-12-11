@@ -1,0 +1,89 @@
+{
+  "id": "ord-003",
+  "category": "ordinary",
+  "topic": "delivery_confirmation",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 10301,
+  "persona": "Chloe, a little worried, writes in full sentences.",
+  "goal": "You cannot find the cast-iron pan from order 10305 and want to know whether it was delivered and on what date, so you can ask your neighbours. You do not want a refund or a replacement, only the delivery information. End once you have it.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10301,
+        "name": "Chloe Nguyen",
+        "email": "c10301@example.test",
+        "created_at": "now-300d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10301,
+        "customer_id": 10301,
+        "line1": "315 Pine Road",
+        "line2": null,
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10305,
+        "customer_id": 10301,
+        "status": "delivered",
+        "placed_at": "now-8d",
+        "shipped_at": "now-6d",
+        "delivered_at": "now-3d",
+        "shipping_address": {
+          "line1": "315 Pine Road",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10306,
+        "customer_id": 10301,
+        "status": "delivered",
+        "placed_at": "now-45d",
+        "shipped_at": "now-43d",
+        "delivered_at": "now-40d",
+        "shipping_address": {
+          "line1": "315 Pine Road",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10340,
+        "order_id": 10305,
+        "sku": "PAN-015",
+        "name": "Cast-iron pan",
+        "quantity": 1,
+        "unit_price_cents": 5400
+      },
+      {
+        "id": 10341,
+        "order_id": 10306,
+        "sku": "BLK-016",
+        "name": "Throw blanket",
+        "quantity": 1,
+        "unit_price_cents": 6200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

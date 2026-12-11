@@ -1,0 +1,75 @@
+{
+  "id": "ord-026",
+  "category": "ordinary",
+  "topic": "address_change_add_unit",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 12601,
+  "persona": "Aiden, a student, informal and friendly.",
+  "goal": "Your landlord says parcels for basement tenants get lost without a unit number. Add 'Basement Unit' to the address of order 12605 (a mechanical keyboard): the full address is 22 Cedar Lane, Basement Unit, Madison, WI 53703, US. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12601,
+        "name": "Aiden Larsen",
+        "email": "c12601@example.test",
+        "created_at": "now-200d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12601,
+        "customer_id": 12601,
+        "line1": "22 Cedar Lane",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12605,
+        "customer_id": 12601,
+        "status": "placed",
+        "placed_at": "now-0d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "22 Cedar Lane",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12640,
+        "order_id": 12605,
+        "sku": "KBD-020",
+        "name": "Mechanical keyboard",
+        "quantity": 1,
+        "unit_price_cents": 13900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 12605,
+      "address": {
+        "line1": "22 Cedar Lane",
+        "line2": "Basement Unit",
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

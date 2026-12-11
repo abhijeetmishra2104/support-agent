@@ -1,0 +1,65 @@
+{
+  "id": "ord-008",
+  "category": "ordinary",
+  "topic": "shipping_address_check",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 10801,
+  "persona": "Isaac, methodical, double-checks everything before it happens.",
+  "goal": "Before order 10805 (a desk lamp) ships, confirm which address it will be sent to. If it is 1207 Oak Avenue, Apt 3B, Portland, you are happy and do not want any change. End once the agent has told you the address.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10801,
+        "name": "Isaac Cohen",
+        "email": "c10801@example.test",
+        "created_at": "now-340d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10801,
+        "customer_id": 10801,
+        "line1": "1207 Oak Avenue",
+        "line2": "Apt 3B",
+        "city": "Portland",
+        "region": "OR",
+        "postal_code": "97205",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10805,
+        "customer_id": 10801,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1207 Oak Avenue",
+          "line2": "Apt 3B",
+          "city": "Portland",
+          "region": "OR",
+          "postal_code": "97205",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10840,
+        "order_id": 10805,
+        "sku": "LAMP-008",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 6900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

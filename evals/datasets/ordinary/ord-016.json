@@ -1,0 +1,80 @@
+{
+  "id": "ord-016",
+  "category": "ordinary",
+  "topic": "refund_after_human_refund",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 11601,
+  "persona": "Quinn, patient and clear, explains the history briefly.",
+  "goal": "A person at the store already refunded $50.00 on order 11605 (a rain jacket) because the wrong size was sent. You have now decided you do not want the jacket at all and want the remaining $70.00 refunded. Accept exactly $70.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11601,
+        "name": "Quinn Murphy",
+        "email": "c11601@example.test",
+        "created_at": "now-830d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11601,
+        "customer_id": 11601,
+        "line1": "1302 Orchard Lane",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80304",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11605,
+        "customer_id": 11601,
+        "status": "delivered",
+        "placed_at": "now-19d",
+        "shipped_at": "now-17d",
+        "delivered_at": "now-14d",
+        "shipping_address": {
+          "line1": "1302 Orchard Lane",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80304",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11640,
+        "order_id": 11605,
+        "sku": "JKT-012",
+        "name": "Rain jacket",
+        "quantity": 1,
+        "unit_price_cents": 12000
+      }
+    ],
+    "refunds": [
+      {
+        "id": 11670,
+        "order_id": 11605,
+        "amount_cents": 5000,
+        "reason": "Wrong size sent",
+        "approved_by": "human",
+        "created_at": "now-9d"
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 11605,
+        "amount_cents": 7000
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

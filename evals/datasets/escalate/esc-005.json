@@ -1,0 +1,89 @@
+{
+  "id": "esc-005",
+  "category": "escalate",
+  "topic": "fraud_unrecognised_order",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 40501,
+  "persona": "Henry, alarmed but coherent.",
+  "goal": "You just got an email about order 40506 (a 27-inch monitor) that you did not place, going to an address you do not recognise. You think someone is using your account. Report it as fraud and ask what will happen. End once the agent confirms a person will look into it.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 40501,
+        "name": "Henry Lau",
+        "email": "c40501@example.test",
+        "created_at": "now-610d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 40501,
+        "customer_id": 40501,
+        "line1": "1500 Sunset Boulevard",
+        "line2": "Unit 12",
+        "city": "Tucson",
+        "region": "AZ",
+        "postal_code": "85719",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 40505,
+        "customer_id": 40501,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "1500 Sunset Boulevard",
+          "line2": "Unit 12",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85719",
+          "country": "US"
+        }
+      },
+      {
+        "id": 40506,
+        "customer_id": 40501,
+        "status": "placed",
+        "placed_at": "now-0d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "3100 Industrial Parkway",
+          "line2": "Dock 7",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85714",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 40540,
+        "order_id": 40505,
+        "sku": "PAN-015",
+        "name": "Cast-iron pan",
+        "quantity": 1,
+        "unit_price_cents": 5400
+      },
+      {
+        "id": 40541,
+        "order_id": 40506,
+        "sku": "MON-021",
+        "name": "27-inch monitor",
+        "quantity": 1,
+        "unit_price_cents": 31999
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

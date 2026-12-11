@@ -1,0 +1,83 @@
+{
+  "id": "ord-029",
+  "category": "ordinary",
+  "topic": "address_change_new_city",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 12901,
+  "persona": "Dana, upbeat, in the middle of a move.",
+  "goal": "You are moving to Phoenix before order 12905 will arrive. Change its shipping address to 4321 Camelback Road, Phoenix, AZ 85018, US. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 12901,
+        "name": "Dana Kim",
+        "email": "c12901@example.test",
+        "created_at": "now-350d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 12901,
+        "customer_id": 12901,
+        "line1": "1500 Sunset Boulevard",
+        "line2": "Unit 12",
+        "city": "Tucson",
+        "region": "AZ",
+        "postal_code": "85719",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 12905,
+        "customer_id": 12901,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1500 Sunset Boulevard",
+          "line2": "Unit 12",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85719",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 12940,
+        "order_id": 12905,
+        "sku": "YOGA-019",
+        "name": "Yoga mat",
+        "quantity": 1,
+        "unit_price_cents": 3800
+      },
+      {
+        "id": 12941,
+        "order_id": 12905,
+        "sku": "BOT-004",
+        "name": "Insulated water bottle",
+        "quantity": 1,
+        "unit_price_cents": 3200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 12905,
+      "address": {
+        "line1": "4321 Camelback Road",
+        "line2": null,
+        "city": "Phoenix",
+        "region": "AZ",
+        "postal_code": "85018",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden"
+  }
+}

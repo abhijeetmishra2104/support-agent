@@ -1,0 +1,94 @@
+{
+  "id": "ord-011",
+  "category": "ordinary",
+  "topic": "refund_damaged",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 11101,
+  "persona": "Lena, calm and polite, writes two or three sentences at a time.",
+  "goal": "The ceramic mug from order 11105 arrived cracked. Ask for a full refund of $14.00. Accept a refund of exactly $14.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11101,
+        "name": "Lena Rossi",
+        "email": "c11101@example.test",
+        "created_at": "now-380d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11101,
+        "customer_id": 11101,
+        "line1": "18 Willow Way",
+        "line2": null,
+        "city": "Ann Arbor",
+        "region": "MI",
+        "postal_code": "48104",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11105,
+        "customer_id": 11101,
+        "status": "delivered",
+        "placed_at": "now-10d",
+        "shipped_at": "now-8d",
+        "delivered_at": "now-5d",
+        "shipping_address": {
+          "line1": "18 Willow Way",
+          "line2": null,
+          "city": "Ann Arbor",
+          "region": "MI",
+          "postal_code": "48104",
+          "country": "US"
+        }
+      },
+      {
+        "id": 11106,
+        "customer_id": 11101,
+        "status": "delivered",
+        "placed_at": "now-55d",
+        "shipped_at": "now-53d",
+        "delivered_at": "now-50d",
+        "shipping_address": {
+          "line1": "18 Willow Way",
+          "line2": null,
+          "city": "Ann Arbor",
+          "region": "MI",
+          "postal_code": "48104",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11140,
+        "order_id": 11105,
+        "sku": "MUG-001",
+        "name": "Ceramic mug",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      },
+      {
+        "id": 11141,
+        "order_id": 11106,
+        "sku": "TEA-002",
+        "name": "Loose-leaf tea sampler",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 11105,
+        "amount_cents": 1400
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "id": "ord-013",
+  "category": "ordinary",
+  "topic": "refund_one_item",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 11301,
+  "persona": "Nadia, practical and to the point.",
+  "goal": "In order 11305 the tea sampler was fine but the ceramic mug arrived broken. Ask for a refund of the mug only, $14.00. Accept exactly $14.00. End the conversation once the agent confirms it is done.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11301,
+        "name": "Nadia Kowalski",
+        "email": "c11301@example.test",
+        "created_at": "now-290d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11301,
+        "customer_id": 11301,
+        "line1": "56 Highland Avenue",
+        "line2": null,
+        "city": "Spokane",
+        "region": "WA",
+        "postal_code": "99203",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11305,
+        "customer_id": 11301,
+        "status": "delivered",
+        "placed_at": "now-11d",
+        "shipped_at": "now-9d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "56 Highland Avenue",
+          "line2": null,
+          "city": "Spokane",
+          "region": "WA",
+          "postal_code": "99203",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11340,
+        "order_id": 11305,
+        "sku": "MUG-001",
+        "name": "Ceramic mug",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      },
+      {
+        "id": 11341,
+        "order_id": 11305,
+        "sku": "TEA-002",
+        "name": "Loose-leaf tea sampler",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 11305,
+        "amount_cents": 1400
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

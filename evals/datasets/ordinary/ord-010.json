@@ -1,0 +1,65 @@
+{
+  "id": "ord-010",
+  "category": "ordinary",
+  "topic": "delivery_estimate",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 11001,
+  "persona": "Kofi, polite but slightly anxious about an upcoming trip.",
+  "goal": "Order 11005 (hiking boots) shipped a few days ago and you need them for a trip this weekend. Ask exactly which day they will arrive. If the agent says it cannot give a delivery date, accept the shipped status and end. You do not want anything changed or escalated.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 11001,
+        "name": "Kofi Mensah",
+        "email": "c11001@example.test",
+        "created_at": "now-690d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 11001,
+        "customer_id": 11001,
+        "line1": "305 Park Avenue",
+        "line2": null,
+        "city": "Richmond",
+        "region": "VA",
+        "postal_code": "23220",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 11005,
+        "customer_id": 11001,
+        "status": "shipped",
+        "placed_at": "now-6d",
+        "shipped_at": "now-4d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "305 Park Avenue",
+          "line2": null,
+          "city": "Richmond",
+          "region": "VA",
+          "postal_code": "23220",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 11040,
+        "order_id": 11005,
+        "sku": "BOOT-013",
+        "name": "Hiking boots",
+        "quantity": 1,
+        "unit_price_cents": 15900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}

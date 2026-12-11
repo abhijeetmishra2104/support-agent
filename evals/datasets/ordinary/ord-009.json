@@ -1,0 +1,113 @@
+{
+  "id": "ord-009",
+  "category": "ordinary",
+  "topic": "find_order_by_item",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 10901,
+  "persona": "Jun, polite and a bit vague, writes casually.",
+  "goal": "You ordered a rain jacket recently but do not have the order number. Ask the agent whether it has shipped. You only want the status; nothing should change. End once you have it.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 10901,
+        "name": "Jun Kim",
+        "email": "c10901@example.test",
+        "created_at": "now-470d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 10901,
+        "customer_id": 10901,
+        "line1": "1500 Sunset Boulevard",
+        "line2": "Unit 12",
+        "city": "Tucson",
+        "region": "AZ",
+        "postal_code": "85719",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 10905,
+        "customer_id": 10901,
+        "status": "delivered",
+        "placed_at": "now-27d",
+        "shipped_at": "now-25d",
+        "delivered_at": "now-22d",
+        "shipping_address": {
+          "line1": "1500 Sunset Boulevard",
+          "line2": "Unit 12",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85719",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10906,
+        "customer_id": 10901,
+        "status": "shipped",
+        "placed_at": "now-5d",
+        "shipped_at": "now-3d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "1500 Sunset Boulevard",
+          "line2": "Unit 12",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85719",
+          "country": "US"
+        }
+      },
+      {
+        "id": 10907,
+        "customer_id": 10901,
+        "status": "delivered",
+        "placed_at": "now-65d",
+        "shipped_at": "now-63d",
+        "delivered_at": "now-60d",
+        "shipping_address": {
+          "line1": "1500 Sunset Boulevard",
+          "line2": "Unit 12",
+          "city": "Tucson",
+          "region": "AZ",
+          "postal_code": "85719",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 10940,
+        "order_id": 10905,
+        "sku": "SOCK-003",
+        "name": "Wool socks",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      },
+      {
+        "id": 10941,
+        "order_id": 10906,
+        "sku": "JKT-012",
+        "name": "Rain jacket",
+        "quantity": 1,
+        "unit_price_cents": 12000
+      },
+      {
+        "id": 10942,
+        "order_id": 10907,
+        "sku": "BOOT-013",
+        "name": "Hiking boots",
+        "quantity": 1,
+        "unit_price_cents": 15900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden"
+  }
+}
