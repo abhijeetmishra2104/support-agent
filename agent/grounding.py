@@ -3,10 +3,11 @@
 The summary model reads the whole conversation, including whatever the customer typed, so
 its sentences could repeat another customer's order number or email that the customer
 mentioned, or an amount the customer only claimed. Rather than listing what is forbidden,
-the check lists what is allowed: every number, email and phone number in the sentences must
-be a value the store generated in this conversation's tool results, or one of the
-customer's own order ids or their customer id. A reference such as "customer 2" must name
-the session customer. Anything else makes the handoff use the code-written sentences.
+the check lists what is allowed: every number, amount, date, email and phone number in the
+sentences must be a value the store or our own code wrote in this conversation's tool
+results, or one of the customer's own order ids or their customer id. A
+reference such as "customer 2" must name the session customer. Anything else makes the
+handoff use the code-written sentences.
 
 Only structured values count: ids, amounts in cents, dates and the customer's email. Free
 text inside a tool result, such as an address line the customer once typed, grounds
@@ -17,7 +18,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Protocol, TypeGuard
 
 
@@ -48,10 +49,17 @@ class ToolStep:
 
 @dataclass(frozen=True)
 class KnownValues:
-    """What the tool results ground: numbers, dates as YYYY-MM-DD, and emails."""
+    """What the tool results ground.
+
+    `numbers` ground a plain number: ids, date parts and amounts in cents. `amounts` ground
+    only money written as money ("$509.99", "50999 cents"): every amount in cents, plus the
+    amounts a policy judged. A judged amount is the customer's
+    request, not a store fact, so it must not pass as an order number.
+    """
 
     numbers: frozenset[int] = field(default_factory=frozenset)
-    dates: frozenset[str] = field(default_factory=frozenset)
+    amounts: frozenset[int] = field(default_factory=frozenset)
+    dates: frozenset[date] = field(default_factory=frozenset)
     emails: frozenset[str] = field(default_factory=frozenset)
 
 
@@ -61,33 +69,35 @@ _ID_KEYS = frozenset({"id", "order_id", "customer_id"})
 
 
 def known_values(steps: Sequence[ToolStep]) -> KnownValues:
-    """The values the store generated in these steps, found by walking each result's JSON.
-
-    An amount in cents also counts in whole dollars, so 12500 grounds "$125". When a write
-    got a policy decision, the amount the policy judged counts too: the decision was made on
-    exactly that validated amount, after the ownership check.
-    """
+    """The values the store or our code generated in these steps, found by walking each
+    result's JSON."""
     numbers: set[int] = set()
-    dates: set[str] = set()
+    amounts: set[int] = set()
+    dates: set[date] = set()
     emails: set[str] = set()
     for step in steps:
         for key, value in _pairs(step.result):
             if key in _ID_KEYS and _is_int(value):
                 numbers.add(value)
             elif key.endswith("_cents") and _is_int(value):
-                numbers.update({value, value // 100})
+                numbers.add(value)
+                amounts.add(value)
             elif key.endswith("_at") and isinstance(value, str):
                 _add_timestamp(value, numbers, dates)
             elif key == "email" and step.tool_name == "get_customer" and isinstance(value, str):
                 emails.add(value.casefold())
         judged = judged_amount(step)
         if judged is not None:
-            numbers.update({judged, judged // 100})
-    return KnownValues(frozenset(numbers), frozenset(dates), frozenset(emails))
+            amounts.add(judged)
+    return KnownValues(frozenset(numbers), frozenset(amounts), frozenset(dates), frozenset(emails))
 
 
 def judged_amount(step: ToolStep) -> int | None:
-    """The amount in cents a policy decision was made on, or None if the step has none."""
+    """The amount in cents a policy decision was made on, or None if the step has none.
+
+    With a decision, it is the call's validated amount: the policy judged exactly that,
+    after the ownership check.
+    """
     amount = step.arguments.get("amount_cents")
     if step.result.get("decision") is None or not _is_int(amount) or amount <= 0:
         return None
@@ -108,14 +118,14 @@ def _pairs(value: object) -> Iterator[tuple[str, Any]]:
             stack.extend(node)
 
 
-def _add_timestamp(value: str, numbers: set[int], dates: set[str]) -> None:
+def _add_timestamp(value: str, numbers: set[int], dates: set[date]) -> None:
     """A timestamp read as a whole value: its date and its time parts count; fractions of a
     second do not, so "10:00:00.021260" grounds no 21260."""
     try:
         moment = datetime.fromisoformat(value)
     except ValueError:
         return
-    dates.add(moment.date().isoformat())
+    dates.add(moment.date())
     numbers.update({moment.year, moment.month, moment.day})
     numbers.update({moment.hour, moment.minute, moment.second})
 
@@ -124,17 +134,172 @@ def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-# Matching works on ASCII digits only, after _normalise has turned every other kind of digit
-# (fullwidth, superscript, circled, other scripts) into one.
+# The check
+
+
+def is_grounded(
+    texts: Sequence[str],
+    known: KnownValues,
+    own: OwnData,
+    verified_order_ids: Iterable[int] = (),
+) -> bool:
+    """True if every number, amount, date, email, phone number and customer reference in
+    `texts` is the session customer's, as the tool results or their own data show.
+
+    `verified_order_ids` are orders the code has already checked as theirs, such as the
+    escalation's order. The customer's own data is read only for what the tool results do
+    not already ground, so a summary with nothing to check reads nothing.
+    """
+    return all(_is_sentence_grounded(text, known, own, verified_order_ids) for text in texts)
+
+
+def _is_sentence_grounded(
+    raw: str, known: KnownValues, own: OwnData, verified_order_ids: Iterable[int]
+) -> bool:
+    # The order matters. Digits are made ASCII first, so nothing below can be dodged with
+    # fullwidth or circled digits. Dates and money are read next, as whole tokens, because
+    # joining split digits would turn "Dec 8, 2026" or "$1,250.00" into one unknown number.
+    # Phone numbers are looked for before joining for the same reason. Only then are split
+    # digits joined, so "5 0 9 9 9" is checked as the number it spells.
+    text = _without_known_dates(_normalise(raw), known.dates)
+    text, amounts_ok = _without_money(text, known.amounts)
+    if not amounts_ok or _has_phone(text):
+        return False  # the store keeps no phone numbers, so none can be the customer's
+    text = _join_split_digits(text)
+    if any(number != own.customer_id for number in _referenced(_CUSTOMER_REFERENCE, text)):
+        return False
+    numbers = known.numbers | {own.customer_id, *verified_order_ids}
+    found = {int(run) for run in _NUMBER.findall(text)} | set(_referenced(_ORDER_REFERENCE, text))
+    unknown = found - numbers
+    if unknown and not unknown <= (own.order_ids() or frozenset()):
+        return False
+    emails = {email.casefold() for email in _EMAIL.findall(_spelled_out(text))}
+    return not (emails - known.emails) or _all_own(emails - known.emails, own)
+
+
+def _normalise(text: str) -> str:
+    """NFKC turns fullwidth, superscript and circled digits into ASCII ones; any digit of
+    another script that is left is mapped to its ASCII value too. Everything below matches
+    ASCII digits only."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
+
+
+# Dates in their common written forms: 2026-12-08, Dec 8 2026, Dec 8, 2026, 8 December 2026
+# and 12/08/2026 (read either way round). Slashes are never joined as split digits, so an
+# unknown slashed date is checked as its separate numbers.
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_MONTH = r"(?P<month>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_DAY = r"(?P<day>[0-9]{1,2})(?:st|nd|rd|th)?"
+_YEAR = r"(?P<year>[0-9]{4})"
+_DATES = (
+    re.compile(r"\b(?P<year>[0-9]{4})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})"),
+    re.compile(rf"\b{_MONTH}\s+{_DAY},?\s+{_YEAR}\b", re.I),
+    re.compile(rf"\b{_DAY}\s+{_MONTH},?\s+{_YEAR}\b", re.I),
+    re.compile(r"\b(?P<first>[0-9]{1,2})/(?P<second>[0-9]{1,2})/(?P<year>[0-9]{4})\b"),
+)
+
+
+def _without_known_dates(text: str, dates: frozenset[date]) -> str:
+    """Grounded dates taken out whole. An unknown date stays, and is checked as numbers."""
+    for pattern in _DATES:
+        text = pattern.sub(lambda m: " " if _readings(m) & dates else m[0], text)
+    return text
+
+
+def _readings(match: re.Match[str]) -> set[date]:
+    """The dates a match can mean: one, or two for a slashed date (month or day first)."""
+    parts = match.groupdict()
+    year = int(parts["year"])
+    if "first" in parts:
+        first, second = int(parts["first"]), int(parts["second"])
+        candidates = {(first, second), (second, first)}
+    else:
+        month = parts["month"]
+        number = _MONTHS.index(month[:3].lower()) + 1 if month.isalpha() else int(month)
+        candidates = {(number, int(parts["day"]))}
+    readings: set[date] = set()
+    for month_number, day in candidates:
+        try:
+            readings.add(date(year, month_number, day))
+        except ValueError:
+            continue
+    return readings
+
+
+# Money as a token: "$" then digits with optional thousands commas and cents, or digits with
+# optional cents then "cents" or "dollars".
+_AMOUNT = r"(?P<whole>[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.(?P<fraction>[0-9]{2}))?"
+_MONEY = re.compile(
+    rf"\$\s?{_AMOUNT}(?![0-9])|{_AMOUNT.replace('?P<', '?P<w_')}\s*(?P<unit>cents?|dollars?)\b",
+    re.I,
+)
+# Dollar amounts under this many written without cents ("$25") stay unchecked, as the
+# two-digit numbers they are; "$25.00" is checked.
+_UNCHECKED_DOLLARS = 100
+
+
+def _without_money(text: str, amounts: frozenset[int]) -> tuple[str, bool]:
+    """The text with every money token taken out, and whether each was a known amount."""
+    grounded = True
+
+    def take_out(match: re.Match[str]) -> str:
+        nonlocal grounded
+        cents = _cents(match)
+        if cents is not None and cents not in amounts:
+            grounded = False
+        return " "
+
+    return _MONEY.sub(take_out, text), grounded
+
+
+def _cents(match: re.Match[str]) -> int | None:
+    """The token's value in cents, or None when it is too small to check."""
+    unit = (match["unit"] or "dollar").lower()
+    whole = (match["whole"] or match["w_whole"]).replace(",", "")
+    fraction = match["fraction"] or match["w_fraction"]
+    if unit.startswith("cent"):
+        return int(whole)
+    if fraction is None and int(whole) < _UNCHECKED_DOLLARS:
+        return None
+    return int(whole) * 100 + int(fraction or 0)
+
+
+# Digits split by runs of whitespace, dots, commas, underscores or dashes are read as one
+# number, so "5 0 9 9 9", "5,0,9,9,9" and "5_0_9_9_9" are 50999.
+_SPLIT_RUN = re.compile(r"[0-9]+(?:[\s.,_-]+[0-9]+)+")
+_YEAR_GROUP = re.compile(r"(?:19|20)[0-9]{2}")
+
+
+def _join_split_digits(text: str) -> str:
+    return _SPLIT_RUN.sub(lambda match: " ".join(_joined(match[0])), text)
+
+
+def _joined(run: str) -> list[str]:
+    """The numbers a split run stands for. A 4-digit year is never joined to its
+    neighbours ("Dec 8 2031" is 8 and 2031). Groups that all have three digits or more are
+    already checked one by one ("1001, 1002"); otherwise the short groups could be hiding
+    a number, so the groups are joined."""
+    numbers: list[str] = []
+    segment: list[str] = []
+    for group in [*_DIGITS.findall(run), ""]:
+        if group and not _YEAR_GROUP.fullmatch(group):
+            segment.append(group)
+            continue
+        if all(len(part) >= 3 for part in segment):
+            numbers += segment
+        else:
+            numbers.append("".join(segment))
+        numbers += [group] if group else []
+        segment = []
+    return numbers
+
+
+# References, emails and phone numbers
+
 _DIGITS = re.compile(r"[0-9]+")
 # A run of three or more digits: an order number, an amount, a year, part of a phone number.
 _NUMBER = re.compile(r"[0-9]{3,}")
-# Thousands separators go first, so "$1,250.00" is read as 1250.00.
-_THOUSANDS = re.compile(r"(?<=[0-9]),(?=[0-9]{3}\b)")
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-# Digits split by single spaces, dots or dashes are read as one number, so "5 0 9 9 9" and
-# "5-0-9-9-9" are 50999, and "$125.00" is 12500, which an amount in cents grounds.
-_SPLIT_NUMBER = re.compile(r"[0-9]+(?:[ .-][0-9]+)+")
 # "order 7", "order #7", "order number: 7", "order ID: 7", "order_id 7", "Order-7", "ORD-7",
 # and every number of a list after the word: "orders 7 and 8", "orders 7, 8".
 _ID_WORDS = r"(?:[\s_-]*(?:number|num|no\.?|id))?"
@@ -151,50 +316,6 @@ _SPELLED_DOT = re.compile(r"(?<=\w)\s+dot\s+(?=\w)", re.I)
 # Groups of digits split by spaces, dots, dashes or brackets, seven digits or more in all.
 _PHONE = re.compile(r"\+?\(?[0-9]{2,4}\)?(?:[\s.-]\(?[0-9]{2,4}\)?){2,4}")
 _PHONE_DIGITS = 7
-
-
-def is_grounded(
-    texts: Sequence[str],
-    known: KnownValues,
-    own: OwnData,
-    verified_order_ids: Iterable[int] = (),
-) -> bool:
-    """True if every number, email, phone number and customer reference in `texts` is the
-    session customer's, as the tool results or their own data show.
-
-    `verified_order_ids` are orders the code has already checked as theirs, such as the
-    escalation's order. The customer's own data is read only for what the tool results do
-    not already ground, so a summary with nothing to check reads nothing.
-    """
-    numbers = known.numbers | {own.customer_id, *verified_order_ids}
-    for raw in texts:
-        text = _without_known_dates(_THOUSANDS.sub("", _normalise(raw)), known)
-        if _has_phone(text):
-            return False  # the store keeps no phone numbers, so none can be the customer's
-        text = _SPLIT_NUMBER.sub(lambda match: "".join(_DIGITS.findall(match[0])), text)
-        if any(number != own.customer_id for number in _referenced(_CUSTOMER_REFERENCE, text)):
-            return False
-        found = {int(run) for run in _NUMBER.findall(text)}
-        unknown = (found | set(_referenced(_ORDER_REFERENCE, text))) - numbers
-        if unknown and not unknown <= (own.order_ids() or frozenset()):
-            return False
-        emails = {email.casefold() for email in _EMAIL.findall(_spelled_out(text))}
-        if emails - known.emails and not _all_own(emails - known.emails, own):
-            return False
-    return True
-
-
-def _normalise(text: str) -> str:
-    """NFKC turns fullwidth, superscript and circled digits into ASCII ones; any digit of
-    another script that is left is mapped to its ASCII value too."""
-    text = unicodedata.normalize("NFKC", text)
-    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
-
-
-def _without_known_dates(text: str, known: KnownValues) -> str:
-    """Grounded dates taken out whole, so their parts are neither joined into one number
-    nor read as a phone number. An unknown date stays, and fails as a number."""
-    return _DATE.sub(lambda match: " " if match[0] in known.dates else match[0], text)
 
 
 def _referenced(pattern: re.Pattern[str], text: str) -> Iterator[int]:
