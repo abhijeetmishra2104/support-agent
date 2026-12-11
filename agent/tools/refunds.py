@@ -45,7 +45,6 @@ _STORE_REFUSALS = {
         "so no refund was made."
     ),
 }
-_STORE_REFUSED = "The store refused the refund under one of its rules, so no refund was made."
 
 
 class RefundArgs(BaseModel):
@@ -123,7 +122,9 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
     except StoreNotFound:
         return ORDER_NOT_FOUND
     except StoreConflict as conflict:
-        reason = _STORE_REFUSALS.get(conflict.code, _STORE_REFUSED)
+        # The keys are exactly the codes the client lets through as StoreConflict (a test
+        # checks this), so every conflict has its wording and none needs a fallback.
+        reason = _STORE_REFUSALS[conflict.code]
         return decision_result(Denied(code=conflict.code, reason=reason))
     except StoreUnavailable:
         return STORE_UNAVAILABLE

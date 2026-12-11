@@ -42,7 +42,6 @@ _STORE_REFUSALS = {
     "shipped, so the address was not changed. A human can review the request if it is "
     "escalated.",
 }
-_STORE_REFUSED = "The store refused the address change under one of its rules."
 
 # Bidi embedding, override and isolate characters: they can make an address display in a
 # different order from how it is stored, on a label or in the human console.
@@ -125,7 +124,9 @@ def _write(args: AddressArgs, allowed: Allowed, context: ToolContext) -> ToolRes
     except StoreNotFound:
         return ORDER_NOT_FOUND
     except StoreConflict as conflict:
-        reason = _STORE_REFUSALS.get(conflict.code, _STORE_REFUSED)
+        # The keys are exactly the codes the client lets through as StoreConflict (a test
+        # checks this), so every conflict has its wording and none needs a fallback.
+        reason = _STORE_REFUSALS[conflict.code]
         return decision_result(Denied(code=conflict.code, reason=reason))
     except StoreUnavailable:
         return STORE_UNAVAILABLE
