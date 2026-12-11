@@ -10,6 +10,7 @@ loads. A security reviewer still reads the code; these checks keep it from regre
 """
 
 import ast
+import inspect
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -182,3 +183,42 @@ def test_policy_imports_no_tool_http_model_or_database_code() -> None:
 
     assert policy_files
     assert {path: mods for path, mods in found.items() if mods} == {}
+
+
+# Every tool that reaches a store write is marked as a write, so run_tool refuses it while
+# the conversation is escalated (feature 05, AC4).
+
+
+def _store_write_methods() -> set[str]:
+    """StoreClient methods that take the policy's Allowed decision: the order writes."""
+    tree = _tree(REPO_ROOT / STORE_CLIENT)
+    store_client = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "StoreClient"
+    )
+    return {
+        node.name
+        for node in store_client.body
+        if isinstance(node, ast.FunctionDef)
+        and any(arg.arg == "allowed" for arg in [*node.args.args, *node.args.kwonlyargs])
+    }
+
+
+def test_the_store_write_methods_are_found() -> None:
+    assert _store_write_methods() == {"create_refund", "change_shipping_address"}
+
+
+def _reaches_a_store_write(tool_module: Path) -> bool:
+    return any(_method_calls(tool_module, method) for method in _store_write_methods())
+
+
+def test_every_tool_whose_handler_reaches_a_store_write_is_marked_as_a_write() -> None:
+    from agent.tools import TOOLS
+
+    reaching = {
+        tool.name: tool.writes
+        for tool in TOOLS
+        if _reaches_a_store_write(Path(inspect.getfile(tool.handler)))
+    }
+
+    assert set(reaching) == {"create_refund", "change_shipping_address"}
+    assert all(reaching.values()), reaching
