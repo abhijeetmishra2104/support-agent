@@ -7,10 +7,11 @@ own; another customer's order is "not found" and no ticket is created.
 import json
 from typing import Any, get_args
 
+import httpx2
 import pytest
 
 from agent.tools import MAX_ARGUMENTS_LENGTH, run_tool
-from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
+from agent.tools.base import CUSTOMER_NOT_FOUND, ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
 from agent.tools.store_client import MAX_DB_INT
 from tests.agent_fakes import (
     FAKE_NOW,
@@ -127,6 +128,48 @@ def test_escalation_about_another_customers_order_ignores_a_customer_id_argument
     assert fake.writes == []
 
 
+# The store refuses the ticket after the order was read as the customer's
+
+
+def _ticket_write_answering(fake: FakeStore, status: int, code: str) -> httpx2.MockTransport:
+    """The fake store, except that the ticket POST answers `status` with `code`."""
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST" and request.url.path == "/tickets":
+            return httpx2.Response(status, json={"code": code, "message": "Store says no."})
+        return fake.transport.handle_request(request)
+
+    return httpx2.MockTransport(answer)
+
+
+def test_store_mismatch_on_the_ticket_write_with_an_order_is_not_found() -> None:
+    fake = default_store()
+    fake.write_conflict = "order_customer_mismatch"
+
+    result, _ = run(escalate_args(order_id=1001), fake)
+
+    assert result == ORDER_NOT_FOUND
+    assert fake.tickets == []
+
+
+def test_store_not_found_on_the_ticket_write_with_an_order_is_order_not_found() -> None:
+    fake = default_store()
+    context = tool_context(1, _ticket_write_answering(fake, 404, "order_not_found"), now=FAKE_NOW)
+
+    result = run_tool("escalate_to_human", json.dumps(escalate_args(order_id=1001)), context)
+
+    assert result == ORDER_NOT_FOUND
+    assert fake.tickets == []
+
+
+def test_store_not_found_on_the_ticket_write_without_an_order_is_customer_not_found() -> None:
+    # Customer 77 is not in the store, so the store answers the ticket with a 404.
+    result, fake = run(escalate_args(order_id=None), customer_id=77)
+
+    assert result == CUSTOMER_NOT_FOUND
+    assert fake.tickets == []
+
+
 # Arguments
 
 
@@ -178,6 +221,16 @@ def test_escalation_missing_its_reason_or_summary_is_rejected(field: str) -> Non
 
     assert (result.ok, result.error) == (False, "invalid_arguments")
     assert fake.requests == []
+
+
+def test_summary_and_reason_may_span_several_lines() -> None:
+    # Unlike address fields, a summary is prose: line breaks and tabs are legitimate.
+    summary = "Wants: $150 back.\nChecked: order 1001.\n\tTried: a refund.\nStopped: limit."
+
+    result, fake = run(escalate_args(reason="refund_above_agent_limit\n", summary=summary))
+
+    assert result.ok is True
+    assert sent_fields(fake)[0]["summary"] == summary
 
 
 def test_longest_escalation_fits_under_the_argument_limit_even_fully_escaped() -> None:

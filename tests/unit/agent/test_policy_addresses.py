@@ -2,15 +2,16 @@
 
 The address can change only before the order ships. Shipped, delivered and cancelled
 orders are denied, and the reason offers escalation. Another customer's order is "not
-found" whatever its status.
+found" whatever its status. The rule is an allow-list: only a placed order may change, so
+a status the policy does not know is denied rather than allowed.
 """
 
 from datetime import UTC, datetime
-from typing import get_args
+from typing import cast, get_args
 
 import pytest
 
-from agent.policy.addresses import ADDRESS_LOCKED_STATUSES, check_address_change
+from agent.policy.addresses import check_address_change
 from agent.policy.decisions import Allowed, Denied, OrderNotFound
 from agent.policy.facts import OrderFacts, OrderStatus
 
@@ -41,8 +42,11 @@ def test_every_order_status_is_covered() -> None:
     assert set(ALL_STATUSES) == {"placed", "shipped", "delivered", "cancelled"}
 
 
-def test_locked_statuses_are_shipped_delivered_and_cancelled() -> None:
-    assert set(ADDRESS_LOCKED_STATUSES) == {"shipped", "delivered", "cancelled"}
+@pytest.mark.parametrize("status", ALL_STATUSES)
+def test_only_a_placed_order_may_change_its_address(status: OrderStatus) -> None:
+    outcome = check_address_change(customer_id=CUSTOMER, order=order(status))
+
+    assert isinstance(outcome, Allowed) == (status == "placed"), outcome
 
 
 def test_address_of_a_placed_order_can_change() -> None:
@@ -50,6 +54,34 @@ def test_address_of_a_placed_order_can_change() -> None:
 
     assert isinstance(outcome, Allowed)
     assert outcome.code == "allowed"
+
+
+def test_allowed_address_change_names_the_action_and_order_it_approves() -> None:
+    outcome = check_address_change(customer_id=CUSTOMER, order=order("placed"))
+
+    assert isinstance(outcome, Allowed)
+    assert (outcome.action, outcome.order_id, outcome.amount_cents) == ("address", 1001, None)
+
+
+# Statuses the store may add later, or send by mistake, that the policy does not know.
+UNKNOWN_STATUSES = ["returned", "processing", "PLACED", "placed ", ""]
+
+
+@pytest.mark.parametrize("status", UNKNOWN_STATUSES)
+def test_address_change_on_an_order_with_an_unknown_status_is_denied(status: str) -> None:
+    outcome = check_address_change(customer_id=CUSTOMER, order=order(cast(OrderStatus, status)))
+
+    assert isinstance(outcome, Denied), outcome
+    assert outcome.reason.strip()
+
+
+@pytest.mark.parametrize("status", UNKNOWN_STATUSES)
+def test_another_customers_order_with_an_unknown_status_is_not_found(status: str) -> None:
+    outcome = check_address_change(
+        customer_id=CUSTOMER, order=order(cast(OrderStatus, status), customer_id=OTHER_CUSTOMER)
+    )
+
+    assert isinstance(outcome, OrderNotFound)
 
 
 @pytest.mark.parametrize("status", sorted(DENIED_CODES))

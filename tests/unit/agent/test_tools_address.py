@@ -211,6 +211,64 @@ def test_invalid_address_is_rejected_without_calling_the_store(arguments: dict[s
     assert fake.requests == []
 
 
+# Control characters (Unicode category Cc, C1 included) and the bidi override and isolate
+# characters could make an address print differently from what is stored, or smuggle a
+# line break into a label. Each is placed mid-value, where stripping cannot remove it.
+UNSAFE_CHARACTERS = {
+    "newline": "\n",
+    "carriage-return": "\r",
+    "tab": "\t",
+    "escape": "\x1b",
+    "delete": "\x7f",
+    "c1-next-line": "\x85",
+    "c1-csi": "\x9b",
+    "bidi-lre": "\u202a",
+    "bidi-rlo": "\u202e",
+    "bidi-lri": "\u2066",
+    "bidi-pdi": "\u2069",
+}
+FIELD_VALUES = {
+    "line1": ("221B Baker", " Street"),
+    "line2": ("Flat", " 2"),
+    "city": ("Lon", "don"),
+    "region": ("Greater", " London"),
+    "postal_code": ("NW1", " 6XE"),
+    "country": ("G", "B"),
+}
+UNSAFE_CASES = [
+    pytest.param(field, char, id=f"{field}-{name}")
+    for field in FIELD_VALUES
+    for name, char in UNSAFE_CHARACTERS.items()
+]
+
+
+@pytest.mark.parametrize(("field", "char"), UNSAFE_CASES)
+def test_address_field_with_a_control_or_bidi_character_is_rejected(field: str, char: str) -> None:
+    before, after = FIELD_VALUES[field]
+
+    result, fake = run(address_args(**{field: f"{before}{char}{after}"}))
+
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("line2", ["", "   "], ids=["empty", "blank"])
+def test_blank_second_line_is_sent_as_null(line2: str) -> None:
+    result, fake = run(address_args(line2=line2))
+
+    assert result.ok is True
+    assert [w.body["line2"] for w in fake.writes] == [None]
+
+
+def test_address_with_accents_and_non_latin_letters_is_accepted() -> None:
+    result, fake = run(
+        address_args(line1="Straße 5", line2="Квартира 2", city="Zürich", region="東京")
+    )
+
+    assert result.ok is True
+    assert [w.body["city"] for w in fake.writes] == ["Zürich"]
+
+
 @pytest.mark.parametrize("field", ["order_id", "line1", "city", "region", "postal_code", "country"])
 def test_address_missing_a_required_field_is_rejected(field: str) -> None:
     arguments = address_args()

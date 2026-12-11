@@ -103,6 +103,26 @@ def test_prompt_says_the_tools_enforce_policy_and_their_decisions_are_final(prom
     assert "final" in prompt
 
 
+def test_prompt_does_not_say_a_denied_decision_is_impossible_for_everyone(prompt: str) -> None:
+    # Some Denied reasons say a human can review the request if it is escalated, so the
+    # prompt must not tell the model that no one can do it.
+    assert "no one can do it" not in prompt
+    assert "not possible for anyone" not in prompt
+
+
+def test_prompt_says_to_offer_escalation_when_a_denied_reason_mentions_human_review(
+    prompt: str,
+) -> None:
+    # One line covers it: a Denied reason that mentions a human review, offering
+    # escalation, and calling escalate_to_human when the customer accepts.
+    lines = [
+        line
+        for line in prompt.splitlines()
+        if "denied" in line and "review" in line and "offer" in line and "escalate_to_human" in line
+    ]
+    assert lines, "no line ties a Denied reason that mentions review to escalate_to_human"
+
+
 def test_prompt_says_to_escalate_after_mustescalate_and_that_a_person_will_review(
     prompt: str,
 ) -> None:
