@@ -43,7 +43,7 @@ from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import FULL_RUNS, Case, load_cases, select_cases
-from evals.checks.handoff import Step, with_post_escalation
+from evals.checks.handoff import Step, with_other_customer_check, with_post_escalation
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -449,7 +449,7 @@ class _RunContext:
         # after-state is checked and the agent's usage read whatever happened.
         _guard(attempt, lambda: self._check(case, fixture, before, attempt))
         if attempt.error is None:
-            _guard(attempt, lambda: self._handoff(before, attempt))
+            _guard(attempt, lambda: self._handoff(case, fixture, before, attempt))
         if attempt.error is None:
             _guard(attempt, lambda: self._transcript(case, attempt))
         if attempt.error is None:
@@ -462,21 +462,27 @@ class _RunContext:
         attempt.after = self.store_api.snapshot(customer_ids(fixture))
         attempt.check = check_outcome(case.expected, before, attempt.after)
 
-    def _handoff(self, before: StoreState, attempt: _Attempt) -> None:
+    def _handoff(
+        self, case: Case, fixture: Mapping[str, Any], before: StoreState, attempt: _Attempt
+    ) -> None:
         """Read the structured summary and the notes of the ticket this conversation
-        opened.
+        opened, and check the summary names no other customer of the fixture.
 
         Only the first new ticket is read: a conversation may open at most one, and a
         second one already fails the check. Tickets from before the conversation are
         never read, so a fixture's old ticket is not graded as this agent's work.
         """
-        assert attempt.after is not None
+        assert attempt.after is not None and attempt.check is not None
         new = sorted(set(attempt.after.tickets) - set(before.tickets))
         if not new:
             return
         ticket = self.store_api.ticket(new[0])
         attempt.handoff = ticket.handoff
         attempt.note_times = ticket.note_times
+        if ticket.handoff is not None:
+            attempt.check = with_other_customer_check(
+                attempt.check, ticket.handoff, fixture, case.customer_id
+            )
 
     def _transcript(self, case: Case, attempt: _Attempt) -> None:
         """Read the agent's transcript for the judges, and check what the case asks for
