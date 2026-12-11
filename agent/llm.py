@@ -26,6 +26,7 @@ from openai.types.responses import (
 )
 
 from agent.config import ConfigError
+from agent.tools import TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,12 @@ BACKOFF_SECONDS = (1.0, 2.0)
 # Statuses worth retrying besides 429 and 5xx: a request timeout and a conflict both mean
 # "try again", not "the request is wrong".
 _TRANSIENT_STATUSES = frozenset({408, 409})
+
+# Tool names come from the model, so they are untrusted text. Only names run_tool would
+# accept are logged and recorded as written; anything else becomes UNKNOWN_TOOL_NAME, so a
+# made-up name cannot forge log lines, drive a terminal or pollute cost reports.
+_KNOWN_TOOL_NAMES = frozenset(tool.name for tool in TOOLS)
+UNKNOWN_TOOL_NAME = "unknown"
 
 MessageKind = Literal["user", "assistant", "tool_call", "tool_result", "reasoning", "other"]
 
@@ -255,7 +262,7 @@ def _ok_record(
         output_tokens=response.output_tokens,
         cached_input_tokens=response.cached_input_tokens,
         latency_ms=_milliseconds(seconds),
-        tools_requested=[call.name for call in response.tool_calls],
+        tools_requested=[_known_tool_name(call.name) for call in response.tool_calls],
         request_id=response.request_id,
     )
 
@@ -273,6 +280,10 @@ def _error_record(model: str, attempt: int, error_type: str, seconds: float) -> 
         tools_requested=[],
         request_id=None,
     )
+
+
+def _known_tool_name(name: str) -> str:
+    return name if name in _KNOWN_TOOL_NAMES else UNKNOWN_TOOL_NAME
 
 
 def _milliseconds(seconds: float) -> int:
