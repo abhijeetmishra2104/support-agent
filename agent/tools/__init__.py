@@ -9,6 +9,7 @@ import json
 import logging
 from typing import Any
 
+from agent.tools.addresses import CHANGE_SHIPPING_ADDRESS
 from agent.tools.base import (
     INVALID_ARGUMENTS,
     TOOL_FAILED,
@@ -23,7 +24,13 @@ from agent.tools.refunds import CREATE_REFUND
 
 logger = logging.getLogger(__name__)
 
-TOOLS: tuple[Tool, ...] = (GET_CUSTOMER, LIST_ORDERS, GET_ORDER, CREATE_REFUND)
+TOOLS: tuple[Tool, ...] = (
+    GET_CUSTOMER,
+    LIST_ORDERS,
+    GET_ORDER,
+    CREATE_REFUND,
+    CHANGE_SHIPPING_ADDRESS,
+)
 # Real arguments are a few dozen characters; the cap keeps a runaway model from making us
 # parse megabytes.
 MAX_ARGUMENTS_LENGTH = 10_000
