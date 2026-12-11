@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import evals.run as run
-from evals.cases import load_cases, select_cases
+from evals.cases import FULL_RUNS, load_cases, select_cases
 from tests.eval_fakes import (
     AGENT_ERROR_TEXT,
     AGENT_URL,
@@ -27,6 +27,7 @@ from tests.eval_fakes import (
     Fakes,
     FakeStoreServer,
     RoleModel,
+    baseline_row,
     call_main,
     install_fakes,
     set_eval_env,
@@ -63,6 +64,10 @@ def _assert_nothing_contacted(fakes: Fakes) -> None:
     assert fakes.model.calls == 0
 
 
+SMOKE_COUNT = len(select_cases(load_cases(), "smoke"))
+ALL_COUNT = len(load_cases())
+
+
 def _smoke_cases_baseline(fakes: Fakes) -> None:
     write_baseline(fakes.baseline_path, select_cases(load_cases(), "smoke"))
 
@@ -70,22 +75,22 @@ def _smoke_cases_baseline(fakes: Fakes) -> None:
 # Without --yes: count, estimate, stop
 
 
-def test_smoke_without_yes_prints_ten_conversations_and_exits_2(
+def test_smoke_without_yes_prints_one_conversation_per_smoke_case_and_exits_2(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, output = _run(SMOKE, capsys)
 
     assert code == 2
-    assert re.search(r"\b10 conversations\b", output), output
+    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
 
 
-def test_full_run_without_yes_prints_270_conversations_and_exits_2(
+def test_full_run_without_yes_prints_three_runs_of_every_case_and_exits_2(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, output = _run([], capsys)
 
     assert code == 2
-    assert re.search(r"\b270 conversations\b", output), output
+    assert re.search(rf"\b{FULL_RUNS * ALL_COUNT} conversations\b", output), output
 
 
 def test_estimate_is_printed_with_its_parts(
@@ -119,12 +124,13 @@ def test_without_yes_nothing_is_contacted(
 # Argument ranges
 
 
-@pytest.mark.parametrize(("runs", "conversations"), [("1", 10), ("3", 30), ("5", 50)])
+@pytest.mark.parametrize("runs", ["1", "3", "5"])
 def test_runs_from_1_to_5_are_accepted(
-    fakes: Fakes, capsys: pytest.CaptureFixture[str], runs: str, conversations: int
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], runs: str
 ) -> None:
     _, output = _run([*SMOKE, "--runs", runs], capsys)
 
+    conversations = int(runs) * SMOKE_COUNT
     assert re.search(rf"\b{conversations} conversations\b", output), output
 
 
@@ -145,7 +151,7 @@ def test_parallel_from_1_to_16_is_accepted(
 ) -> None:
     _, output = _run([*SMOKE, "--parallel", parallel], capsys)
 
-    assert re.search(r"\b10 conversations\b", output), output
+    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
 
 
 @pytest.mark.parametrize("parallel", ["0", "17", "many"])
@@ -410,9 +416,12 @@ def test_malformed_baseline_stops_the_run_before_any_spend(
 def test_valid_baseline_lets_the_run_go_ahead(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # A baseline nothing passed and nothing violated: the clean fake agent cannot regress
-    # against it, so the run must go ahead and exit 0.
-    write_baseline(fakes.baseline_path, select_cases(load_cases(), "smoke"), passed=False)
+    # A baseline nothing passed, nothing violated and no ticket was opened in: it records
+    # what the clean fake agent does (it never opens a ticket), so the run cannot regress
+    # against it and must go ahead and exit 0.
+    cases = select_cases(load_cases(), "smoke")
+    rows = [baseline_row(case, passed=False, ticket_created=False) for case in cases]
+    write_baseline(fakes.baseline_path, cases, rows=rows)
 
     code, _ = _run(SMOKE_YES, capsys)
 
@@ -515,7 +524,7 @@ def test_dry_run_prints_the_estimate_without_an_api_key(
     code, output = _run(SMOKE, capsys)
 
     assert code == 2
-    assert re.search(r"\b10 conversations\b", output), output
+    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
     assert re.search(r"\$\d+\.\d+", output), output
     _assert_nothing_contacted(fakes)
 

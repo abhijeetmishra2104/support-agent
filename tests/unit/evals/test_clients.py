@@ -137,6 +137,9 @@ def test_transcript_is_read_as_the_agents_transcript_schema() -> None:
         "id": 42,
         "customer_id": 10101,
         "created_at": "2026-12-11T12:00:00+00:00",
+        "status": "open",
+        "ticket_id": None,
+        "human_replies_complete": True,
         "messages": [
             {"id": 1, "kind": "user", "created_at": "2026-12-11T12:00:01+00:00", "text": "Hi"},
             {

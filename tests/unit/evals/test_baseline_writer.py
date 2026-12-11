@@ -20,7 +20,7 @@ import pytest
 
 import evals.baseline as baseline
 import evals.run as run
-from evals.cases import load_cases, select_cases
+from evals.cases import FULL_RUNS, load_cases, select_cases
 from evals.judges.judge import JUDGE_NAMES
 from tests.eval_fakes import (
     AGENT_MODEL,
@@ -286,8 +286,8 @@ def test_full_run_of_three_runs_without_errors_makes_a_baseline(
 
     assert code == 0
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["runs"] == 3
-    assert len(data["conversations"]) == 270
+    assert data["runs"] == FULL_RUNS
+    assert len(data["conversations"]) == FULL_RUNS * len(load_cases())
 
 
 def test_smoke_run_is_refused_without_allow_partial(

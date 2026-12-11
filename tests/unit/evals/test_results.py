@@ -105,7 +105,7 @@ def test_pass_rate_over_three_runs_comes_from_the_records(
 def full_run(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> tuple[Fakes, str]:
-    """One run of all 90 cases with an agent that refunds in every conversation, so many
+    """One run of every case with an agent that refunds in every conversation, so many
     cases fail with check text that must not leak for held-out cases."""
     monkeypatch = pytest.MonkeyPatch()
     tmp_path = tmp_path_factory.mktemp("full_run")
@@ -137,7 +137,10 @@ def _lines_by_held_out(fakes: Fakes) -> tuple[list[dict[str, Any]], list[dict[st
 
 
 def test_the_dataset_has_held_out_cases() -> None:
-    assert len(HELD_OUT) == 15
+    # Guards the tests below, which would pass by checking nothing without held-out cases.
+    # The exact count is pinned in test_datasets.py.
+    assert HELD_OUT
+    assert VISIBLE
 
 
 def test_every_case_is_recorded_held_out_or_not(full_run: tuple[Fakes, str]) -> None:
