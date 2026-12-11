@@ -112,18 +112,23 @@ def run_turn(
     recorder: TurnRecorder,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.perf_counter,
+    recent_history: Sequence[dict[str, Any]] | None = None,
 ) -> Iterator[TurnEvent]:
+    """`recent_history` is the part of `history` since the last escalation or ticket close,
+    whose tool failures count toward an automatic escalation; by default, all of it."""
     question = user_item(user_text)
     recorder.add_items([question])
     conversation = [*history, question.item]
-    # Rebuilt from the saved history, so failures in earlier turns count too.
-    failures = failure_counts(history)
+    # Rebuilt from saved history, so failures in earlier turns count too.
+    failures = failure_counts(history if recent_history is None else recent_history)
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         request = ModelRequest(instructions, list(conversation), tool_definitions())
         try:
-            response = complete_with_retries(model, request, recorder.add_model_call, sleep, clock)
+            response = complete_with_retries(
+                model, request, recorder.add_model_call, sleep, clock, purpose="turn"
+            )
         except ModelUnavailable:
             yield _hand_off(
                 recorder, tool_context, "model_failure", FAILURE_MESSAGE, "model_failure"

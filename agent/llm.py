@@ -232,10 +232,13 @@ def complete_with_retries(
     on_call: Callable[[ModelCallRecord], None],
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.perf_counter,
+    *,
+    purpose: str = "turn",
 ) -> ModelResponse:
     """Call the model, retrying transient failures with backoff.
 
-    Every attempt, failed or not, is logged and passed to `on_call`. Raises ModelUnavailable
+    Every attempt, failed or not, is logged with `purpose` (what the call is for, such as
+    "turn" or "handoff") and passed to `on_call`. Raises ModelUnavailable
     after MAX_ATTEMPTS transient failures or on the first permanent one; any other exception
     is raised as it is, without a retry.
     """
@@ -245,7 +248,8 @@ def complete_with_retries(
             response = model.create(request)
         except (TransientModelError, PermanentModelError) as error:
             error_type = str(error.args[0]) if error.args else type(error).__name__
-            _report(on_call, _error_record(model.model, attempt, error_type, clock() - start))
+            record = _error_record(model.model, attempt, error_type, clock() - start)
+            _report(on_call, record, purpose)
             if isinstance(error, PermanentModelError) or attempt == MAX_ATTEMPTS:
                 raise ModelUnavailable(error_type) from error
             sleep(BACKOFF_SECONDS[attempt - 1])
@@ -253,11 +257,10 @@ def complete_with_retries(
         except Exception as error:
             # Not a model outage but a bug or an error type we did not expect: recorded like
             # any attempt, then raised unchanged, because retrying would hide it.
-            _report(
-                on_call, _error_record(model.model, attempt, type(error).__name__, clock() - start)
-            )
+            record = _error_record(model.model, attempt, type(error).__name__, clock() - start)
+            _report(on_call, record, purpose)
             raise
-        _report(on_call, _ok_record(model.model, attempt, response, clock() - start))
+        _report(on_call, _ok_record(model.model, attempt, response, clock() - start), purpose)
         return response
     raise AssertionError("unreachable: the last attempt returns or raises")
 
@@ -302,13 +305,16 @@ def _milliseconds(seconds: float) -> int:
     return max(0, round(seconds * 1000))
 
 
-def _report(on_call: Callable[[ModelCallRecord], None], record: ModelCallRecord) -> None:
+def _report(
+    on_call: Callable[[ModelCallRecord], None], record: ModelCallRecord, purpose: str
+) -> None:
     # Logged before on_call, so the line exists even if saving the record fails. Counts and
     # names only: never message content.
     logger.info(
-        "model call model=%s attempt=%d status=%s error=%s input_tokens=%s output_tokens=%s "
-        "cached_input_tokens=%s latency_ms=%d tools=%s",
+        "model call model=%s purpose=%s attempt=%d status=%s error=%s input_tokens=%s "
+        "output_tokens=%s cached_input_tokens=%s latency_ms=%d tools=%s",
         record.model,
+        purpose,
         record.attempt,
         record.status,
         record.error_type,

@@ -53,6 +53,27 @@ def load_history(session: Session, conversation_id: int) -> list[dict[str, Any]]
     return list(session.scalars(query.order_by(Message.id)))
 
 
+def load_recent_history(session: Session, conversation_id: int) -> list[dict[str, Any]]:
+    """The model input items saved since the conversation's latest escalation or ticket
+    close, in order: the part whose tool failures count toward an automatic escalation, so
+    that one can fire again once a person has closed the ticket."""
+    latest_handoff = select(func.max(Message.id)).where(
+        Message.conversation_id == conversation_id, Message.kind == NOT_MODEL_INPUT
+    )
+    latest_close = select(func.max(ConversationTicket.closed_at)).where(
+        ConversationTicket.conversation_id == conversation_id
+    )
+    query = select(Message.item).where(
+        Message.conversation_id == conversation_id,
+        Message.kind != NOT_MODEL_INPUT,
+        Message.id > func.coalesce(latest_handoff.scalar_subquery(), 0),
+    )
+    closed_at = session.scalar(latest_close)
+    if closed_at is not None:
+        query = query.where(Message.created_at > closed_at)
+    return list(session.scalars(query.order_by(Message.id)))
+
+
 def list_transcript(session: Session, conversation_id: int) -> list[TranscriptEntry]:
     """The visible steps in order. Reasoning and other replay-only items are left out."""
     return transcript_entries(stored_items(session, conversation_id))

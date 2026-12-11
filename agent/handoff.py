@@ -544,7 +544,9 @@ class ConversationHandoff:
         """Close the open ticket row if the store says a person closed the ticket.
 
         If the store cannot be asked, the conversation stays escalated: no write may run
-        on a guess that the ticket is closed.
+        on a guess that the ticket is closed. A ticket the store does not know (or that is
+        not this customer's) should never happen, so it is logged as an error, and the
+        conversation stays escalated until someone looks.
         """
         with self._sessions.begin() as session:
             row = open_ticket(session, self._conversation_id)
@@ -552,12 +554,19 @@ class ConversationHandoff:
                 return
             try:
                 ticket = self._store.get_ticket(row.ticket_id, owner_id=self._customer_id)
-            except (StoreUnavailable, StoreNotFound) as error:
+            except StoreUnavailable:
                 logger.warning(
-                    "Could not check ticket %d of conversation %d (%s); it stays escalated",
+                    "Could not check ticket %d of conversation %d; it stays escalated",
                     row.ticket_id,
                     self._conversation_id,
-                    type(error).__name__,
+                )
+                return
+            except StoreNotFound:
+                logger.error(
+                    "Open ticket %d of conversation %d is not in the store for its customer; "
+                    "the conversation stays escalated",
+                    row.ticket_id,
+                    self._conversation_id,
                 )
                 return
             if ticket.status == "closed":
@@ -730,6 +739,7 @@ class ConversationHandoff:
                 lambda record: self._recorder.add_model_call(record, purpose="handoff"),
                 self._sleep,
                 self._clock,
+                purpose="handoff",
             )
         except Exception as error:  # an escalation must never be lost to the summary
             logger.warning("Handoff summary call failed (%s); using the fallback", type(error))

@@ -25,6 +25,7 @@ from agent.conversations import (
     get_conversation,
     list_transcript,
     load_history,
+    load_recent_history,
     usage_by_model,
 )
 from agent.db import make_engine, make_sessionmaker
@@ -79,9 +80,12 @@ class AgentService:
             conversation = get_conversation(session, conversation_id)
             if conversation is None:
                 raise ConversationNotFound()
-            history = load_history(session, conversation_id)
         handoff = self._handoff(conversation)
         handoff.sync()
+        with self.sessions() as session:
+            history = load_history(session, conversation_id)
+            # Read after sync, which may just have closed the ticket.
+            recent_history = load_recent_history(session, conversation_id)
         return run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
@@ -95,6 +99,7 @@ class AgentService:
             # to the model.
             instructions=build_instructions(self.today(), escalated=handoff.is_escalated()),
             history=history,
+            recent_history=recent_history,
             user_text=text,
             recorder=DbTurnRecorder(self.sessions, conversation_id),
             sleep=self.sleep,
