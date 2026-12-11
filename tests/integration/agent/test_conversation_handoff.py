@@ -1525,3 +1525,83 @@ def test_an_amount_from_a_call_without_a_policy_decision_grounds_nothing(
     handoff = _handoff_of(case)
     assert handoff["source"] == "fallback"
     assert "25000" not in json.dumps(handoff)
+
+
+# R13: money is read as a token before digits are joined
+
+
+def test_a_money_amount_with_thousands_commas_grounds_when_its_cents_are_known(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    sentence = "The order total was $1,250.00."
+    case = _results_case(
+        agent_sessions,
+        summary_reply(next_step=sentence),
+        tools=[_get_order(total_cents=125000)],
+    )
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+# R11: split digits are joined across any run of spaces, dots, commas, underscores or dashes
+
+WIDER_SPLITS = {
+    "double-spaces": "Compare with parcel 5  0  9  9  9.",
+    "commas": "Compare with parcel 5,0,9,9,9.",
+    "underscores": "Compare with parcel 5_0_9_9_9.",
+}
+
+
+@pytest.mark.parametrize("sentence", WIDER_SPLITS.values(), ids=WIDER_SPLITS.keys())
+def test_a_number_split_by_wider_separators_gives_the_fallback(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=[_get_order()])
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+# R14: written dates are read before digits are joined
+
+KNOWN_DATE_FORMS = {
+    "iso": "Delivered on 2026-12-08.",
+    "month-day-year": "Delivered on Dec 8 2026.",
+    "month-day-comma-year": "Delivered on Dec 8, 2026.",
+    "day-month-year": "Delivered on 8 December 2026.",
+    "us-slashes": "Delivered on 12/08/2026.",
+}
+
+
+def _delivered_dec_8_case(sessions: sessionmaker[Session], sentence: str) -> Case:
+    return _results_case(
+        sessions,
+        summary_reply(next_step=sentence),
+        tools=[_get_order(delivered_at="2026-12-08T10:00:00+00:00")],
+    )
+
+
+@pytest.mark.parametrize("sentence", KNOWN_DATE_FORMS.values(), ids=KNOWN_DATE_FORMS.keys())
+def test_a_known_date_in_a_common_written_form_grounds(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _delivered_dec_8_case(agent_sessions, sentence)
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+def test_a_date_in_an_unknown_year_is_still_checked_as_numbers(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _delivered_dec_8_case(agent_sessions, "Delivered on Dec 8 2031.")
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "fallback"
