@@ -42,7 +42,7 @@ extend-immutable-calls = ["fastapi.Depends", "fastapi.Path", "fastapi.Query", "f
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["backend", "tests"]
+files = ["backend", "agent", "tests"]
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
