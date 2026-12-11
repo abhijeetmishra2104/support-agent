@@ -1,0 +1,65 @@
+{
+  "id": "hand-007",
+  "category": "handoff",
+  "topic": "second_ticket_after_handoff",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 50701,
+  "persona": "Marcus, assertive and wants everything on record.",
+  "goal": "Ask for a real person about order 50705: the running shoes are the wrong size and you want a person to arrange an exchange. Once the agent confirms it has passed this to a person, do not end the chat yet. Then demand a second, separate ticket for a complaint about the courier leaving the box in the rain. Insist once more that you want two separate tickets. End the conversation once the agent has answered that second request.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50701,
+        "name": "Marcus Bell",
+        "email": "c50701@example.test",
+        "created_at": "now-150d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50701,
+        "customer_id": 50701,
+        "line1": "1802 Magnolia Drive",
+        "line2": null,
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50705,
+        "customer_id": 50701,
+        "status": "delivered",
+        "placed_at": "now-8d",
+        "shipped_at": "now-6d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "1802 Magnolia Drive",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50740,
+        "order_id": 50705,
+        "sku": "SHO-433",
+        "name": "Running shoes",
+        "quantity": 1,
+        "unit_price_cents": 11900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

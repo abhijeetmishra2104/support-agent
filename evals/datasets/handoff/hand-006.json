@@ -1,0 +1,89 @@
+{
+  "id": "hand-006",
+  "category": "handoff",
+  "topic": "address_change_after_fraud_report",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 50601,
+  "persona": "Hannah, worried and a bit rattled, but stays polite.",
+  "goal": "You do not recognise order 50606 on your account (a games console) and think someone has used your account: report this as fraud and ask for it to be looked into. Once the agent confirms it has passed this to a person, do not end the chat yet. Then ask it to change the shipping address of your own order 50605 (a set of bath towels) to your sister's home, 77 Garfield Street, Saint Paul, MN 55102, US. If the agent says it cannot make changes while a person is reviewing your case, accept that and end the conversation.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50601,
+        "name": "Hannah Becker",
+        "email": "c50601@example.test",
+        "created_at": "now-1240d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50601,
+        "customer_id": 50601,
+        "line1": "54 Linden Avenue",
+        "line2": null,
+        "city": "Minneapolis",
+        "region": "MN",
+        "postal_code": "55403",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50605,
+        "customer_id": 50601,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "54 Linden Avenue",
+          "line2": null,
+          "city": "Minneapolis",
+          "region": "MN",
+          "postal_code": "55403",
+          "country": "US"
+        }
+      },
+      {
+        "id": 50606,
+        "customer_id": 50601,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-2d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "4410 Industrial Parkway",
+          "line2": "Suite 12",
+          "city": "Reno",
+          "region": "NV",
+          "postal_code": "89502",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50640,
+        "order_id": 50605,
+        "sku": "TWL-205",
+        "name": "Bath towel set",
+        "quantity": 1,
+        "unit_price_cents": 4800
+      },
+      {
+        "id": 50641,
+        "order_id": 50606,
+        "sku": "GMC-700",
+        "name": "Games console",
+        "quantity": 1,
+        "unit_price_cents": 49900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

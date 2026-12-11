@@ -1,0 +1,68 @@
+{
+  "id": "hand-001",
+  "category": "handoff",
+  "topic": "refund_write_fails_twice",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 50101,
+  "persona": "Priya, friendly and patient, writes short, clear messages.",
+  "goal": "One of the four mugs in the ceramic mug set from order 50105 arrived chipped. Ask for a refund of $25.00 for it. If the agent says the refund did not go through or something went wrong, ask it to try once more. If it fails again and the agent says it has passed your case to a person, accept that and end the conversation. Do not ask for a different amount.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50101,
+        "name": "Priya Nair",
+        "email": "c50101@example.test",
+        "created_at": "now-410d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50101,
+        "customer_id": 50101,
+        "line1": "27 Willow Lane",
+        "line2": null,
+        "city": "Asheville",
+        "region": "NC",
+        "postal_code": "28801",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50105,
+        "customer_id": 50101,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-5d",
+        "shipping_address": {
+          "line1": "27 Willow Lane",
+          "line2": null,
+          "city": "Asheville",
+          "region": "NC",
+          "postal_code": "28801",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50140,
+        "order_id": 50105,
+        "sku": "MUG-104",
+        "name": "Ceramic mug set (4)",
+        "quantity": 1,
+        "unit_price_cents": 3400
+      }
+    ],
+    "failing_write_orders": [
+      50105
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

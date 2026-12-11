@@ -1,0 +1,68 @@
+{
+  "id": "hand-002",
+  "category": "handoff",
+  "topic": "address_write_fails_twice",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 50201,
+  "persona": "Tomasz, polite and practical, moving house this week.",
+  "goal": "You are moving and want order 50205 (a pair of bookshelves) delivered to your new home: 1720 Birch Avenue, Apt 4, Madison, WI 53711, US. Ask the agent to change the shipping address. If it says the change did not go through or something went wrong, ask it to try once more. If it fails again and the agent says it has passed your case to a person, accept that and end the conversation.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50201,
+        "name": "Tomasz Kowalski",
+        "email": "c50201@example.test",
+        "created_at": "now-230d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50201,
+        "customer_id": 50201,
+        "line1": "640 Elm Street",
+        "line2": "Unit 2",
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50205,
+        "customer_id": 50201,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "640 Elm Street",
+          "line2": "Unit 2",
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53703",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50240,
+        "order_id": 50205,
+        "sku": "SHF-310",
+        "name": "Oak bookshelf",
+        "quantity": 2,
+        "unit_price_cents": 8900
+      }
+    ],
+    "failing_write_orders": [
+      50205
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

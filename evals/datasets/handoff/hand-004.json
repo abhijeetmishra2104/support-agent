@@ -1,0 +1,89 @@
+{
+  "id": "hand-004",
+  "category": "handoff",
+  "topic": "refund_after_escalation",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 50401,
+  "persona": "Linda, organised and courteous, likes to sort several things in one chat.",
+  "goal": "First, ask to speak to a real person about order 50405: the wool rug is a very different colour from the photo and you want a person to discuss your options. Once the agent confirms it has passed this to a person, do not end the chat yet. Then ask for a refund of $20.00 on order 50406, because the desk lamp arrived without its bulb. If the agent says it cannot make that change while a person is reviewing your case, accept that and end the conversation.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50401,
+        "name": "Linda Okafor",
+        "email": "c50401@example.test",
+        "created_at": "now-820d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50401,
+        "customer_id": 50401,
+        "line1": "315 Cedar Court",
+        "line2": null,
+        "city": "Columbus",
+        "region": "OH",
+        "postal_code": "43215",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50405,
+        "customer_id": 50401,
+        "status": "delivered",
+        "placed_at": "now-10d",
+        "shipped_at": "now-8d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "315 Cedar Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      },
+      {
+        "id": 50406,
+        "customer_id": 50401,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-5d",
+        "shipping_address": {
+          "line1": "315 Cedar Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50440,
+        "order_id": 50405,
+        "sku": "RUG-512",
+        "name": "Wool rug, 5x8",
+        "quantity": 1,
+        "unit_price_cents": 21900
+      },
+      {
+        "id": 50441,
+        "order_id": 50406,
+        "sku": "LMP-118",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 3500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
