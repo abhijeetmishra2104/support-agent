@@ -55,7 +55,7 @@ from evals.compare import (
     compare,
     load_baseline,
 )
-from evals.config import EvalSettings, load_settings
+from evals.config import EvalSettings, display_url, load_settings
 from evals.cost import (
     PriceConfig,
     TokenUse,
@@ -173,8 +173,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_NOT_RUN
     if not is_local_store(settings.backend_url):
         print(
-            f"Cannot start: BACKEND_URL {settings.backend_url} is not a local store. The "
-            "runner loads test data into the store, so the host must be one of "
+            f"Cannot start: BACKEND_URL {display_url(settings.backend_url)} is not a local "
+            "store. The runner loads test data into the store, so the host must be one of "
             f"{', '.join(sorted(LOCAL_STORE_HOSTS))}."
         )
         return EXIT_NOT_RUN
@@ -191,7 +191,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
         f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
     )
-    print(f"Store: {settings.backend_url}  Agent API: {settings.agent_api_url}")
+    print(
+        f"Store: {display_url(settings.backend_url)}  "
+        f"Agent API: {display_url(settings.agent_api_url)}"
+    )
     if not args.yes:
         print("Nothing has been run. Run again with --yes to start.")
         return EXIT_NOT_RUN
@@ -236,7 +239,7 @@ def _run(
         try:
             check()
         except EvalApiError:
-            print(f"Cannot start: the {name} is not answering at {url}.")
+            print(f"Cannot start: the {name} is not answering at {display_url(url)}.")
             return EXIT_NOT_RUN
     try:
         model = make_judge_model(settings)
@@ -699,6 +702,8 @@ def _run_info(
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
         "judge_model": settings.judge_model,
+        "agent_api_url": display_url(settings.agent_api_url),
+        "backend_url": display_url(settings.backend_url),
         "git_commit": git_commit(),
         "prices": {model: asdict(price) for model, price in prices.prices.items()},
         "started_at": started_at.isoformat(),

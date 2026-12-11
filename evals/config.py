@@ -6,6 +6,7 @@ they come from AGENT_MODEL and JUDGE_MODEL, and whatever needs one checks it is 
 
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 # Local defaults for runs from the host, matching the ports docker compose publishes.
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
@@ -32,3 +33,20 @@ def load_settings() -> EvalSettings:
         judge_model=os.environ.get("JUDGE_MODEL", "").strip(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
     )
+
+
+def display_url(url: str) -> str:
+    """Scheme, host and port only, for printing and run.json.
+
+    A URL may carry a user name and password (http://user:secret@host) or a token in its
+    path or query; none of that may reach the terminal or a results file.
+    """
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return "<unreadable URL>"
+    if not parts.scheme or not host:
+        return "<unreadable URL>"
+    shown = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{shown}" + (f":{port}" if port is not None else "")
