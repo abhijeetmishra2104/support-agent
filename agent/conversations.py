@@ -22,7 +22,10 @@ StoredItem = tuple[int, str, dict[str, Any], datetime]
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
-_TRANSCRIPT_KINDS = frozenset({"user", "assistant", "tool_call", "tool_result"})
+_TRANSCRIPT_KINDS = frozenset({"user", "assistant", "tool_call", "tool_result", "handoff"})
+# Written by our code for people to read; the model learns of an escalation only from the
+# context line in its instructions.
+NOT_MODEL_INPUT = "handoff"
 
 
 class ConversationNotFound(Exception):  # noqa: N818 (the plan fixes the name)
@@ -43,7 +46,10 @@ def get_conversation(session: Session, conversation_id: int) -> Conversation | N
 
 
 def load_history(session: Session, conversation_id: int) -> list[dict[str, Any]]:
-    query = select(Message.item).where(Message.conversation_id == conversation_id)
+    """The model input items of the conversation, in order."""
+    query = select(Message.item).where(
+        Message.conversation_id == conversation_id, Message.kind != NOT_MODEL_INPUT
+    )
     return list(session.scalars(query.order_by(Message.id)))
 
 
@@ -121,6 +127,8 @@ def _entry(
             "call_id": item.get("call_id"),
             "arguments": item.get("arguments"),
         }
+    elif kind == "handoff":
+        fields = {key: item.get(key) for key in ("ticket_id", "trigger", "action")}
     elif kind == "tool_result":
         # The result item carries only the call id; the name comes from its call.
         call_id = item.get("call_id")
@@ -172,6 +180,21 @@ def ticket_rows(session: Session, conversation_id: int) -> list[ConversationTick
 
 def add_ticket_row(session: Session, conversation_id: int, ticket_id: int) -> None:
     session.add(ConversationTicket(conversation_id=conversation_id, ticket_id=ticket_id))
+    session.flush()
+
+
+def add_handoff_record(
+    session: Session,
+    conversation_id: int,
+    *,
+    ticket_id: int,
+    trigger: str,
+    action: str,
+) -> None:
+    """Record an escalation in the conversation, in the caller's transaction, so it is saved
+    together with the ticket row it describes."""
+    item = {"type": "handoff", "ticket_id": ticket_id, "trigger": trigger, "action": action}
+    session.add(Message(conversation_id=conversation_id, kind="handoff", item=item))
     session.flush()
 
 

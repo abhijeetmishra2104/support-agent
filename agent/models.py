@@ -34,8 +34,17 @@ NAMING_CONVENTION = {
 }
 
 # Kinds of stored history item. "reasoning" and "other" are model output items that are
-# replayed to the model but never shown in a transcript.
-MESSAGE_KINDS = ("user", "assistant", "tool_call", "tool_result", "reasoning", "other")
+# replayed to the model but never shown in a transcript. "handoff" is the reverse: a record
+# our code writes when the conversation is escalated, shown but never sent to the model.
+MESSAGE_KINDS = (
+    "user",
+    "assistant",
+    "tool_call",
+    "tool_result",
+    "reasoning",
+    "other",
+    "handoff",
+)
 MODEL_CALL_STATUSES = ("ok", "error")
 # What a model call was for: a step of the agent loop, or the summary written on handoff.
 MODEL_CALL_PURPOSES = ("turn", "handoff")

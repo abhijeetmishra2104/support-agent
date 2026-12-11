@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from agent.conversations import (
     DbTurnRecorder,
     StoredItem,
+    add_handoff_record,
     add_ticket_row,
     close_ticket_row,
     lock_conversation,
@@ -225,7 +226,7 @@ def _fit_for_summary(entries: Sequence[TranscriptEntry]) -> tuple[list[dict[str,
     return [steps[i] for i in kept], len(steps) - len(kept)
 
 
-_STEP_FIELDS = {"kind", "text", "tool_name", "call_id", "arguments", "output"}
+_STEP_FIELDS = {"kind", "text", "tool_name", "call_id", "arguments", "output", "trigger", "action"}
 
 
 def _chars(value: Any) -> int:
@@ -356,8 +357,7 @@ def ticket_transcript(entries: Sequence[TranscriptEntry]) -> list[dict[str, Any]
     A cut transcript starts with {"kind": "omitted", "count": n}, so a reader knows.
     """
     items = [
-        _storable(e.model_dump(mode="json", exclude_none=True, exclude={"id", "ticket_id"}))
-        for e in entries
+        _storable(e.model_dump(mode="json", exclude_none=True, exclude={"id"})) for e in entries
     ]
     budget = TICKET_TRANSCRIPT_BYTES - _MARKER_RESERVE_BYTES
     kept = 0
@@ -480,7 +480,7 @@ class ConversationHandoff:
         if not self._add_note(row.ticket_id, f"Escalated again ({request.trigger}): {reason}"):
             close_ticket_row(session, row.id)
             return None
-        return EscalationResult(ticket_id=row.ticket_id, action="noted")
+        return self._record(session, row.ticket_id, request.trigger, "noted")
 
     def _create(
         self,
@@ -506,6 +506,7 @@ class ConversationHandoff:
                 transcript=ticket_transcript(self._entries(session, pending)),
             )
             add_ticket_row(session, self._conversation_id, ticket.id)
+            result = self._record(session, ticket.id, request.trigger, "created")
         logger.info(
             "Conversation %d escalated (%s): ticket %d, summary by %s",
             self._conversation_id,
@@ -513,7 +514,20 @@ class ConversationHandoff:
             ticket.id,
             stored.source,
         )
-        return EscalationResult(ticket_id=ticket.id, action="created")
+        return result
+
+    def _record(
+        self,
+        session: Session,
+        ticket_id: int,
+        trigger: EscalationTrigger,
+        action: Literal["created", "noted"],
+    ) -> EscalationResult:
+        """Save the escalation as a "handoff" entry of the transcript, and return it."""
+        add_handoff_record(
+            session, self._conversation_id, ticket_id=ticket_id, trigger=trigger, action=action
+        )
+        return EscalationResult(ticket_id=ticket_id, action=action)
 
     def _add_note(self, ticket_id: int, body: str) -> bool:
         """False if the ticket is closed or gone, so a new one should be opened."""

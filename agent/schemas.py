@@ -7,6 +7,7 @@ from fastapi import Path
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
 
 from agent.loop import Outcome
+from agent.tools.base import EscalationTrigger
 from agent.tools.store_client import MAX_DB_INT
 
 MAX_MESSAGE_LENGTH = 4000
@@ -66,8 +67,9 @@ class TurnOut(BaseModel):
     tool_calls: list[ToolCallOut]
 
 
-# "human" is a reply a person posted on the conversation's ticket in the store.
-TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result", "human"]
+# "human" is a reply a person posted on the conversation's ticket in the store. "handoff"
+# records an escalation: the ticket it opened or noted, and what started it.
+TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result", "human", "handoff"]
 ConversationStatus = Literal["open", "escalated"]
 
 
@@ -85,7 +87,9 @@ class TranscriptEntry(BaseModel):
     call_id: str | None = None  # tool_call and tool_result
     arguments: str | None = None  # tool_call
     output: str | None = None  # tool_result: the JSON string the model received
-    ticket_id: int | None = None  # human: the ticket the reply was posted on
+    ticket_id: int | None = None  # human: the reply's ticket; handoff: the escalation's
+    trigger: EscalationTrigger | None = None  # handoff
+    action: Literal["created", "noted"] | None = None  # handoff
 
 
 class TranscriptOut(BaseModel):

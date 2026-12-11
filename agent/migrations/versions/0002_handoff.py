@@ -1,4 +1,5 @@
-"""Handoff: the store tickets each conversation opened, and what each model call was for.
+"""Handoff: the store tickets each conversation opened, a "handoff" message kind recording
+each escalation, and what each model call was for.
 
 Revision ID: 0002
 Revises: 0001
@@ -18,10 +19,13 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 TIMESTAMPTZ = sa.DateTime(timezone=True)
+OLD_KINDS = "'user', 'assistant', 'tool_call', 'tool_result', 'reasoning', 'other'"
+NEW_KINDS = f"{OLD_KINDS}, 'handoff'"
 
 
 def upgrade() -> None:
     _create_conversation_tickets()
+    _set_message_kinds(NEW_KINDS)
     op.add_column(
         "model_calls",
         sa.Column("purpose", sa.String(16), server_default="turn", nullable=False),
@@ -36,6 +40,14 @@ def downgrade() -> None:
     op.drop_constraint(op.f("ck_model_calls_purpose"), "model_calls", type_="check")
     op.drop_column("model_calls", "purpose")
     op.drop_table("conversation_tickets")
+    # The old check would refuse the handoff rows, which only record tickets anyway.
+    op.execute("DELETE FROM messages WHERE kind = 'handoff'")
+    _set_message_kinds(OLD_KINDS)
+
+
+def _set_message_kinds(kinds: str) -> None:
+    op.drop_constraint(op.f("ck_messages_kind"), "messages", type_="check")
+    op.create_check_constraint(op.f("ck_messages_kind"), "messages", f"kind IN ({kinds})")
 
 
 def _create_conversation_tickets() -> None:
