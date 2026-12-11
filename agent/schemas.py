@@ -68,6 +68,7 @@ class TurnOut(BaseModel):
 
 # "human" is a reply a person posted on the conversation's ticket in the store.
 TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result", "human"]
+ConversationStatus = Literal["open", "escalated"]
 
 
 class TranscriptEntry(BaseModel):
@@ -91,7 +92,12 @@ class TranscriptOut(BaseModel):
     id: int
     customer_id: int
     created_at: datetime
-    messages: list[TranscriptEntry]
+    # "escalated" while a ticket is open; ticket_id is that ticket, else null.
+    status: ConversationStatus
+    ticket_id: int | None
+    # False when the store could not be read, so human replies may be missing.
+    human_replies_complete: bool
+    messages: list[TranscriptEntry]  # agent steps and human replies, oldest first
 
 
 class ModelUsageOut(BaseModel):

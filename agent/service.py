@@ -4,8 +4,12 @@ It ties the pieces together for one request: the conversation's history from the
 the session customer for the tools, today's instructions, a recorder that saves the turn,
 and the conversation's handoff to a person. Everything it needs is passed in, so tests swap
 the model, store, sleep and clock.
+
+Whether a person closed the conversation's ticket is asked of the store at the start of
+each turn and on each transcript read, and only while a ticket is open.
 """
 
+import heapq
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -76,6 +80,8 @@ class AgentService:
             if conversation is None:
                 raise ConversationNotFound()
             history = load_history(session, conversation_id)
+        handoff = self._handoff(conversation)
+        handoff.sync()
         return run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
@@ -83,9 +89,11 @@ class AgentService:
                 customer_id=conversation.customer_id,
                 store=self.store,
                 now=self.now,
-                escalator=self._handoff(conversation),
+                escalator=handoff,
             ),
-            instructions=build_instructions(self.today()),
+            # A code-written line from the database's state. Human replies are not passed
+            # to the model.
+            instructions=build_instructions(self.today(), escalated=handoff.is_escalated()),
             history=history,
             user_text=text,
             recorder=DbTurnRecorder(self.sessions, conversation_id),
@@ -94,16 +102,31 @@ class AgentService:
         )
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
+        """The conversation with human replies merged in by time, agent steps first on a tie.
+
+        If the store cannot be read, the agent's own steps are still returned, marked as
+        possibly missing human replies.
+        """
         with self.sessions() as session:
             conversation = get_conversation(session, conversation_id)
             if conversation is None:
                 raise ConversationNotFound()
-            return TranscriptOut(
-                id=conversation.id,
-                customer_id=conversation.customer_id,
-                created_at=conversation.created_at,
-                messages=list_transcript(session, conversation_id),
-            )
+            messages = list_transcript(session, conversation_id)
+        handoff = self._handoff(conversation)
+        handoff.sync()
+        replies, complete = handoff.human_replies()
+        replies.sort(key=lambda entry: entry.created_at)
+        ticket_id = handoff.open_ticket_id()
+        return TranscriptOut(
+            id=conversation.id,
+            customer_id=conversation.customer_id,
+            created_at=conversation.created_at,
+            status="escalated" if ticket_id is not None else "open",
+            ticket_id=ticket_id,
+            human_replies_complete=complete,
+            # merge keeps each list's order and takes from the first list on a tie.
+            messages=list(heapq.merge(messages, replies, key=lambda entry: entry.created_at)),
+        )
 
     def usage(self, conversation_id: int) -> UsageOut:
         """Tokens, attempts and latency per model, for cost reports. No message content."""
