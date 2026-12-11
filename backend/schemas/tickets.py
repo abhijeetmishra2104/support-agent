@@ -101,16 +101,84 @@ TranscriptIn = Annotated[
 ]
 
 
+def check_text(value: str) -> str:
+    """Reject text Postgres cannot store: NUL, or half of a UTF-16 surrogate pair."""
+    problem = _text_problem(value)
+    if problem:
+        raise ValueError(problem)
+    return value
+
+
+# Like NoNul, but also catches lone surrogates, which would otherwise fail in the database
+# driver as a 500 whose message names the codec.
+StorableText = AfterValidator(check_text)
+
+NoteBody = Annotated[str, Field(min_length=1, max_length=5000), StorableText]
+HandoffLabel = Annotated[str, Field(min_length=1, max_length=200), StorableText]
+HandoffText = Annotated[str, Field(min_length=1, max_length=300), StorableText]
+MAX_HANDOFF_ITEMS = 10
+
+HandoffTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+PolicyDecision = Literal["Allowed", "Denied", "MustEscalate"]
+
+
+class CheckedFactIn(InputModel):
+    """Something the agent looked up, and what it found."""
+
+    what: HandoffLabel
+    found: HandoffText
+
+
+class AttemptIn(InputModel):
+    """Something the agent tried, its result and the policy decision, if one was made."""
+
+    action: HandoffLabel
+    result: HandoffText
+    decision: PolicyDecision | None
+    decision_reason: HandoffText | None
+
+
+class HandoffSummaryIn(InputModel):
+    """The structured summary a person reads instead of the whole conversation.
+
+    Every field is required (null where the schema allows it), matching the strict
+    schema the agent's summary call produces, so a partial summary is a 422.
+    """
+
+    source: Literal["model", "fallback"] = Field(
+        description="model: written by the summary call; fallback: written by code."
+    )
+    trigger: HandoffTrigger
+    customer_goal: HandoffText
+    order_id: BodyId | None
+    checked: Annotated[list[CheckedFactIn], Field(max_length=MAX_HANDOFF_ITEMS)]
+    tried: Annotated[list[AttemptIn], Field(max_length=MAX_HANDOFF_ITEMS)]
+    stop_reason: HandoffText
+    next_step: HandoffText
+
+
 class TicketCreate(InputModel):
     customer_id: BodyId
     order_id: BodyId | None = None
     reason: TicketReason
     summary: LongText
     transcript: TranscriptIn = Field(default_factory=list)
+    # Optional so callers from before the structured summary existed still work.
+    handoff: HandoffSummaryIn | None = None
 
 
 class ReplyCreate(InputModel):
     body: LongText
+
+
+class NoteCreate(InputModel):
+    body: NoteBody
+
+
+class TicketNoteOut(OutputModel):
+    id: int
+    body: str
+    created_at: datetime
 
 
 class TicketReplyOut(OutputModel):
@@ -134,3 +202,5 @@ class TicketOut(TicketSummary):
     summary: str
     transcript: Transcript
     replies: list[TicketReplyOut]
+    handoff: dict[str, Any] | None
+    notes: list[TicketNoteOut]

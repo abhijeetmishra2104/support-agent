@@ -31,7 +31,14 @@ from backend.schemas.common import (
 )
 from backend.schemas.orders import OrderStatus
 from backend.schemas.refunds import RefundApprover, RefundReason
-from backend.schemas.tickets import LongText, TicketReason, TicketStatus, TranscriptIn
+from backend.schemas.tickets import (
+    HandoffSummaryIn,
+    LongText,
+    NoteBody,
+    TicketReason,
+    TicketStatus,
+    TranscriptIn,
+)
 
 # One below Postgres's INTEGER maximum: after a load each id sequence restarts at the
 # highest id + 1, which must itself be a valid INTEGER.
@@ -132,6 +139,9 @@ class FixtureTicket(FixtureModel):
     reason: TicketReason
     summary: LongText
     transcript: TranscriptIn = Field(default_factory=list)
+    # The same model as POST /tickets, whitespace stripping included, so a loaded handoff
+    # is exactly what the API would have stored for the same summary.
+    handoff: HandoffSummaryIn | None = None
     created_at: FixtureTime
     updated_at: FixtureTime
     closed_at: FixtureTime | None = None
@@ -150,6 +160,13 @@ class FixtureTicketReply(FixtureModel):
     created_at: FixtureTime
 
 
+class FixtureTicketNote(FixtureModel):
+    id: RowId
+    ticket_id: RowId
+    body: NoteBody
+    created_at: FixtureTime
+
+
 class StoreFixture(FixtureModel):
     """Every table's rows with explicit IDs. Missing tables load as empty."""
 
@@ -160,6 +177,7 @@ class StoreFixture(FixtureModel):
     refunds: list[FixtureRefund] = Field(default_factory=list)
     tickets: list[FixtureTicket] = Field(default_factory=list)
     ticket_replies: list[FixtureTicketReply] = Field(default_factory=list)
+    ticket_notes: list[FixtureTicketNote] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def rows_are_consistent(self) -> Self:
@@ -185,6 +203,7 @@ class StoreFixture(FixtureModel):
             "refunds": self.refunds,
             "tickets": self.tickets,
             "ticket_replies": self.ticket_replies,
+            "ticket_notes": self.ticket_notes,
         }
         return [
             f"{table} id {row_id} is used more than once"
@@ -213,6 +232,7 @@ class StoreFixture(FixtureModel):
                 ((r.id, r.ticket_id) for r in self.ticket_replies),
                 tickets,
             ),
+            ("ticket_notes.ticket_id", ((n.id, n.ticket_id) for n in self.ticket_notes), tickets),
         ]
         return [
             f"{field} {target} on row {row_id} does not exist"

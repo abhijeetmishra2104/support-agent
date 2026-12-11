@@ -3,6 +3,7 @@ from fastapi import APIRouter
 from backend.routes import SessionDep
 from backend.schemas.common import DbId, error_responses
 from backend.schemas.tickets import (
+    NoteCreate,
     ReplyCreate,
     TicketCreate,
     TicketOut,
@@ -38,6 +39,14 @@ def get_ticket(ticket_id: DbId, session: SessionDep) -> TicketOut:
 def add_reply(ticket_id: DbId, body: ReplyCreate, session: SessionDep) -> TicketOut:
     """Add a human reply. 409 if the ticket is closed."""
     ticket = tickets.add_reply(session, ticket_id, body)
+    session.commit()
+    return TicketOut.model_validate(ticket)
+
+
+@router.post("/{ticket_id}/notes", status_code=201, responses=error_responses(404, 409, 422))
+def add_note(ticket_id: DbId, body: NoteCreate, session: SessionDep) -> TicketOut:
+    """Add a staff-only note, never shown to the customer. 409 if the ticket is closed."""
+    ticket = tickets.add_note(session, ticket_id, body)
     session.commit()
     return TicketOut.model_validate(ticket)
 

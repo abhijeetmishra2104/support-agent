@@ -8,7 +8,17 @@ from typing import Any
 from sqlalchemy import insert, text
 from sqlalchemy.orm import Session
 
-from backend.models import Address, Base, Customer, Order, OrderItem, Refund, Ticket, TicketReply
+from backend.models import (
+    Address,
+    Base,
+    Customer,
+    Order,
+    OrderItem,
+    Refund,
+    Ticket,
+    TicketNote,
+    TicketReply,
+)
 from backend.schemas.admin import LoadResult
 from backend.schemas.fixtures import FixtureOrder, StoreFixture
 
@@ -21,6 +31,7 @@ STORE_TABLES: tuple[str, ...] = (
     "refunds",
     "tickets",
     "ticket_replies",
+    "ticket_notes",
 )
 
 MODELS: dict[str, type[Base]] = {
@@ -31,6 +42,7 @@ MODELS: dict[str, type[Base]] = {
     "refunds": Refund,
     "tickets": Ticket,
     "ticket_replies": TicketReply,
+    "ticket_notes": TicketNote,
 }
 
 

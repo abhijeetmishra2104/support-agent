@@ -11,3 +11,4 @@ class LoadResult(BaseModel):
     refunds: int
     tickets: int
     ticket_replies: int
+    ticket_notes: int
