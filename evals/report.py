@@ -125,3 +125,14 @@ def _reasons(runs: Sequence[ConversationRecord]) -> list[str]:
             found.extend(run.check.problems)
         reasons.extend(reason for reason in found if reason not in reasons)
     return reasons
+
+
+def format_unattributed(lines: Sequence[str], unreconciled_runs: int) -> str:
+    """Store changes no case's check saw. Reported, not counted against any case."""
+    out = [f"Unattributed store changes (seen by no case's check): {len(lines)}"]
+    out.extend(f"  {line}" for line in lines)
+    if unreconciled_runs:
+        out.append(
+            f"  Could not look for them in {unreconciled_runs} run(s): the store did not answer."
+        )
+    return "\n".join(out)

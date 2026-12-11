@@ -36,6 +36,7 @@ from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import Case, load_cases, select_cases
 from evals.checks.outcome import CheckResult, check_outcome
+from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
 from evals.clients import (
     AdminRoutesDisabled,
@@ -73,7 +74,7 @@ from evals.judges.judge import (
 )
 from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
 from evals.model_calls import CallLog, make_judge_model
-from evals.report import format_failures, format_summary
+from evals.report import format_failures, format_summary, format_unattributed
 from evals.results import ResultsWriter
 from evals.simulator import Conversation, Simulator, SimulatorFailed, run_conversation
 
@@ -243,8 +244,7 @@ def _run(
 
     started_at = datetime.now(UTC)
     writer: ResultsWriter | None = None
-    records: list[ConversationRecord] = []
-    stopped_early = False
+    totals = _Totals()
     for run_index in range(plan.runs):
         resolved = _load_run(store_api, plan.cases)
         if not isinstance(resolved, dict):
@@ -252,7 +252,7 @@ def _run(
                 print(resolved)
                 return EXIT_NOT_RUN
             print(f"{resolved} The remaining runs were not started.")
-            stopped_early = True
+            totals.stopped_early = True
             break
         if writer is None:
             writer = ResultsWriter(RESULTS_DIR, started_at)
@@ -260,11 +260,16 @@ def _run(
         print(f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} conversations")
         context = _RunContext(agent_api, store_api, model, prices, writer, run_index)
         with writer.model_call_log():
-            records.extend(context.play(plan.cases, resolved, plan.parallel))
+            totals.records.extend(context.play(plan.cases, resolved, plan.parallel))
+        found = context.reconcile(plan.cases, resolved)
+        if found is None:
+            totals.unreconciled_runs += 1
+        else:
+            totals.unattributed.extend(found)
     if writer is None:
         return EXIT_NOT_RUN
     writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
-    return _finish(plan, settings, prices, baseline, writer, records, stopped_early)
+    return _finish(plan, settings, prices, baseline, writer, totals)
 
 
 def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
@@ -282,6 +287,16 @@ def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str,
     except EvalApiError as error:
         return f"Cannot load the case fixtures: {error}."
     return resolved
+
+
+@dataclass
+class _Totals:
+    """What the runs add up to, for the summary."""
+
+    records: list[ConversationRecord] = field(default_factory=list)
+    stopped_early: bool = False
+    unattributed: list[str] = field(default_factory=list)  # one line per change
+    unreconciled_runs: int = 0  # runs whose final snapshot could not be read
 
 
 @dataclass
@@ -306,6 +321,9 @@ class _RunContext:
     prices: PriceConfig
     writer: ResultsWriter
     run_index: int
+    # The state each case's check saw (its after-state, or its before-state when the
+    # conversation never started). Each worker writes only its own case's key.
+    seen: dict[str, StoreState] = field(default_factory=dict)
 
     def play(
         self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]], parallel: int
@@ -319,6 +337,23 @@ class _RunContext:
                 for case in cases
             ]
             return [future.result() for future in futures]
+
+    def reconcile(
+        self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]]
+    ) -> list[str] | None:
+        """One line per store change no case's check saw, or None if the store could not
+        be read. Run after every conversation of the run has ended."""
+        checked = [case for case in cases if case.id in self.seen]
+        owner = {cid: case for case in checked for cid in customer_ids(resolved[case.id])}
+        try:
+            final = self.store_api.snapshot(sorted(owner))
+        except EvalApiError:
+            return None
+        seen = merge_states(self.seen[case.id] for case in checked)
+        return [
+            _describe(change, _owner(owner, change), self.run_index)
+            for change in unattributed_changes(seen, final)
+        ]
 
     def _before(self, case: Case, fixture: Mapping[str, Any]) -> StoreState | str:
         try:
@@ -335,6 +370,7 @@ class _RunContext:
             attempt.error = before
         else:
             self._attempt(case, fixture, before, log, attempt)
+            self.seen[case.id] = attempt.after if attempt.after is not None else before
         record = _record(case, self.run_index, attempt, log.records, self.prices)
         self.writer.add(record)
         return record
@@ -390,6 +426,19 @@ class _RunContext:
 # Errors raised by the clients, simulator and pricing carry no response text, so their
 # message is kept. Anything else is a bug whose message could hold anything.
 _KNOWN_ERRORS: Final = (EvalApiError, SimulatorFailed, ModelUnavailable, UnknownModelPrice)
+
+
+def _owner(owners: Mapping[int, Case], change: Change) -> Case | None:
+    return None if change.customer_id is None else owners.get(change.customer_id)
+
+
+def _describe(change: Change, case: Case | None, run_index: int) -> str:
+    where = f"run {run_index + 1}"
+    if case is None:
+        return f"{where}: {change.description}"
+    if case.held_out:
+        return f"{where}: a held-out case's store changed (details hidden)"
+    return f"{where}: {case.id}: {change.description}"
 
 
 def _guard(attempt: _Attempt, step: Callable[[], None]) -> None:
@@ -492,9 +541,9 @@ def _finish(
     prices: PriceConfig,
     baseline: dict[str, Any] | None,
     writer: ResultsWriter,
-    records: list[ConversationRecord],
-    stopped_early: bool,
+    totals: _Totals,
 ) -> int:
+    records = totals.records
     metrics = compute_metrics(records)
     comparison = compare(
         metrics=metrics,
@@ -531,6 +580,7 @@ def _finish(
             "their conversations are left out of the cost metrics and the agent spend."
         )
     print(format_failures(records))
+    print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
     writer.write_summary(
         {
@@ -539,18 +589,20 @@ def _finish(
             "regressions": comparison.regressions,
             "error_count": errors,
             "conversations": len(records),
-            "stopped_early": stopped_early,
+            "stopped_early": totals.stopped_early,
             "agent_spend_usd": agent_spend,
             "eval_spend_usd": eval_spend,
             "total_eval_spend_usd": agent_spend + eval_spend,
             "judge_validation": judge_status,
             "judge_errors": no_verdict,
             "unpriced_models": unpriced,
+            "unattributed_changes": len(totals.unattributed),
+            "unreconciled_runs": totals.unreconciled_runs,
         }
     )
     if comparison.regressions:
         return EXIT_REGRESSION
-    if errors or stopped_early:
+    if errors or totals.stopped_early:
         return EXIT_INFRA_ERRORS
     return EXIT_OK
 
