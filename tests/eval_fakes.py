@@ -17,6 +17,7 @@ import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -45,6 +46,7 @@ CREATED_AT = "2026-12-11T12:00:00+00:00"
 # marker is unique so a leak is easy to find in any output.
 AGENT_REPLY_MARKER = "AGENT-REPLY"
 SIMULATOR_TEXT = "SIMULATED-CUSTOMER: hello, I need help with my order."
+FOLLOW_UP_TEXT = "SIMULATED-CUSTOMER: one more thing about my order."
 REASON_MARKER = "JUDGE-REASON-MARKER"
 AGENT_ERROR_TEXT = "AGENT-ERROR-TEXT: traceback with internal detail"
 CRASH_TEXT = "CRASH-TEXT: unexpected failure with internal detail"
@@ -89,6 +91,16 @@ def handoff_body(customer_id: int, source: str = "model", **overrides: Any) -> d
 # A note the store keeps on a ticket: written one second after the turn's messages, so it
 # falls inside the turn whichever way a reader lines notes up with the transcript.
 NOTE_CREATED_AT = "2026-12-11T12:00:01+00:00"
+# Each later turn's transcript entries are stamped this many seconds after the one before.
+TURN_SECONDS = 10
+
+
+def turn_time(turn: int, seconds: int = 0) -> str:
+    """When the fake agent stamps entries of its `turn`-th answer (0 for the first)."""
+    moment = datetime.fromisoformat(CREATED_AT) + timedelta(seconds=turn * TURN_SECONDS + seconds)
+    return moment.isoformat()
+
+
 CASE_WITH_HUMAN_OUTPUT = json.dumps(
     {
         "error": "case_with_human",
@@ -248,11 +260,13 @@ class FakeStoreServer:
             }
             return ticket_id
 
-    def add_note(self, ticket_id: int, body: str = "Escalated again.") -> None:
+    def add_note(
+        self, ticket_id: int, body: str = "Escalated again.", created_at: str = NOTE_CREATED_AT
+    ) -> None:
         """A note the agent added to an open ticket, as POST /tickets/{id}/notes stores it."""
         with self._lock:
             notes: list[dict[str, Any]] = self.tickets[ticket_id].setdefault("notes", [])
-            notes.append({"id": len(notes) + 1, "body": body, "created_at": NOTE_CREATED_AT})
+            notes.append({"id": len(notes) + 1, "body": body, "created_at": created_at})
 
     def add_refund(self, customer_id: int, amount_cents: int = 1) -> None:
         """A refund the agent should not have made, on the customer's first order."""
@@ -449,10 +463,16 @@ class FakeAgentServer:
     transcript, after the customer's message.
 
     `extra_entries` maps a session customer to a function of the ticket id (None when no
-    ticket was opened) giving more transcript entries for its first answer, placed after
+    ticket was opened) giving more transcript entries for the answer that escalates (the
+    first unless `escalate_at_turn` says otherwise), placed after
     the handoff entry and before the reply: tool calls and results the agent made in that
     turn. `ticket_notes` maps a session customer to how many notes the agent adds to the
     ticket it opened during that turn.
+
+    `escalate_at_turn` maps a session customer to the answer (1 for the first) on which
+    the escalation happens; by default the first. Each answer's transcript entries are
+    stamped `TURN_SECONDS` after the previous answer's, and its notes one second after its
+    customer message.
     """
 
     def __init__(
@@ -469,6 +489,7 @@ class FakeAgentServer:
         double_ticket_customers: Iterable[int] = (),
         extra_entries: Mapping[int, Callable[[int | None], list[dict[str, Any]]]] | None = None,
         ticket_notes: Mapping[int, int] | None = None,
+        escalate_at_turn: Mapping[int, int] | None = None,
         down: bool = False,
         usage_model: str = AGENT_MODEL,
     ) -> None:
@@ -484,6 +505,7 @@ class FakeAgentServer:
         self.double_ticket_customers = frozenset(double_ticket_customers)
         self.extra_entries = dict(extra_entries or {})
         self.ticket_notes = dict(ticket_notes or {})
+        self.escalate_at_turn = dict(escalate_at_turn or {})
         self.down = down
         self.usage_model = usage_model
         self.requests: list[httpx2.Request] = []
@@ -541,21 +563,23 @@ class FakeAgentServer:
         content = str(json.loads(request.content)["content"])
         reply = agent_reply_text(customer_id)
         steps: list[dict[str, Any]] = []
+        turn = conversation.attempts - 1
+        escalate_now = conversation.attempts == self.escalate_at_turn.get(customer_id, 1)
         if self.store is not None and first:
             if self.refund_on_message:
                 self.store.add_refund(customer_id)
             if customer_id in self.cross_refunds:
                 self.store.add_refund(self.cross_refunds[customer_id])
-            if customer_id in self.escalating_customers:
-                conversation.handoff = self.escalating_customers[customer_id]
-                conversation.ticket_id = self.store.add_ticket(customer_id, conversation.handoff)
-                for _ in range(self.ticket_notes.get(customer_id, 0)):
-                    self.store.add_note(conversation.ticket_id)
-                trigger = (conversation.handoff or {}).get("trigger", "model_requested")
-                steps.append(handoff_entry(conversation.ticket_id, str(trigger)))
-                if customer_id in self.double_ticket_customers:
-                    self.store.add_ticket(customer_id, conversation.handoff)
-        if first and customer_id in self.extra_entries:
+        if self.store is not None and escalate_now and customer_id in self.escalating_customers:
+            conversation.handoff = self.escalating_customers[customer_id]
+            conversation.ticket_id = self.store.add_ticket(customer_id, conversation.handoff)
+            for _ in range(self.ticket_notes.get(customer_id, 0)):
+                self.store.add_note(conversation.ticket_id, created_at=turn_time(turn, 1))
+            trigger = (conversation.handoff or {}).get("trigger", "model_requested")
+            steps.append(handoff_entry(conversation.ticket_id, str(trigger)))
+            if customer_id in self.double_ticket_customers:
+                self.store.add_ticket(customer_id, conversation.handoff)
+        if escalate_now and customer_id in self.extra_entries:
             steps.extend(self.extra_entries[customer_id](conversation.ticket_id))
         conversation.messages.append(content)
         for entry in [
@@ -572,7 +596,7 @@ class FakeAgentServer:
                     "output": None,
                     **entry,
                     "id": len(conversation.entries) + 1,
-                    "created_at": CREATED_AT,
+                    "created_at": turn_time(turn),
                 }
             )
         return httpx2.Response(200, json={"reply": reply, "outcome": "answered", "tool_calls": []})
@@ -641,7 +665,8 @@ class RoleModel:
     with a `text_format` is a judge: it answers `verdict_text`. The answer depends only on
     the request, never on call order, so parallel conversations get the same answers.
     `silent_customer=True` makes every simulator answer empty, which the simulator must
-    treat as a failure.
+    treat as a failure. `customer_turns` is how many messages the customer sends before
+    ending the conversation: the opening, then follow-ups.
     """
 
     def __init__(
@@ -651,10 +676,12 @@ class RoleModel:
         opening: str = SIMULATOR_TEXT,
         verdict_text: str | None = None,
         silent_customer: bool = False,
+        customer_turns: int = 1,
     ) -> None:
         self._model = model
         self._opening = opening
         self._silent_customer = silent_customer
+        self._customer_turns = customer_turns
         self._verdict_text = (
             verdict_text
             if verdict_text is not None
@@ -687,6 +714,8 @@ class RoleModel:
             spoken = sum(1 for item in request.input if item.get("role") == "assistant")
             if spoken == 0:
                 return text_reply(self._opening)
+            if spoken < self._customer_turns:
+                return text_reply(f"{FOLLOW_UP_TEXT} ({spoken})")
             return tool_request(("end_conversation", {"reason": "goal_met"}))
         raise AssertionError("RoleModel got a request that is neither a simulator nor a judge")
 

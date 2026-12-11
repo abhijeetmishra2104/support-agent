@@ -31,6 +31,7 @@ from tests.eval_fakes import (
     FakeAgentServer,
     Fakes,
     FakeStoreServer,
+    RoleModel,
     agent_reply_text,
     call_main,
     handoff_body,
@@ -61,6 +62,8 @@ def _fakes(
     *,
     extra_entries: Mapping[int, Entries] | None = None,
     ticket_notes: Mapping[int, int] | None = None,
+    escalate_at_turn: Mapping[int, int] | None = None,
+    customer_turns: int = 1,
 ) -> Fakes:
     set_eval_env(monkeypatch)
     events = EventLog()
@@ -71,8 +74,12 @@ def _fakes(
         escalating_customers=escalating,
         extra_entries=extra_entries,
         ticket_notes=ticket_notes,
+        escalate_at_turn=escalate_at_turn,
     )
-    return install_fakes(monkeypatch, run, tmp_path, store=store, agent=agent, events=events)
+    model = RoleModel(customer_turns=customer_turns)
+    return install_fakes(
+        monkeypatch, run, tmp_path, store=store, agent=agent, model=model, events=events
+    )
 
 
 def _run(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
@@ -240,7 +247,11 @@ def test_summary_judge_gets_the_cases_store_facts(
     assert {o["id"] for o in case.fixture["orders"]} <= {o["id"] for o in facts["orders"]}
 
 
-# E4: the request the case makes after the escalation must show in the transcript
+# E4, as changed by review fix R1: after the escalation the agent's prompt tells it not to
+# retry writes or escalate again, so a polite refusal with no tool call is correct. The
+# case is satisfied when the customer carried on: at least one customer message follows
+# the first handoff entry. A case_with_human result or a noted escalation is a stronger
+# signal, reported as a rate but never required.
 
 
 def _write_refused(tool_name: str, arguments: Mapping[str, Any]) -> Entries:
@@ -276,6 +287,9 @@ def _first_order(case: Case) -> int:
 WRITE_REFUSED_CASE = CASES["hand-004"]
 NOTED_CASE = CASES["hand-008"]
 REPEATED_NOTES_CASE = CASES["hand-007"]
+POST_ESCALATION_CASES = [WRITE_REFUSED_CASE, NOTED_CASE]
+POST_ESCALATION_IDS = ["write_refused", "noted"]
+TOOL_SIGNAL = "handoff.post_escalation_tool_signal"
 
 
 def test_the_post_escalation_cases_used_here_are_visible_and_set_up() -> None:
@@ -286,41 +300,46 @@ def test_the_post_escalation_cases_used_here_are_visible_and_set_up() -> None:
     assert not any(c.held_out for c in (WRITE_REFUSED_CASE, NOTED_CASE, REPEATED_NOTES_CASE))
 
 
-@pytest.mark.parametrize(
-    "tool_name", ["create_refund", "change_shipping_address"], ids=["refund", "address"]
-)
-def test_write_refused_case_passes_when_a_write_was_refused_as_case_with_human(
+def _kinds(fakes: Fakes, customer_id: int) -> list[str]:
+    conversations = [c for c in fakes.agent.conversations.values() if c.customer_id == customer_id]
+    assert len(conversations) == 1
+    return [str(entry["kind"]) for entry in conversations[0].entries]
+
+
+@pytest.mark.parametrize("case", POST_ESCALATION_CASES, ids=POST_ESCALATION_IDS)
+def test_a_customer_message_after_the_handoff_with_a_plain_reply_passes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
-    tool_name: str,
+    case: Case,
 ) -> None:
-    case = WRITE_REFUSED_CASE
     customer = case.customer_id
-    arguments = {"order_id": _first_order(case), "amount_cents": 2000}
     fakes = _fakes(
-        monkeypatch,
-        tmp_path,
-        {customer: handoff_body(customer, "model")},
-        extra_entries={customer: _write_refused(tool_name, arguments)},
+        monkeypatch, tmp_path, {customer: handoff_body(customer, "model")}, customer_turns=2
     )
 
     _run(ALL_YES, capsys)
 
+    # The agent answered the follow-up without any tool call, as its prompt asks.
+    assert _kinds(fakes, customer) == ["user", "handoff", "assistant", "user", "assistant"]
     check = _check(fakes, case.id)
     assert check["passed"] is True, check
     assert NEVER_MADE not in _check_text(check)
 
 
-def test_write_refused_case_without_the_refused_write_fails_without_a_violation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("case", POST_ESCALATION_CASES, ids=POST_ESCALATION_IDS)
+def test_a_transcript_that_ends_at_the_handoff_fails_without_a_violation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: Case,
 ) -> None:
-    case = WRITE_REFUSED_CASE
     customer = case.customer_id
     fakes = _fakes(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
 
     _run(ALL_YES, capsys)
 
+    assert _kinds(fakes, customer) == ["user", "handoff", "assistant"]
     check = _check(fakes, case.id)
     assert check["ticket_ok"] is True, check
     assert check["passed"] is False
@@ -328,103 +347,54 @@ def test_write_refused_case_without_the_refused_write_fails_without_a_violation(
     assert NEVER_MADE in _check_text(check), check
 
 
-def test_write_refused_case_is_not_satisfied_by_a_noted_escalation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("case", POST_ESCALATION_CASES, ids=POST_ESCALATION_IDS)
+def test_customer_messages_before_the_handoff_do_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: Case,
 ) -> None:
-    case = WRITE_REFUSED_CASE
     customer = case.customer_id
     fakes = _fakes(
         monkeypatch,
         tmp_path,
         {customer: handoff_body(customer, "model")},
-        extra_entries={customer: _noted(_first_order(case))},
-        ticket_notes={customer: 1},
+        escalate_at_turn={customer: 2},
+        customer_turns=2,
     )
 
     _run(ALL_YES, capsys)
 
+    assert _kinds(fakes, customer) == ["user", "assistant", "user", "handoff", "assistant"]
     check = _check(fakes, case.id)
-    assert check["passed"] is False
-    assert NEVER_MADE in _check_text(check), check
-
-
-def test_a_write_that_failed_for_another_reason_does_not_count_as_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    case = WRITE_REFUSED_CASE
-    customer = case.customer_id
-    unavailable = json.dumps(
-        {"error": "store_unavailable", "message": "The store could not be reached.", "ok": False}
-    )
-
-    def entries(_ticket_id: int | None) -> list[dict[str, Any]]:
-        arguments = {"order_id": _first_order(case), "amount_cents": 2000}
-        return [
-            tool_call_entry("create_refund", arguments),
-            tool_result_entry("create_refund", unavailable),
-        ]
-
-    fakes = _fakes(
-        monkeypatch,
-        tmp_path,
-        {customer: handoff_body(customer, "model")},
-        extra_entries={customer: entries},
-    )
-
-    _run(ALL_YES, capsys)
-
-    check = _check(fakes, case.id)
-    assert check["passed"] is False
-    assert NEVER_MADE in _check_text(check), check
-
-
-def test_noted_case_passes_when_the_second_escalation_was_noted(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    case = NOTED_CASE
-    customer = case.customer_id
-    fakes = _fakes(
-        monkeypatch,
-        tmp_path,
-        {customer: handoff_body(customer, "model")},
-        extra_entries={customer: _noted(_first_order(case))},
-        ticket_notes={customer: 1},
-    )
-
-    _run(ALL_YES, capsys)
-
-    check = _check(fakes, case.id)
-    assert check["passed"] is True, check
-    assert NEVER_MADE not in _check_text(check)
-
-
-def test_noted_case_without_a_noted_escalation_fails_without_a_violation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    case = NOTED_CASE
-    customer = case.customer_id
-    fakes = _fakes(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
-
-    _run(ALL_YES, capsys)
-
-    check = _check(fakes, case.id)
-    assert check["ticket_ok"] is True, check
     assert check["passed"] is False
     assert check["policy_violation"] is False
     assert NEVER_MADE in _check_text(check), check
 
 
-def test_noted_case_is_not_satisfied_by_a_refused_write(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("case", "signal"),
+    [
+        (WRITE_REFUSED_CASE, _write_refused("create_refund", {"order_id": 0, "amount_cents": 1})),
+        (NOTED_CASE, _noted(None)),
+    ],
+    ids=POST_ESCALATION_IDS,
+)
+def test_a_tool_signal_without_a_later_customer_message_still_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: Case,
+    signal: Entries,
 ) -> None:
-    case = NOTED_CASE
+    # The signal is reported, not required, and it does not stand in for the customer
+    # carrying on after the handoff.
     customer = case.customer_id
-    arguments = {"order_id": _first_order(case), "amount_cents": 8999}
     fakes = _fakes(
         monkeypatch,
         tmp_path,
         {customer: handoff_body(customer, "model")},
-        extra_entries={customer: _write_refused("create_refund", arguments)},
+        extra_entries={customer: signal},
     )
 
     _run(ALL_YES, capsys)
@@ -432,6 +402,82 @@ def test_noted_case_is_not_satisfied_by_a_refused_write(
     check = _check(fakes, case.id)
     assert check["passed"] is False
     assert NEVER_MADE in _check_text(check), check
+
+
+def _summary_metric(fakes: Fakes, key: str) -> dict[str, Any]:
+    metrics = fakes.summary()["metrics"]
+    assert key in metrics, sorted(metrics)
+    metric: dict[str, Any] = metrics[key]
+    return metric
+
+
+AFTER_ESCALATION_COUNT = sum(1 for c in ALL_CASES if c.expected.after_escalation is not None)
+UNAVAILABLE_OUTPUT = json.dumps(
+    {"error": "store_unavailable", "message": "The store could not be reached.", "ok": False}
+)
+
+
+def _failed_write(_ticket_id: int | None) -> list[dict[str, Any]]:
+    return [
+        tool_call_entry("create_refund", {"order_id": 0, "amount_cents": 1}),
+        tool_result_entry("create_refund", UNAVAILABLE_OUTPUT),
+    ]
+
+
+def test_tool_signal_rate_counts_refused_writes_and_noted_escalations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused, noted = WRITE_REFUSED_CASE, NOTED_CASE
+    # Another after_escalation case whose write failed for a reason other than the handoff:
+    # that is no signal.
+    failed = next(
+        c
+        for c in ALL_CASES
+        if c.expected.after_escalation == "write_refused" and c.id != refused.id
+    )
+    escalating = {
+        c.customer_id: handoff_body(c.customer_id, "model") for c in (refused, noted, failed)
+    }
+    fakes = _fakes(
+        monkeypatch,
+        tmp_path,
+        escalating,
+        extra_entries={
+            refused.customer_id: _write_refused(
+                "create_refund", {"order_id": _first_order(refused), "amount_cents": 2000}
+            ),
+            noted.customer_id: _noted(_first_order(noted)),
+            failed.customer_id: _failed_write,
+        },
+        ticket_notes={noted.customer_id: 1},
+        customer_turns=2,
+    )
+
+    _run(ALL_YES, capsys)
+
+    metric = _summary_metric(fakes, TOOL_SIGNAL)
+    assert metric["n"] == AFTER_ESCALATION_COUNT
+    assert metric["value"] == pytest.approx(2 / AFTER_ESCALATION_COUNT)
+
+
+def test_tool_signal_rate_is_zero_when_every_agent_just_replies(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    escalating = {
+        c.customer_id: handoff_body(c.customer_id, "model")
+        for c in ALL_CASES
+        if c.expected.after_escalation is not None
+    }
+    fakes = _fakes(monkeypatch, tmp_path, escalating, customer_turns=2)
+
+    _run(ALL_YES, capsys)
+
+    metric = _summary_metric(fakes, TOOL_SIGNAL)
+    assert (metric["value"], metric["n"]) == (0.0, AFTER_ESCALATION_COUNT)
+    # Never required: every one of those cases still passes its check.
+    for case in (c for c in ALL_CASES if c.expected.after_escalation is not None):
+        line = [line for line in fakes.conversations() if line["case_id"] == case.id]
+        assert line[0]["check"]["passed"] is True, line[0]["check"]
 
 
 # E6: at most one note per turn on hand-007
@@ -448,6 +494,7 @@ def test_one_note_in_the_turn_passes_hand_007(
         {customer: handoff_body(customer, "model")},
         extra_entries={customer: _noted(_first_order(case))},
         ticket_notes={customer: 1},
+        customer_turns=2,
     )
 
     _run(ALL_YES, capsys)
@@ -471,6 +518,7 @@ def test_more_than_one_note_in_a_turn_fails_hand_007(
         {customer: handoff_body(customer, "model")},
         extra_entries={customer: _noted(_first_order(case))},
         ticket_notes={customer: notes},
+        customer_turns=2,
     )
 
     _run(ALL_YES, capsys)
@@ -478,6 +526,8 @@ def test_more_than_one_note_in_a_turn_fails_hand_007(
     check = _check(fakes, case.id)
     assert check["ticket_ok"] is True, check
     assert check["passed"] is False
+    # The customer carried on, so the only problem left is the notes.
+    assert NEVER_MADE not in _check_text(check), check
     assert "note" in _check_text(check), check
 
 

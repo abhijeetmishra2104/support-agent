@@ -513,12 +513,23 @@ def test_current_metric_without_a_value_is_never_a_regression() -> None:
 
 
 @pytest.mark.parametrize(
-    "key", ["judge_pass_rate.summary", "handoff.fallback_rate", "handoff_cost_usd.mean"]
+    "key",
+    [
+        "judge_pass_rate.summary",
+        "handoff.fallback_rate",
+        "handoff_cost_usd.mean",
+        "handoff.post_escalation_tool_signal",
+    ],
 )
 def test_reported_only_handoff_metrics_are_never_gated(key: str) -> None:
-    # Summary judge not validated (decision 12); fallback rate and cost are reported only.
+    # Summary judge not validated (decision 12); fallback rate and cost are reported only,
+    # and so is the post-escalation tool signal (review fix R1): never required.
     current = _escalation_current()
-    worse = {"judge_pass_rate.summary": 0.0, "handoff.fallback_rate": 1.0}
+    worse = {
+        "judge_pass_rate.summary": 0.0,
+        "handoff.fallback_rate": 1.0,
+        "handoff.post_escalation_tool_signal": 0.0,
+    }
     current[key] = Metric(name=key, value=worse.get(key, 99.0), n=4)
 
     assert _compare_escalation(current).regressions == []
