@@ -90,9 +90,11 @@ class TranscriptOut(BaseModel):
 
 
 class ModelUsageOut(BaseModel):
-    """One model's share of a conversation. Counts only: no message content."""
+    """One model's share of a conversation, for one purpose. Counts only: no message content."""
 
     model: str
+    # "turn": the agent loop; "handoff": the summary written when the conversation escalates.
+    purpose: Literal["turn", "handoff"] = "turn"
     calls: int  # every attempt, failed ones included
     failed_calls: int
     # Sums, with tokens the API did not report counted as 0. Input includes the cached part,
@@ -105,7 +107,7 @@ class ModelUsageOut(BaseModel):
 
 class UsageOut(BaseModel):
     conversation_id: int
-    models: list[ModelUsageOut]  # sorted by model name
+    models: list[ModelUsageOut]  # sorted by model name, then purpose
 
 
 class ErrorBody(BaseModel):

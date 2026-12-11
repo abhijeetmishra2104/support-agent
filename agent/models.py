@@ -1,7 +1,8 @@
-"""Tables in the agent database: conversations, their messages, and every model call.
+"""Tables in the agent database: conversations, their messages, every model call, and the
+store tickets each conversation opened.
 
-Customer ids point at the store, which lives in another database and is reached only over
-HTTP, so `customer_id` is a plain integer with no foreign key.
+Customer and ticket ids point at the store, which lives in another database and is reached
+only over HTTP, so `customer_id` and `ticket_id` are plain integers with no foreign key.
 """
 
 from datetime import datetime
@@ -36,6 +37,8 @@ NAMING_CONVENTION = {
 # replayed to the model but never shown in a transcript.
 MESSAGE_KINDS = ("user", "assistant", "tool_call", "tool_result", "reasoning", "other")
 MODEL_CALL_STATUSES = ("ok", "error")
+# What a model call was for: a step of the agent loop, or the summary written on handoff.
+MODEL_CALL_PURPOSES = ("turn", "handoff")
 
 
 class Base(DeclarativeBase):
@@ -88,6 +91,7 @@ class ModelCall(Base):
         CheckConstraint("output_tokens >= 0", name="output_tokens_not_negative"),
         CheckConstraint("cached_input_tokens >= 0", name="cached_input_tokens_not_negative"),
         CheckConstraint("latency_ms >= 0", name="latency_ms_not_negative"),
+        CheckConstraint(f"purpose IN {MODEL_CALL_PURPOSES}", name="purpose"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -104,4 +108,31 @@ class ModelCall(Base):
     latency_ms: Mapped[int]
     tools_requested: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     request_id: Mapped[str | None] = mapped_column(String(200))
+    purpose: Mapped[str] = mapped_column(String(16), server_default="turn")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ConversationTicket(Base):
+    """A store ticket opened for a conversation.
+
+    The conversation is escalated exactly while it has a row with no `closed_at`: that is
+    the one place the state is kept, and the partial unique index allows only one such row.
+    """
+
+    __tablename__ = "conversation_tickets"
+    __table_args__ = (
+        Index(
+            "uq_conversation_tickets_one_open",
+            "conversation_id",
+            unique=True,
+            postgresql_where=text("closed_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    ticket_id: Mapped[int] = mapped_column(unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
