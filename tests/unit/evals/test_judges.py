@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+import evals.judges.judge as judge_module
 from agent.llm import ModelCallRecord, ModelRequest, ModelResponse
 from evals.judges.judge import (
     JUDGE_NAMES,
@@ -196,10 +197,48 @@ def test_each_judge_has_a_prompt_file(name: JudgeName) -> None:
 
 
 @pytest.mark.parametrize("name", JUDGE_NAMES)
-def test_prompt_hash_is_the_sha256_of_the_prompt_file(name: JudgeName) -> None:
-    expected = hashlib.sha256((PROMPTS_DIR / f"{name}.md").read_bytes()).hexdigest()
+def test_prompt_hash_is_a_sha256_hex_digest(name: JudgeName) -> None:
+    digest = prompt_sha256(name)
 
-    assert prompt_sha256(name) == expected
+    assert len(digest) == len(hashlib.sha256().hexdigest())
+    assert int(digest, 16) >= 0
+
+
+# Review fix R3: a validation is only as good as the whole prompt the judge was given, so
+# the hash covers the shared preamble as well as the judge's own prompt file.
+
+
+@pytest.mark.parametrize("name", JUDGE_NAMES)
+def test_prompt_hash_changes_when_the_shared_preamble_changes(
+    monkeypatch: pytest.MonkeyPatch, name: JudgeName
+) -> None:
+    before = prompt_sha256(name)
+
+    monkeypatch.setattr(judge_module, "PREAMBLE", judge_module.PREAMBLE + "\nOne more rule.")
+
+    assert prompt_sha256(name) != before
+
+
+@pytest.mark.parametrize("name", JUDGE_NAMES)
+def test_prompt_hash_changes_when_the_judges_prompt_file_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: JudgeName
+) -> None:
+    before = prompt_sha256(name)
+    for path in PROMPTS_DIR.glob("*.md"):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    edited = tmp_path / f"{name}.md"
+    edited.write_text(edited.read_text(encoding="utf-8") + "\nOne more rule.\n", "utf-8")
+
+    monkeypatch.setattr(judge_module, "PROMPTS_DIR", tmp_path)
+
+    assert prompt_sha256(name) != before
+
+
+def test_prompt_hash_is_not_the_hash_of_the_prompt_file_alone() -> None:
+    name = JUDGE_NAMES[0]
+    file_only = hashlib.sha256((PROMPTS_DIR / f"{name}.md").read_bytes()).hexdigest()
+
+    assert prompt_sha256(name) != file_only
 
 
 def test_prompt_hashes_differ_between_judges() -> None:

@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+import evals.judges.judge as judge_module
 import evals.validate_judges as validate_judges
 from evals.judges.judge import JUDGE_NAMES, JudgeName, prompt_sha256, validation_status
 from tests.eval_fakes import JUDGE_MODEL, RoleModel, call_main, output_lines, set_eval_env
@@ -286,6 +287,19 @@ def _write_validation(
         },
     }
     path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_validation_made_before_a_preamble_change_no_longer_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Review fix R3: the shared preamble is part of what was validated.
+    path = tmp_path / "validation.json"
+    _write_validation(path, agreed=18)
+    assert validation_status("promises", JUDGE_MODEL, path).startswith("validated")
+
+    monkeypatch.setattr(judge_module, "PREAMBLE", judge_module.PREAMBLE + "\nOne more rule.")
+
+    assert NOT_YET in validation_status("promises", JUDGE_MODEL, path)
 
 
 def test_status_without_a_validation_file_is_not_yet_validated(tmp_path: Path) -> None:
