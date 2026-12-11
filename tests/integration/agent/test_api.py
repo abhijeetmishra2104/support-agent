@@ -1,4 +1,9 @@
-"""The agent API end to end: real agent database, scripted model, fake store."""
+"""The agent API end to end: real agent database, scripted model, fake store.
+
+Since feature 05 a model outage or the round limit escalates the conversation, so those
+turns end with the hand-off message and leave a ticket in the fake store. The handoff
+itself is covered in test_handoff_api.py.
+"""
 
 from typing import Any
 
@@ -8,11 +13,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from agent.llm import ModelResponse
-from agent.loop import FAILURE_MESSAGE, LIMIT_MESSAGE
 from agent.tools.base import ORDER_NOT_FOUND
 from tests.agent_fakes import (
     FakeStore,
     ScriptedModel,
+    summary_reply,
     text_reply,
     tool_request,
     transient,
@@ -63,6 +68,12 @@ def _count(engine: Engine, table: str) -> int:
 
 def _list_orders_then(reply: str, call_id: str = "c1", **kwargs: Any) -> list[ModelResponse]:
     return [tool_request(("list_orders", {}), call_ids=[call_id], **kwargs), text_reply(reply)]
+
+
+def _handed_off() -> str:
+    from agent.loop import HANDED_OFF_MESSAGE
+
+    return HANDED_OFF_MESSAGE
 
 
 def _transcript(client: TestClient, conversation_id: int) -> dict[str, Any]:
@@ -288,28 +299,31 @@ def test_message_without_streaming_returns_the_whole_turn(
     }
 
 
-def test_three_model_failures_return_the_failure_message_not_an_error(
-    agent_client: TestClient, scripted_model: ScriptedModel
+def test_three_model_failures_return_the_hand_off_message_not_an_error(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
 ) -> None:
     scripted_model.extend([transient(), transient(), transient()])
     conversation_id = _start(agent_client)
 
     body = _turn(agent_client, conversation_id, "Where is my order?")
 
-    assert body == {"reply": FAILURE_MESSAGE, "outcome": "model_failure", "tool_calls": []}
+    assert body == {"reply": _handed_off(), "outcome": "model_failure", "tool_calls": []}
+    assert len(fake_store.tickets) == 1
 
 
-def test_tool_limit_returns_the_limit_message(
-    agent_client: TestClient, scripted_model: ScriptedModel
+def test_tool_limit_returns_the_hand_off_message(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
 ) -> None:
     scripted_model.extend(tool_request(("list_orders", {})) for _ in range(11))
+    scripted_model.extend([summary_reply()])
     conversation_id = _start(agent_client)
 
     body = _turn(agent_client, conversation_id, "Keep checking.")
 
-    assert body["reply"] == LIMIT_MESSAGE
+    assert body["reply"] == _handed_off()
     assert body["outcome"] == "tool_limit"
     assert len(body["tool_calls"]) == 10
+    assert len(fake_store.tickets) == 1
 
 
 def test_unexpected_failure_without_streaming_is_a_bare_500(
@@ -376,7 +390,7 @@ def test_streamed_reply_is_neither_cached_nor_buffered_by_proxies(
     assert response.headers["x-accel-buffering"] == "no"
 
 
-def test_three_model_failures_stream_the_failure_message(
+def test_three_model_failures_stream_the_hand_off_message(
     agent_client: TestClient, scripted_model: ScriptedModel
 ) -> None:
     scripted_model.extend([transient(), transient(), transient()])
@@ -385,7 +399,7 @@ def test_three_model_failures_stream_the_failure_message(
     response, events = _stream(agent_client, conversation_id, "Where is my order?")
 
     assert response.status_code == 200
-    assert events == [("reply", {"text": FAILURE_MESSAGE, "outcome": "model_failure"})]
+    assert events == [("reply", {"text": _handed_off(), "outcome": "model_failure"})]
 
 
 def test_unexpected_failure_while_streaming_ends_with_an_error_event(
@@ -441,7 +455,7 @@ def test_second_turn_sends_the_first_turn_to_the_model(
     ]
 
 
-def test_failure_message_is_part_of_the_next_turns_history(
+def test_hand_off_message_is_part_of_the_next_turns_history(
     agent_client: TestClient, scripted_model: ScriptedModel
 ) -> None:
     scripted_model.extend([transient(), transient(), transient(), text_reply("Back now.")])
@@ -452,7 +466,7 @@ def test_failure_message_is_part_of_the_next_turns_history(
 
     assert scripted_model.requests[-1].input == [
         {"role": "user", "content": "First?"},
-        {"role": "assistant", "content": FAILURE_MESSAGE},
+        {"role": "assistant", "content": _handed_off()},
         {"role": "user", "content": "Second?"},
     ]
 
@@ -507,6 +521,8 @@ def test_transcript_shows_the_turn_without_reasoning(
 
     assert (transcript["id"], transcript["customer_id"]) == (conversation_id, 1)
     assert "created_at" in transcript
+    assert (transcript["status"], transcript["ticket_id"]) == ("open", None)
+    assert transcript["human_replies_complete"] is True
     messages = transcript["messages"]
     assert [m["kind"] for m in messages] == ["user", "tool_call", "tool_result", "assistant"]
     user, call, result, reply = messages
@@ -527,8 +543,19 @@ def test_transcript_entries_have_the_documented_fields(
 
     messages = _transcript(agent_client, conversation_id)["messages"]
 
-    fields = {"id", "kind", "created_at", "text", "tool_name", "call_id", "arguments", "output"}
+    fields = {
+        "id",
+        "kind",
+        "created_at",
+        "text",
+        "tool_name",
+        "call_id",
+        "arguments",
+        "output",
+        "ticket_id",
+    }
     assert all(set(m) == fields for m in messages)
+    assert all(m["ticket_id"] is None for m in messages)
     assert [m["id"] for m in messages] == sorted(m["id"] for m in messages)
 
 
@@ -547,6 +574,22 @@ def test_stored_history_keeps_reasoning_items_for_replay(
         stored = list(kinds)
 
     assert stored == ["user", "reasoning", "tool_call", "tool_result", "assistant"]
+
+
+def test_transcript_has_exactly_the_documented_top_level_fields(agent_client: TestClient) -> None:
+    conversation_id = _start(agent_client)
+
+    transcript = _transcript(agent_client, conversation_id)
+
+    assert set(transcript) == {
+        "id",
+        "customer_id",
+        "created_at",
+        "status",
+        "ticket_id",
+        "human_replies_complete",
+        "messages",
+    }
 
 
 def test_new_conversation_has_an_empty_transcript(agent_client: TestClient) -> None:
