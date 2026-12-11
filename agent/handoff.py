@@ -304,10 +304,13 @@ def tool_facts(entries: Sequence[TranscriptEntry]) -> ToolFacts:
         if call is None or tool is None or tool is ESCALATE_TO_HUMAN or payload is None:
             continue
         label = _label(tool.name, call, payload)
-        if tool.writes:
-            tried.append(_attempt(label, payload))
-        else:
-            checked.append(CheckedFact(what=label, found=_found(payload)))
+        try:
+            if tool.writes:
+                tried.append(_attempt(label, payload))
+            else:
+                checked.append(CheckedFact(what=label, found=_found(payload)))
+        except ValidationError:
+            continue  # text the store would refuse; a fact less beats a lost escalation
     return ToolFacts(checked=checked[-MAX_ITEMS:], tried=tried[-MAX_ITEMS:])
 
 
@@ -413,7 +416,7 @@ def fallback_summary(request: EscalationRequest, facts: ToolFacts | None = None)
         order_id=request.order_id,
         checked=facts.checked if facts is not None else [],
         tried=facts.tried if facts is not None else [],
-        stop_reason=(f"{_FALLBACK_STOP_REASONS[request.trigger]} (reason code: {request.trigger})"),
+        stop_reason=f"{_FALLBACK_STOP_REASONS[request.trigger]} (reason: {ticket_reason(request)})",
         next_step="Read the transcript, then contact the customer.",
     )
 
@@ -576,7 +579,8 @@ class ConversationHandoff:
         self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
     ) -> EscalationResult:
         """Add a note to the open ticket, or open one. Raises StoreUnavailable, StoreNotFound
-        or StoreConflict when the store refuses, and then nothing is saved."""
+        or StoreConflict when the store refuses, and then nothing is saved; raises the
+        database error if a ticket the store opened could not be recorded (logged)."""
         reason = ticket_reason(request)
         if self.is_escalated():
             with self._sessions.begin() as session:
