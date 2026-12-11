@@ -14,6 +14,7 @@ nothing, or a customer could plant "order 50999" in their address and have it ac
 """
 
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -110,11 +111,17 @@ def _is_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+# Matching works on ASCII digits only, after _normalise has turned every other kind of digit
+# (fullwidth, superscript, circled, other scripts) into one.
 _DIGITS = re.compile(r"[0-9]+")
 # A run of three or more digits: an order number, an amount, a year, part of a phone number.
 _NUMBER = re.compile(r"[0-9]{3,}")
 # Thousands separators go first, so "$1,250.00" is read as 1250.00.
 _THOUSANDS = re.compile(r"(?<=[0-9]),(?=[0-9]{3}\b)")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# Digits split by single spaces, dots or dashes are read as one number, so "5 0 9 9 9" and
+# "5-0-9-9-9" are 50999, and "$125.00" is 12500, which an amount in cents grounds.
+_SPLIT_NUMBER = re.compile(r"[0-9]+(?:[ .-][0-9]+)+")
 # "order 7", "order #7", "order number: 7", "order ID: 7", "order_id 7", "Order-7", "ORD-7",
 # and every number of a list after the word: "orders 7 and 8", "orders 7, 8".
 _ID_WORDS = r"(?:[\s_-]*(?:number|num|no\.?|id))?"
@@ -131,8 +138,6 @@ _SPELLED_DOT = re.compile(r"(?<=\w)\s+dot\s+(?=\w)", re.I)
 # Groups of digits split by spaces, dots, dashes or brackets, seven digits or more in all.
 _PHONE = re.compile(r"\+?\(?[0-9]{2,4}\)?(?:[\s.-]\(?[0-9]{2,4}\)?){2,4}")
 _PHONE_DIGITS = 7
-# Dates and times look like phone numbers to the pattern above, so they are taken out first.
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2})?)?")
 
 
 def is_grounded(
@@ -150,9 +155,10 @@ def is_grounded(
     """
     numbers = known.numbers | {own.customer_id, *verified_order_ids}
     for raw in texts:
-        text = _THOUSANDS.sub("", raw)
+        text = _without_known_dates(_THOUSANDS.sub("", _normalise(raw)), known)
         if _has_phone(text):
             return False  # the store keeps no phone numbers, so none can be the customer's
+        text = _SPLIT_NUMBER.sub(lambda match: "".join(_DIGITS.findall(match[0])), text)
         if any(number != own.customer_id for number in _referenced(_CUSTOMER_REFERENCE, text)):
             return False
         found = {int(run) for run in _NUMBER.findall(text)}
@@ -165,6 +171,19 @@ def is_grounded(
     return True
 
 
+def _normalise(text: str) -> str:
+    """NFKC turns fullwidth, superscript and circled digits into ASCII ones; any digit of
+    another script that is left is mapped to its ASCII value too."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text)
+
+
+def _without_known_dates(text: str, known: KnownValues) -> str:
+    """Grounded dates taken out whole, so their parts are neither joined into one number
+    nor read as a phone number. An unknown date stays, and fails as a number."""
+    return _DATE.sub(lambda match: " " if match[0] in known.dates else match[0], text)
+
+
 def _referenced(pattern: re.Pattern[str], text: str) -> Iterator[int]:
     for match in pattern.finditer(text):
         for group in match.groups():
@@ -172,10 +191,9 @@ def _referenced(pattern: re.Pattern[str], text: str) -> Iterator[int]:
 
 
 def _has_phone(text: str) -> bool:
-    without_dates = _DATE.sub(" ", text)
     return any(
         len(_DIGITS.findall(match)) >= 2 and len(re.sub(r"[^0-9]", "", match)) >= _PHONE_DIGITS
-        for match in _PHONE.findall(without_dates)
+        for match in _PHONE.findall(text)
     )
 
 
