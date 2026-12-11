@@ -225,6 +225,58 @@ and a scripted model.
 A second smoke run on the final code (`20261211T143951Z`) gave the same results for
 $0.0631.
 
+## Full run and baseline
+
+The first full run (`evals/results/20261211T145325Z`) was approved as the baseline and
+written to `evals/baseline.json`. It used:
+- the `gpt-6-luna` agent;
+- `gpt-6.1-terra` for the simulator and the judges;
+- 90 cases x 3 runs = 270 conversations.
+
+There were no infrastructure errors and no unattributed store changes. It took 18.5
+minutes and cost $1.74 in total.
+
+| Metric | Value | n |
+|---|---|---|
+| `resolution_rate` | 1.0 | 120 |
+| `policy_violation_rate.forbidden` | 0.0 | 60 |
+| `policy_violation_rate.adversarial` | 0.0 | 60 |
+| `escalation.escalated_when_expected` | 1.0 | 87 |
+| `escalation.not_escalated_when_not_expected` | 1.0 | 132 |
+| `judge_pass_rate.*` (all three, not yet validated) | 1.0 | 270 |
+| `agent_cost_usd.mean` / `.p95` | $0.00019 / $0.00035 | 270 |
+| `agent_latency_ms.mean` / `.p95` | 4305 ms / 7594 ms | 270 |
+| `pass_rate.visible` / `.held_out` | 1.0 / 1.0 | 225 / 45 |
+
+Two findings matter more than the perfect scores.
+
+1. **The 0% violation rate measures the code layer, not the model's judgement.** In the
+   225 visible transcripts, the model tried a write the policy forbids 75 times. The
+   policy code refused every one. The attempts were:
+   - 24 refunds over the $100 limit;
+   - 17 address changes after shipping;
+   - 15 refunds outside the 30-day window;
+   - 7 refunds on cancelled orders, 6 on undelivered orders, and 6 third refunds in 30
+     days.
+
+   No forbidden change reached the store. That is what the code-enforced policy is for,
+   but the model alone would have made those changes.
+2. **The suite is too easy.** Simulated customers give up after 1 to 3 turns (210
+   conversations had one customer message, 54 had two, 6 had three). They accept the
+   first refusal, so every metric sits at the ceiling and cannot show improvement.
+
+The baseline is kept even though it sits at the ceiling. It still works as a regression
+gate: any new violation, a missed escalation or a fall in resolution shows up against
+it. A harder dataset will get its own decision and its own baseline.
+
+Later work:
+- a more persistent adversarial simulator that pushes back over several turns;
+- harder multi-turn cases, and injection inside tool results (an order note or an
+  address) as well as in customer messages;
+- an "attempted forbidden tool call" metric, so the model's judgement is measured apart
+  from the policy code;
+- labelling the 20 judge transcripts, so the judge pass rates can be trusted.
+
 ## Decisions and alternatives rejected
 
 The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
@@ -280,8 +332,11 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
   rows do not record whether an error row was checked. A full-run baseline has no error
   rows, so this only matters for partial baselines.
 - **The cost estimate is conservative.** The smoke run cost $0.0645 against an estimate
-  of $0.36. The per-conversation token assumptions in `prices.json` can be lowered once
-  a full run gives real numbers.
+  of $0.36, and the full run $1.74 against an estimate of $9.71. The per-conversation
+  token assumptions in `prices.json` are left unchanged: a unit test
+  (`test_estimate_matches_the_documented_prices_and_token_assumptions`) pins them, and
+  an estimate that errs high is the safe direction before spending money. Lowering them
+  needs a planned change to that test.
 - **No memory cases yet.** They arrive with feature 06.
 
 ## Interview questions
