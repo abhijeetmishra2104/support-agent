@@ -45,7 +45,10 @@ def add_reply(ticket_id: DbId, body: ReplyCreate, session: SessionDep) -> Ticket
 
 @router.post("/{ticket_id}/notes", status_code=201, responses=error_responses(404, 409, 422))
 def add_note(ticket_id: DbId, body: NoteCreate, session: SessionDep) -> TicketOut:
-    """Add a staff-only note, never shown to the customer. 409 if the ticket is closed."""
+    """Add a staff-only note, never shown to the customer.
+
+    409 `ticket_closed` if the ticket is closed, 409 `note_limit` if it already has 20 notes.
+    """
     ticket = tickets.add_note(session, ticket_id, body)
     session.commit()
     return TicketOut.model_validate(ticket)

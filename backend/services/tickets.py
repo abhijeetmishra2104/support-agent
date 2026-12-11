@@ -9,6 +9,9 @@ from backend.schemas.tickets import NoteCreate, ReplyCreate, TicketCreate, Ticke
 from backend.services.customers import require_customer
 from backend.services.orders import get_order
 
+# Each repeated escalation adds a note, so without a cap one ticket could grow forever.
+MAX_NOTES_PER_TICKET = 20
+
 
 def ticket_not_found(ticket_id: int) -> NotFound:
     return NotFound("ticket_not_found", f"Ticket {ticket_id} does not exist.")
@@ -92,12 +95,27 @@ def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
     return ticket
 
 
+def _require_note_room(session: Session, ticket: Ticket) -> None:
+    # Counted in SQL after the ticket lock is taken, so two concurrent notes cannot both
+    # see 19 and make 21.
+    count = session.scalar(
+        select(func.count()).select_from(TicketNote).where(TicketNote.ticket_id == ticket.id)
+    )
+    if (count or 0) >= MAX_NOTES_PER_TICKET:
+        raise Conflict(
+            "note_limit",
+            f"Ticket {ticket.id} already has the maximum of {MAX_NOTES_PER_TICKET} notes, so "
+            "no more can be added. The ticket is open and a person already has the case.",
+        )
+
+
 def add_note(session: Session, ticket_id: int, data: NoteCreate) -> Ticket:
     """Add a staff-only note, such as a second escalation in the same conversation."""
     # The lock stops a note and a close from interleaving, so a note never lands on a
     # ticket that was closed after the status check.
     ticket = _lock_ticket(session, ticket_id)
     _require_open(ticket, "notes")
+    _require_note_room(session, ticket)
     ticket.notes.append(TicketNote(body=data.body))
     ticket.updated_at = func.now()
     session.flush()
