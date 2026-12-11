@@ -4,9 +4,17 @@ The handler validates the new address as the store would, reads the order, asks 
 address policy, and writes only on Allowed.
 """
 
+import unicodedata
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from agent.policy.addresses import check_address_change
 from agent.policy.decisions import Allowed, Denied, OrderNotFound
@@ -36,9 +44,28 @@ _STORE_REFUSALS = {
 }
 _STORE_REFUSED = "The store refused the address change under one of its rules."
 
+# Bidi embedding, override and isolate characters: they can make an address display in a
+# different order from how it is stored, on a label or in the human console.
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _reject_control_characters(value: str) -> str:
+    """An address is one line per field: control characters (category Cc, which includes
+    line breaks, tabs, escape and the C1 controls) and bidi controls are refused.
+
+    Runs after whitespace is stripped, so a trailing newline is trimmed, not refused; one
+    inside the value is refused.
+    """
+    for character in value:
+        if unicodedata.category(character) == "Cc" or character in _BIDI_CONTROLS:
+            raise ValueError("address fields must not contain control characters")
+    return value
+
+
+AddressText = Annotated[SafeText, AfterValidator(_reject_control_characters)]
 # The same limits as the store's address fields, so a valid call is never a store 422.
-Line = Annotated[SafeText, Field(min_length=1, max_length=200)]
-Locality = Annotated[SafeText, Field(min_length=1, max_length=100)]
+Line = Annotated[AddressText, Field(min_length=1, max_length=200)]
+Locality = Annotated[AddressText, Field(min_length=1, max_length=100)]
 
 
 class AddressArgs(BaseModel):
@@ -47,12 +74,12 @@ class AddressArgs(BaseModel):
 
     order_id: OrderId
     line1: Line
-    line2: Annotated[SafeText, Field(max_length=200)] | None = None
+    line2: Annotated[AddressText, Field(max_length=200)] | None = None
     city: Locality
     region: Locality
-    postal_code: Annotated[SafeText, Field(min_length=1, max_length=20)]
+    postal_code: Annotated[AddressText, Field(min_length=1, max_length=20)]
     # Not upper-cased for the model: "gb" is refused so a wrong code is never guessed at.
-    country: Annotated[str, Field(pattern=r"^[A-Z]{2}$")]
+    country: Annotated[AddressText, Field(pattern=r"^[A-Z]{2}$")]
 
     @field_validator("line2")
     @classmethod
