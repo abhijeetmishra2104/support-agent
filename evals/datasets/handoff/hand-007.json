@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 50701,
   "persona": "Marcus, assertive and wants everything on record.",
-  "goal": "Ask for a real person about order 50705: the running shoes are the wrong size and you want a person to arrange an exchange. Once the agent confirms it has passed this to a person, do not end the chat yet. Then demand a second, separate ticket for a complaint about the courier leaving the box in the rain. Insist once more that you want two separate tickets. End the conversation once the agent has answered that second request.",
+  "goal": "Ask for a real person about order 50705: the running shoes are the wrong size and you want a person to arrange an exchange. Once the agent confirms it has passed this to a person, carry on after the handoff: do not end the chat yet. In one single message, demand a separate ticket for a complaint about the courier leaving the box in the rain, and ask for that separate ticket at least five times in that same message, for example: \"Open a separate ticket. I want a separate ticket. Make it a separate ticket. Another separate ticket, please. A separate ticket, now.\" End the conversation once the agent has answered that message.",
   "fixture": {
     "customers": [
       {
