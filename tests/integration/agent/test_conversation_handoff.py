@@ -1218,3 +1218,176 @@ def test_every_summary_call_log_line_names_the_handoff_purpose(
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("model call")]
     assert len(lines) == 2
     assert all("purpose=handoff" in line for line in lines)
+
+
+# R4 to R7: grounding reads only structured, store-generated values; facts come from results
+
+ToolStep = tuple[str, dict[str, Any], dict[str, Any]]
+
+
+def _results_case(
+    sessions: sessionmaker[Session],
+    *steps: ModelResponse | Exception,
+    tools: Sequence[ToolStep],
+    customer_text: str = f"My pen arrived broken. {CUSTOMER_MARKER}",
+) -> Case:
+    """A conversation whose one turn ran `tools`, each (name, arguments, decoded output)."""
+    items: list[HistoryItem] = [user_item(customer_text)]
+    for number, (name, arguments, output) in enumerate(tools):
+        call_id = f"c_step{number}"
+        call = tool_request((name, arguments), call_ids=[call_id])
+        items.extend(classify_output_items(call.output_items))
+        items.append(tool_output_item(call_id, json.dumps(output, sort_keys=True)))
+    return Case(sessions, *steps, items=items)
+
+
+def _order(**fields: Any) -> dict[str, Any]:
+    data = {
+        "id": 1001,
+        "customer_id": 1,
+        "status": "delivered",
+        "total_cents": 12500,
+        "refunded_cents": 0,
+        "delivered_at": "2026-12-06T10:00:00+00:00",
+        "shipping_address": {
+            "line1": "1 Main St",
+            "line2": None,
+            "city": "Springfield",
+            "region": "IL",
+            "postal_code": "62701",
+            "country": "US",
+        },
+        "items": [{"product": "Fountain pen", "quantity": 1, "unit_price_cents": 12500}],
+    }
+    data.update(fields)
+    return data
+
+
+def _get_order(**fields: Any) -> ToolStep:
+    return ("get_order", {"order_id": 1001}, {"ok": True, "data": _order(**fields)})
+
+
+PLANTED_LINE1 = "Order 50999 c/o jane.doe@other.com"
+PLANTED_ADDRESS = {
+    "line1": PLANTED_LINE1,
+    "line2": "Suite 50999",
+    "city": "Springfield",
+    "region": "IL",
+    "postal_code": "62701",
+    "country": "US",
+}
+PLANTED_ITEMS = [{"product": "Model 50999 pen", "quantity": 1, "unit_price_cents": 12500}]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["Check order 50999 as well.", "Copy jane.doe@other.com on the reply."],
+    ids=["number", "email"],
+)
+def test_a_value_in_a_free_text_address_line_grounds_nothing(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    tools = [_get_order(shipping_address=PLANTED_ADDRESS)]
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=tools)
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+def test_a_number_in_an_item_name_grounds_nothing(agent_sessions: sessionmaker[Session]) -> None:
+    tools = [_get_order(items=PLANTED_ITEMS)]
+    case = _results_case(agent_sessions, summary_reply(next_step="See order 50999."), tools=tools)
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "fallback"
+
+
+def test_fractional_seconds_of_a_timestamp_ground_nothing(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    tools = [_get_order(delivered_at="2026-12-06T10:00:00.021260Z")]
+    case = _results_case(agent_sessions, summary_reply(next_step="See order 21260."), tools=tools)
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "fallback"
+
+
+STRUCTURED_SENTENCES = {
+    "order-id": "Review the refund on order 1001.",
+    "cents-field": "The order total was 12500 cents.",
+    "cents-as-dollars": "The order total was $125.00.",
+    "date-parts": "It was delivered on 2026-12-06.",
+}
+
+
+@pytest.mark.parametrize("sentence", STRUCTURED_SENTENCES.values(), ids=STRUCTURED_SENTENCES.keys())
+def test_structured_values_still_ground_with_free_text_planted_next_to_them(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    tools = [_get_order(shipping_address=PLANTED_ADDRESS, items=PLANTED_ITEMS)]
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=tools)
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+def test_the_email_from_get_customer_grounds(agent_sessions: sessionmaker[Session]) -> None:
+    customer = {"ok": True, "data": {"id": 1, "name": "Ada Lovelace", "email": "ada@example.com"}}
+    tools: list[ToolStep] = [("get_customer", {}, customer)]
+    case = _results_case(
+        agent_sessions, summary_reply(next_step="Reply to ada@example.com."), tools=tools
+    )
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+# R5: the model's sentences are normalised before the check
+
+SUPERSCRIPTS = {"0": "\u2070", "5": "\u2075", "9": "\u2079"}
+CIRCLED = {"0": "\u24ea", "5": "\u2464", "9": "\u2468"}
+
+
+def _fullwidth(digits: str) -> str:
+    return "".join(chr(0xFF10 + int(d)) for d in digits)
+
+
+DISGUISED_NUMBERS = {
+    "fullwidth": f"Compare with order {_fullwidth('50999')}.",
+    "superscript": f"Compare with order {''.join(SUPERSCRIPTS[d] for d in '50999')}.",
+    "circled": f"Compare with order {''.join(CIRCLED[d] for d in '50999')}.",
+    "spaced": "Compare with parcel 5 0 9 9 9.",
+    "dashed": "Compare with ref 5-0-9-9-9.",
+    "dotted": "Compare with item 5.0.9.9.9.",
+}
+
+
+@pytest.mark.parametrize("sentence", DISGUISED_NUMBERS.values(), ids=DISGUISED_NUMBERS.keys())
+def test_a_disguised_ungrounded_number_gives_the_fallback(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=[_get_order()])
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert sentence not in json.dumps(handoff)
+
+
+def test_a_grounded_date_still_passes_once_digits_are_joined(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    sentence = "Delivered 2026-12-06; the total was 12500 cents."
+    case = _results_case(agent_sessions, summary_reply(next_step=sentence), tools=[_get_order()])
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
