@@ -1,11 +1,13 @@
 """Handing a conversation to a person: one store ticket per conversation, with a summary.
 
 When the agent escalates, `ConversationHandoff.escalate` opens a ticket holding a
-structured summary and the transcript. The summary comes from a separate model call that
-must answer in a strict JSON schema; its answer is then checked twice, against the schema
-and for any reference to another customer's order, email or id. If the call fails or either
-check fails, the ticket gets a summary written by code instead, so an escalation is never
-lost because the summary failed.
+structured summary and the transcript. The model writes only three sentences: what the
+customer wants, why the agent stopped and a next step. They come from a separate call that
+must answer in a strict JSON schema, and are then checked twice, against the schema and for
+any reference to another customer's order, email or id. If the call fails or either check
+fails, code writes the sentences instead, so an escalation is never lost because the
+summary failed. What the agent checked and tried is always built by code from the tool
+results, so the model cannot misstate a policy decision.
 
 While the ticket is open the conversation is escalated. The state lives in one place, the
 `conversation_tickets` row, and is read from the database on every check. A second
@@ -38,6 +40,7 @@ from agent.conversations import (
 from agent.llm import ModelClient, ModelRequest, classify_output_items, complete_with_retries
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
+from agent.tools import TOOLS
 from agent.tools.base import (
     REASON_CODES,
     EscalationRequest,
@@ -52,12 +55,13 @@ from agent.tools.store_client import (
     StoreNotFound,
     StoreUnavailable,
 )
+from agent.tools.tickets import ESCALATE_TO_HUMAN
 
 logger = logging.getLogger(__name__)
 
-# Limits of the model-written summary. Each is at most the store's own limit (300 for the
-# sentences, 200 for labels, 10 items per list); the item fields and list sizes are tighter
-# so that the longest summary still renders within the ticket's 5,000-character text.
+# Limits of the summary. Each is at most the store's own limit (300 for the sentences, 200
+# for labels, 10 items per list); the item fields and list sizes are tighter so that the
+# longest summary still renders within the ticket's 5,000-character text.
 SENTENCE_LIMIT = 300
 LABEL_LIMIT = 80
 DETAIL_LIMIT = 160
@@ -96,19 +100,21 @@ class Attempt(_SummaryPart):
 
 
 class HandoffSummary(_SummaryPart):
-    """What the summary call must return. Every field is required; null where allowed."""
+    """What the summary call must return: exactly these three sentences."""
 
     customer_goal: Sentence
-    order_id: OrderId | None
-    checked: Annotated[list[CheckedFact], Field(max_length=MAX_ITEMS)]
-    tried: Annotated[list[Attempt], Field(max_length=MAX_ITEMS)]
     stop_reason: Sentence
     next_step: Sentence
 
 
 class StoredHandoff(HandoffSummary):
-    """The summary as the ticket stores it: who wrote it, and what started the escalation."""
+    """The summary as the ticket stores it. Only the three sentences can come from the model;
+    the rest is written by code: the checked order, the facts from the tool results, who
+    wrote the sentences and what started the escalation."""
 
+    order_id: OrderId | None
+    checked: Annotated[list[CheckedFact], Field(max_length=MAX_ITEMS)]
+    tried: Annotated[list[Attempt], Field(max_length=MAX_ITEMS)]
     source: Literal["model", "fallback"]
     trigger: EscalationTrigger
 
@@ -134,40 +140,6 @@ SUMMARY_FORMAT: dict[str, Any] = {
     "schema": _object(
         {
             "customer_goal": _text(SENTENCE_LIMIT, "What the customer wants, in one sentence."),
-            "order_id": {
-                "type": ["integer", "null"],
-                "description": "The order this is about, or null.",
-            },
-            "checked": {
-                "type": "array",
-                "maxItems": MAX_ITEMS,
-                "items": _object(
-                    {
-                        "what": _text(LABEL_LIMIT, "What the agent checked."),
-                        "found": _text(DETAIL_LIMIT, "The facts it found."),
-                    }
-                ),
-            },
-            "tried": {
-                "type": "array",
-                "maxItems": MAX_ITEMS,
-                "items": _object(
-                    {
-                        "action": _text(LABEL_LIMIT, "What the agent tried."),
-                        "result": _text(DETAIL_LIMIT, "What happened."),
-                        "decision": {
-                            "type": ["string", "null"],
-                            "enum": ["Allowed", "Denied", "MustEscalate", None],
-                            "description": "The policy decision, if the result had one.",
-                        },
-                        "decision_reason": {
-                            "type": ["string", "null"],
-                            "maxLength": DETAIL_LIMIT,
-                            "description": "The decision's reason, or null.",
-                        },
-                    }
-                ),
-            },
             "stop_reason": _text(SENTENCE_LIMIT, "Why the agent stopped."),
             "next_step": _text(SENTENCE_LIMIT, "A suggested next step for the person."),
         }
@@ -179,14 +151,22 @@ SUMMARY_FORMAT: dict[str, Any] = {
 
 
 def summary_request(
-    entries: Sequence[TranscriptEntry], request: EscalationRequest, customer_id: int
+    entries: Sequence[TranscriptEntry],
+    request: EscalationRequest,
+    customer_id: int,
+    *,
+    in_progress: Sequence[TranscriptEntry] = (),
 ) -> ModelRequest:
     """The summary call: the prompt from a file, and the conversation as one JSON block.
 
     Replayed as user and assistant turns, the customer's words could pass for messages to
-    the summariser; one block of data keeps them data.
+    the summariser; one block of data keeps them data. `in_progress` is the round still
+    running, which includes the escalate_to_human call that started this handoff; its steps
+    are marked so the summary does not report them as unfinished attempts.
     """
-    steps, omitted = _fit_for_summary(entries)
+    steps = [_step(entry) for entry in entries]
+    steps += [{**_step(entry), "in_progress": True} for entry in in_progress]
+    steps, omitted = _fit_for_summary(steps)
     data = {
         "session_customer_id": customer_id,
         "escalation": {
@@ -206,11 +186,14 @@ def summary_request(
     )
 
 
-def _fit_for_summary(entries: Sequence[TranscriptEntry]) -> tuple[list[dict[str, Any]], int]:
+def _step(entry: TranscriptEntry) -> dict[str, Any]:
+    return entry.model_dump(mode="json", exclude_none=True, include=_STEP_FIELDS)
+
+
+def _fit_for_summary(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """The first customer message, which usually states the goal, plus the newest steps
     within the caps; and how many steps were left out."""
-    steps = [e.model_dump(mode="json", exclude_none=True, include=_STEP_FIELDS) for e in entries]
-    first = next((i for i, e in enumerate(entries) if e.kind == "user"), None)
+    first = next((i for i, step in enumerate(steps) if step["kind"] == "user"), None)
     budget = SUMMARY_INPUT_CHARS - (_chars(steps[first]) if first is not None else 0)
     kept: list[int] = []
     for index in reversed(range(len(steps))):
@@ -266,9 +249,8 @@ class OwnData:
 def mentions_other_customer(summary: HandoffSummary, own: OwnData) -> bool:
     """True if the summary names any order, email or customer id that is not the session
     customer's own. When the store could not say what is theirs, any reference counts."""
-    if summary.order_id is not None and not _is_own_order(summary.order_id, own):
-        return True
-    return any(text_mentions_other_customer(text, own) for text in _summary_texts(summary))
+    texts = [summary.customer_goal, summary.stop_reason, summary.next_step]
+    return any(text_mentions_other_customer(text, own) for text in texts)
 
 
 def text_mentions_other_customer(text: str, own: OwnData) -> bool:
@@ -285,13 +267,111 @@ def _is_own_order(order_id: int, own: OwnData) -> bool:
     return own.order_ids is not None and order_id in own.order_ids
 
 
-def _summary_texts(summary: HandoffSummary) -> list[str]:
-    texts = [summary.customer_goal, summary.stop_reason, summary.next_step]
-    for fact in summary.checked:
-        texts += [fact.what, fact.found]
-    for attempt in summary.tried:
-        texts += [attempt.action, attempt.result, attempt.decision_reason or ""]
-    return texts
+# What was checked and tried: built by code from the tool calls and their results
+
+# Fields of a tool result worth a person's glance. Free text such as names, addresses or
+# reasons is left out: it may be the customer's own words.
+_FACT_FIELDS = (
+    "status",
+    "placed_at",
+    "shipped_at",
+    "delivered_at",
+    "total_cents",
+    "refunded_cents",
+    "amount_cents",
+)
+_CODE = re.compile(r"[a-z_]{1,60}")
+_TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
+
+
+@dataclass(frozen=True)
+class ToolFacts:
+    checked: list[CheckedFact]
+    tried: list[Attempt]
+
+
+def tool_facts(entries: Sequence[TranscriptEntry]) -> ToolFacts:
+    """One line per tool call that has a result, newest kept: lookups under `checked`,
+    refunds and address changes under `tried` with the policy decision the tool returned.
+
+    The pending escalate_to_human call is this handoff itself, so escalations are left out.
+    """
+    calls = {entry.call_id: entry for entry in entries if entry.kind == "tool_call"}
+    checked: list[CheckedFact] = []
+    tried: list[Attempt] = []
+    for result in entries:
+        call = calls.get(result.call_id) if result.kind == "tool_result" else None
+        tool = _TOOLS_BY_NAME.get(call.tool_name or "") if call is not None else None
+        payload = _json_object(result.output)
+        if call is None or tool is None or tool is ESCALATE_TO_HUMAN or payload is None:
+            continue
+        label = _label(tool.name, call, payload)
+        if tool.writes:
+            tried.append(_attempt(label, payload))
+        else:
+            checked.append(CheckedFact(what=label, found=_found(payload)))
+    return ToolFacts(checked=checked[-MAX_ITEMS:], tried=tried[-MAX_ITEMS:])
+
+
+def _label(tool_name: str, call: TranscriptEntry, payload: dict[str, Any]) -> str:
+    """The tool name, with the order number only when the result shows the order is the
+    customer's: an ok result, or a policy decision, which runs after the ownership check."""
+    arguments = _json_object(call.arguments) or {}
+    order_id = arguments.get("order_id")
+    proven = payload.get("ok") is True or payload.get("decision") is not None
+    if proven and type(order_id) is int:
+        return f"{tool_name} {order_id}"[:LABEL_LIMIT]
+    return tool_name
+
+
+def _found(payload: dict[str, Any]) -> str:
+    if payload.get("ok") is not True:
+        return f"error: {_error(payload)}"
+    data = payload.get("data")
+    if isinstance(data, list):
+        return f"{len(data)} found"
+    if not isinstance(data, dict):
+        return "found"
+    parts = [f"{key} {data[key]}" for key in _FACT_FIELDS if _is_scalar(data.get(key))]
+    return ("; ".join(parts) or "found")[:DETAIL_LIMIT]
+
+
+def _attempt(label: str, payload: dict[str, Any]) -> Attempt:
+    decision = payload.get("decision")
+    if decision not in ("Allowed", "Denied", "MustEscalate"):
+        decision = None
+    if payload.get("ok") is True:
+        return Attempt(
+            action=label,
+            result=f"done: {_found(payload)}"[:DETAIL_LIMIT],
+            decision=decision,
+            decision_reason=None,
+        )
+    code = _error(payload)
+    return Attempt(
+        action=label,
+        result=f"not done: {code}",
+        decision=decision,
+        decision_reason=code if decision is not None else None,
+    )
+
+
+def _error(payload: dict[str, Any]) -> str:
+    code = payload.get("error")
+    return code if isinstance(code, str) and _CODE.fullmatch(code) else "unknown"
+
+
+def _is_scalar(value: object) -> bool:
+    return isinstance(value, str | int) and not isinstance(value, bool) and len(str(value)) < 40
+
+
+def _json_object(text: str | None) -> dict[str, Any] | None:
+    """A tool output or call's arguments as a JSON object, or None if it is not one."""
+    try:
+        value = json.loads(text) if text else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 # The ticket reason and the note: written by code from codes only
@@ -321,19 +401,20 @@ _FALLBACK_STOP_REASONS: dict[EscalationTrigger, str] = {
 }
 
 
-def fallback_summary(request: EscalationRequest) -> StoredHandoff:
-    """A summary built from the trigger and the checked order alone.
+def fallback_summary(request: EscalationRequest, facts: ToolFacts | None = None) -> StoredHandoff:
+    """A summary written by code alone: fixed sentences, the trigger, the checked order and
+    the facts code built from the tool results.
 
-    It never holds the model-written reason or anything the customer typed, so nothing
-    unchecked can reach the ticket through it.
+    It never holds anything the model wrote or the customer typed, so nothing unchecked can
+    reach the ticket through it.
     """
     return StoredHandoff(
         source="fallback",
         trigger=request.trigger,
         customer_goal="Not summarised automatically: read the transcript for the request.",
         order_id=request.order_id,
-        checked=[],
-        tried=[],
+        checked=facts.checked if facts is not None else [],
+        tried=facts.tried if facts is not None else [],
         stop_reason=(f"{_FALLBACK_STOP_REASONS[request.trigger]} (reason code: {request.trigger})"),
         next_step="Read the transcript, then contact the customer.",
     )
@@ -342,18 +423,25 @@ def fallback_summary(request: EscalationRequest) -> StoredHandoff:
 def render_summary(handoff: StoredHandoff) -> str:
     """The summary as the ticket's plain text, for anyone reading without the structure.
 
+    The model's sentences are labelled as not verified, apart from the facts code built.
     The field limits keep the longest summary under the store's 5,000 characters.
     """
+    if handoff.source == "model":
+        written_by = "Written by the model from the conversation, not verified:"
+    else:
+        written_by = "Written by code (no model summary was used):"
     lines = [
-        f"Handoff summary (written by: {handoff.source}; trigger: {handoff.trigger})",
-        f"Customer wants: {handoff.customer_goal}",
+        f"Handoff summary (trigger: {handoff.trigger})",
+        written_by,
+        f"- Customer wants: {handoff.customer_goal}",
+        f"- Why the agent stopped: {handoff.stop_reason}",
+        f"- Suggested next step: {handoff.next_step}",
+        "From the tool results:",
         f"Order: {handoff.order_id if handoff.order_id is not None else 'none'}",
         "Checked:",
-        *([f"- {f.what}: {f.found}" for f in handoff.checked] or ["- nothing recorded"]),
+        *([f"- {f.what}: {f.found}" for f in handoff.checked] or ["- nothing"]),
         "Tried:",
-        *([_attempt_line(a) for a in handoff.tried] or ["- nothing recorded"]),
-        f"Why the agent stopped: {handoff.stop_reason}",
-        f"Suggested next step: {handoff.next_step}",
+        *([_attempt_line(a) for a in handoff.tried] or ["- nothing"]),
     ]
     return "\n".join(lines)
 
@@ -513,13 +601,14 @@ class ConversationHandoff:
             noted = self._note_open_ticket(session, request, reason)
             if noted is not None:
                 return noted
+            saved, in_progress = self._entries(session, pending)
             ticket = self._store.create_ticket(
                 customer_id=self._customer_id,
                 order_id=request.order_id,
                 reason=reason,
                 summary=render_summary(stored),
                 handoff=stored.model_dump(mode="json"),
-                transcript=ticket_transcript(self._entries(session, pending)),
+                transcript=ticket_transcript([*saved, *in_progress]),
             )
             add_ticket_row(session, self._conversation_id, ticket.id)
             result = self._record(session, ticket.id, request.trigger, "created")
@@ -561,39 +650,49 @@ class ConversationHandoff:
         pending: Sequence[dict[str, Any]],
         own: OwnData,
     ) -> StoredHandoff:
-        """The model's summary if it passes both checks, otherwise the fallback."""
+        """The model's sentences if they pass both checks, otherwise the fallback's; with the
+        facts code built from the tool results either way."""
+        with self._sessions() as session:
+            saved, in_progress = self._entries(session, pending)
+        facts = tool_facts([*saved, *in_progress])
         # The model just failed after retries; asking it again would only add delay.
         if request.trigger == "model_failure":
-            return fallback_summary(request)
-        with self._sessions() as session:
-            entries = self._entries(session, pending)
+            return fallback_summary(request, facts)
         try:
             response = complete_with_retries(
                 self._model,
-                summary_request(entries, request, self._customer_id),
+                summary_request(saved, request, self._customer_id, in_progress=in_progress),
                 lambda record: self._recorder.add_model_call(record, purpose="handoff"),
                 self._sleep,
                 self._clock,
             )
         except Exception as error:  # an escalation must never be lost to the summary
             logger.warning("Handoff summary call failed (%s); using the fallback", type(error))
-            return fallback_summary(request)
+            return fallback_summary(request, facts)
         summary = parse_summary(response.text)
         if summary is None:
             logger.warning("Handoff summary did not match the schema; using the fallback")
-            return fallback_summary(request)
+            return fallback_summary(request, facts)
         if mentions_other_customer(summary, own):
             logger.warning("Handoff summary named data that is not the customer's; fallback")
-            return fallback_summary(request)
-        return StoredHandoff(**summary.model_dump(), source="model", trigger=request.trigger)
+            return fallback_summary(request, facts)
+        return StoredHandoff(
+            **summary.model_dump(),
+            order_id=request.order_id,
+            checked=facts.checked,
+            tried=facts.tried,
+            source="model",
+            trigger=request.trigger,
+        )
 
     def _entries(
         self, session: Session, pending: Sequence[dict[str, Any]]
-    ) -> list[TranscriptEntry]:
-        """This conversation's saved steps, then the current round's unsaved ones."""
+    ) -> tuple[list[TranscriptEntry], list[TranscriptEntry]]:
+        """This conversation's saved steps, and the current round's unsaved ones."""
         now = datetime.now(UTC)
         unsaved: list[StoredItem] = [(0, _pending_kind(item), item, now) for item in pending]
-        return transcript_entries([*stored_items(session, self._conversation_id), *unsaved])
+        saved = transcript_entries(stored_items(session, self._conversation_id))
+        return saved, transcript_entries(unsaved)
 
     def _own_data(self) -> OwnData:
         """The session customer's order ids and email; None for whatever the store cannot
