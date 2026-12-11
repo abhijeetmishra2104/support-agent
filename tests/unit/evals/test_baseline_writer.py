@@ -205,6 +205,7 @@ def test_a_rerun_compared_with_its_own_baseline_is_not_a_regression(
     written = _write(monkeypatch, tmp_path, fakes.results_dir())
 
     rerun = _install(monkeypatch, tmp_path / "second")
+    rerun.baseline_path.parent.mkdir(parents=True, exist_ok=True)
     rerun.baseline_path.write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
     code = call_main(run.main, ["--subset", "smoke", "--yes", "--parallel", "1"])
 
