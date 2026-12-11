@@ -99,6 +99,8 @@ def test_create_ticket_returns_201_with_an_open_ticket(
     assert body["summary"] == ticket_body()["summary"]
     assert body["transcript"] == TRANSCRIPT
     assert body["replies"] == []
+    assert body["handoff"] is None
+    assert body["notes"] == []
     assert body["closed_at"] is None
     assert parse_time(body["updated_at"]) >= parse_time(body["created_at"])
 
@@ -193,7 +195,8 @@ def test_get_ticket_returns_the_ticket_with_replies_oldest_first(
         for r in fixture["ticket_replies"]
         if r["ticket_id"] == 1
     ]
-    assert normalise_times(response.json()) == normalise_times({**ticket, "replies": replies})
+    expected = {**ticket, "handoff": None, "replies": replies, "notes": []}
+    assert normalise_times(response.json()) == normalise_times(expected)
 
 
 def test_unknown_ticket_returns_404(client: TestClient, fixture: dict[str, Any]) -> None:

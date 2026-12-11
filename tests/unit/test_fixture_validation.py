@@ -16,6 +16,7 @@ from tests.integration.factories import (
     FixtureBuilder,
     address_fields,
     days_before_base,
+    handoff_summary,
 )
 
 PLACED = days_before_base(10)
@@ -30,6 +31,7 @@ FRESH_IDS: dict[str, int] = {
     "refunds": 2,
     "tickets": 3,
     "ticket_replies": 2,
+    "ticket_notes": 2,
 }
 EXISTING_IDS: dict[str, int] = {
     "customers": 1,
@@ -39,6 +41,7 @@ EXISTING_IDS: dict[str, int] = {
     "refunds": 1,
     "tickets": 1,
     "ticket_replies": 1,
+    "ticket_notes": 1,
 }
 
 
@@ -55,6 +58,7 @@ def valid_fixture() -> dict[str, Any]:
         .ticket(1, 1, order_id=1001)
         .ticket(2, 2, status="closed")
         .reply(1, 1, "We are looking into it.")
+        .note(1, 1, "Escalated again (model_requested): customer_asked")
         .build()
     )
 
@@ -112,12 +116,18 @@ def extra_row(table: str, row_id: int) -> dict[str, Any]:
             "body": "Following up.",
             "created_at": DELIVERED,
         },
+        "ticket_notes": {
+            "id": row_id,
+            "ticket_id": 1,
+            "body": "Escalated again (round_limit): round_limit",
+            "created_at": DELIVERED,
+        },
     }
     return rows[table]
 
 
 def add_row(data: dict[str, Any], table: str, row: dict[str, Any]) -> None:
-    data[table].append(row)
+    data.setdefault(table, []).append(row)
     if table == "orders":
         # An order needs an item; give it one with an id no other row uses.
         item = extra_row("order_items", 900)
@@ -240,6 +250,7 @@ def test_repeated_email_is_rejected() -> None:
         ("tickets", "customer_id", 99),
         ("tickets", "order_id", 9999),
         ("ticket_replies", "ticket_id", 99),
+        ("ticket_notes", "ticket_id", 99),
     ],
 )
 def test_unresolved_reference_is_rejected(table: str, field: str, missing_id: int) -> None:
@@ -370,6 +381,7 @@ def test_unknown_ticket_status_is_rejected() -> None:
         ("refunds", "created_at"),
         ("tickets", "created_at"),
         ("ticket_replies", "created_at"),
+        ("ticket_notes", "created_at"),
     ],
 )
 def test_naive_timestamp_is_rejected(table: str, field: str) -> None:
@@ -407,5 +419,60 @@ def test_negative_unit_price_is_rejected() -> None:
 def test_non_positive_refund_amount_is_rejected(amount: int) -> None:
     data = valid_fixture()
     data["refunds"][0]["amount_cents"] = amount
+
+    assert_rejected(data)
+
+
+# The structured handoff summary on a fixture ticket (feature 05)
+
+
+def test_ticket_with_a_valid_handoff_is_accepted() -> None:
+    data = valid_fixture()
+    data["tickets"][0]["handoff"] = handoff_summary()
+
+    fixture = accepted(data)
+
+    dumped = fixture.model_dump(mode="json")
+    assert dumped["tickets"][0]["handoff"] == handoff_summary()
+
+
+def test_ticket_without_a_handoff_has_none() -> None:
+    fixture = accepted(valid_fixture())
+
+    assert fixture.model_dump()["tickets"][0]["handoff"] is None
+
+
+@pytest.mark.parametrize(
+    "handoff",
+    [
+        handoff_summary(priority="high"),
+        {k: v for k, v in handoff_summary().items() if k != "next_step"},
+        handoff_summary(trigger="customer_asked"),
+        handoff_summary(customer_goal="x" * 301),
+        handoff_summary(checked=handoff_summary()["checked"] * 11),
+        "a plain string",
+    ],
+    ids=["extra-key", "missing-field", "unknown-trigger", "goal-301", "eleven-checked", "string"],
+)
+def test_ticket_with_an_invalid_handoff_is_rejected(handoff: Any) -> None:
+    data = valid_fixture()
+    data["tickets"][0]["handoff"] = handoff
+
+    assert_rejected(data)
+
+
+def test_notes_on_another_tickets_id_are_accepted() -> None:
+    data = valid_fixture()
+    note = extra_row("ticket_notes", FRESH_IDS["ticket_notes"])
+    note["ticket_id"] = 2  # the closed ticket: loading history, not adding a note
+    add_row(data, "ticket_notes", note)
+
+    accepted(data)
+
+
+@pytest.mark.parametrize("body", ["", "x" * 5001])
+def test_note_with_a_body_outside_1_to_5000_characters_is_rejected(body: str) -> None:
+    data = valid_fixture()
+    data["ticket_notes"][0]["body"] = body
 
     assert_rejected(data)

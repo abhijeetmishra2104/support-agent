@@ -104,7 +104,16 @@ def clean_db(migrated_engine: Engine) -> None:
     with migrated_engine.begin() as connection:
         # A leaked open transaction would make TRUNCATE wait forever; fail fast instead.
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        connection.execute(text(f"TRUNCATE {', '.join(STORE_TABLES)} RESTART IDENTITY CASCADE"))
+        # Only tables the migrations made. Tests can name a table before its migration
+        # exists; truncating it here would stop every integration test, not only the
+        # tests about that table. test_migrations checks every table is created.
+        existing = set(
+            connection.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            ).scalars()
+        )
+        tables = [table for table in STORE_TABLES if table in existing]
+        connection.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture
