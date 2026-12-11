@@ -553,9 +553,13 @@ def test_transcript_entries_have_the_documented_fields(
         "arguments",
         "output",
         "ticket_id",
+        "trigger",
+        "action",
     }
     assert all(set(m) == fields for m in messages)
+    # No escalation here, so no entry carries a ticket, a trigger or an action.
     assert all(m["ticket_id"] is None for m in messages)
+    assert all(m["trigger"] is None and m["action"] is None for m in messages)
     assert [m["id"] for m in messages] == sorted(m["id"] for m in messages)
 
 
