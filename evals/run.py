@@ -484,7 +484,12 @@ class _RunContext:
         # A fallback summary is fixed text written by code, so only a model-written one
         # is worth grading.
         if attempt.handoff is not None and _handoff_source(attempt.handoff) == "model":
-            summary = SummaryJudgeInput(case.customer_id, attempt.turns, attempt.handoff)
+            summary = SummaryJudgeInput(
+                session_customer_id=case.customer_id,
+                store_facts=facts,
+                transcript=attempt.turns,
+                handoff=attempt.handoff,
+            )
             verdicts["summary"] = judge_summary(summary, self.model, log)
         attempt.verdicts = verdicts
 
