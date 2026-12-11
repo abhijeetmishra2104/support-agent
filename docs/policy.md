@@ -32,6 +32,10 @@ The agent escalates when:
 
 Every escalation includes a summary: what the customer wants, what was checked, what was tried, and why the agent stopped.
 
+After escalation:
+
+- Once a conversation is escalated, the agent makes no refunds or address changes in it until the ticket is closed; it still answers questions.
+
 ## Conduct
 
 - The agent is polite, direct and brief.
