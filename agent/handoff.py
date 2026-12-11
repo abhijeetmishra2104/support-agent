@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.conversations import (
@@ -616,31 +617,66 @@ class ConversationHandoff:
     ) -> EscalationResult:
         """Open a ticket with the conversation locked, so that a concurrent escalation waits
         and then notes this one's ticket. If another escalation opened one while the summary
-        was being written, that ticket is noted instead."""
-        with self._sessions.begin() as session:
-            lock_conversation(session, self._conversation_id)
-            noted = self._note_open_ticket(session, request, reason)
-            if noted is not None:
-                return noted
-            saved, in_progress = self._entries(session, pending)
-            ticket = self._store.create_ticket(
-                customer_id=self._customer_id,
-                order_id=request.order_id,
-                reason=reason,
-                summary=render_summary(stored),
-                handoff=stored.model_dump(mode="json"),
-                transcript=ticket_transcript([*saved, *in_progress]),
-            )
-            add_ticket_row(session, self._conversation_id, ticket.id)
-            result = self._record(session, ticket.id, request.trigger, "created")
+        was being written, that ticket is noted instead.
+
+        If the store opened the ticket but saving its row fails, the row is tried once more,
+        since a ticket the conversation does not know about would leave writes unblocked.
+        """
+        ticket_id: int | None = None
+        try:
+            with self._sessions.begin() as session:
+                lock_conversation(session, self._conversation_id)
+                noted = self._note_open_ticket(session, request, reason)
+                if noted is not None:
+                    return noted
+                saved, in_progress = self._entries(session, pending)
+                ticket_id = self._store.create_ticket(
+                    customer_id=self._customer_id,
+                    order_id=request.order_id,
+                    reason=reason,
+                    summary=render_summary(stored),
+                    handoff=stored.model_dump(mode="json"),
+                    transcript=ticket_transcript([*saved, *in_progress]),
+                ).id
+                result = self._save_ticket(session, ticket_id, request.trigger)
+        except SQLAlchemyError:
+            if ticket_id is None:
+                raise
+            result = self._save_ticket_again(ticket_id, request.trigger)
         logger.info(
             "Conversation %d escalated (%s): ticket %d, summary by %s",
             self._conversation_id,
             request.trigger,
-            ticket.id,
+            result.ticket_id,
             stored.source,
         )
         return result
+
+    def _save_ticket(
+        self, session: Session, ticket_id: int, trigger: EscalationTrigger
+    ) -> EscalationResult:
+        """The open-ticket row, which makes the conversation escalated, and its handoff
+        entry, saved together."""
+        add_ticket_row(session, self._conversation_id, ticket_id)
+        return self._record(session, ticket_id, trigger, "created")
+
+    def _save_ticket_again(self, ticket_id: int, trigger: EscalationTrigger) -> EscalationResult:
+        """The second and last try at saving a ticket the store has already opened. If it
+        fails too, the ticket id is logged as an error for someone to link by hand, with no
+        customer text, and the error is raised."""
+        try:
+            with self._sessions.begin() as session:
+                lock_conversation(session, self._conversation_id)
+                return self._save_ticket(session, ticket_id, trigger)
+        except SQLAlchemyError as error:
+            logger.error(
+                "Store ticket %d was opened for conversation %d but could not be recorded "
+                "(%s); the conversation is not marked escalated",
+                ticket_id,
+                self._conversation_id,
+                type(error).__name__,
+            )
+            raise
 
     def _record(
         self,
