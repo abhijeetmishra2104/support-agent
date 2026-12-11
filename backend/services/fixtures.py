@@ -65,13 +65,13 @@ def load_fixture(session: Session, fixture: StoreFixture) -> LoadResult:
 def _ids_used_so_far(session: Session) -> dict[str, int]:
     """The highest id each never-reused table's sequence has handed out or been moved past.
 
-    The table is locked first: a concurrent insert takes its id from the sequence only
-    after getting its own lock on the table, so no id can be handed out between this read
-    and the TRUNCATE.
+    Every store table is locked first: a concurrent insert takes its id from the sequence
+    only after getting its own lock on the table, so no id can be handed out between this
+    read and the TRUNCATE.
     """
+    _lock_all(session)
     used: dict[str, int] = {}
     for table in NEVER_REUSED_IDS:
-        session.execute(text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
         sequence = session.execute(
             text(f"SELECT pg_get_serial_sequence('{table}', 'id')")
         ).scalar_one()
@@ -83,6 +83,14 @@ def _ids_used_so_far(session: Session) -> dict[str, int]:
         # both for a sequence that never handed out an id and after setval(..., false).
         used[table] = last_value if is_called else last_value - 1
     return used
+
+
+def _lock_all(session: Session) -> None:
+    # One statement, in the TRUNCATE's order (parents first), the order a ticket creation
+    # takes its locks in too. Locking tickets alone first would hold it while waiting for
+    # customers, which a ticket creation holding customers and waiting for tickets would
+    # turn into a deadlock.
+    session.execute(text(f"LOCK TABLE {', '.join(STORE_TABLES)} IN ACCESS EXCLUSIVE MODE"))
 
 
 def _truncate_all(session: Session) -> None:
