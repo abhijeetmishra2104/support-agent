@@ -4,10 +4,9 @@ The fields mirror the store's response bodies. Unknown fields are dropped, so a 
 store adds later never reaches the model until it is listed here on purpose.
 """
 
-from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 OrderStatus = Literal["placed", "shipped", "delivered", "cancelled"]
 
@@ -44,9 +43,11 @@ class OrderSummaryView(View):
     id: int
     customer_id: int
     status: OrderStatus
-    placed_at: datetime
-    shipped_at: datetime | None
-    delivered_at: datetime | None
+    # Aware times only: a time with no zone could be read as any zone and move a refund
+    # across the 30-day line, so the store answering one counts as a broken answer.
+    placed_at: AwareDatetime
+    shipped_at: AwareDatetime | None
+    delivered_at: AwareDatetime | None
     total_cents: int
     refunded_cents: int
 
@@ -63,7 +64,7 @@ class RefundView(View):
     order_id: int
     amount_cents: int
     approved_by: Literal["agent", "human"]
-    created_at: datetime
+    created_at: AwareDatetime
 
 
 class TicketView(View):
@@ -71,4 +72,4 @@ class TicketView(View):
     customer_id: int
     order_id: int | None
     status: Literal["open", "closed"]
-    created_at: datetime
+    created_at: AwareDatetime
