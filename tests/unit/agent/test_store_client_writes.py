@@ -105,6 +105,8 @@ def test_store_client_exposes_no_generic_write_method() -> None:
         "create_refund",
         "change_shipping_address",
         "create_ticket",
+        "add_ticket_note",
+        "get_ticket",
     }
 
 
@@ -284,33 +286,177 @@ def test_change_shipping_address_without_an_allowed_decision_raises_before_any_r
     assert store.requests == []
 
 
-def test_create_ticket_posts_customer_order_reason_and_summary() -> None:
+HANDOFF: dict[str, Any] = {
+    "source": "fallback",
+    "trigger": "model_requested",
+    "customer_goal": "The customer asked for help that needs a person.",
+    "order_id": None,
+    "checked": [],
+    "tried": [],
+    "stop_reason": "The agent escalated the conversation.",
+    "next_step": "Read the transcript and contact the customer.",
+}
+TRANSCRIPT: list[dict[str, Any]] = [
+    {"kind": "user", "text": "I want a person."},
+    {"kind": "tool_call", "tool_name": "escalate_to_human", "arguments": "{}"},
+]
+
+
+def _create_ticket(client: StoreClient, order_id: int | None = 1001, **overrides: Any) -> Any:
+    fields: dict[str, Any] = {
+        "customer_id": 1,
+        "order_id": order_id,
+        "reason": "x",
+        "summary": "y",
+        "handoff": HANDOFF,
+        "transcript": TRANSCRIPT,
+        **overrides,
+    }
+    return client.create_ticket(**fields)
+
+
+def test_create_ticket_posts_customer_order_reason_summary_handoff_and_transcript() -> None:
     store = default_store()
 
-    ticket = store_client(store.transport).create_ticket(
-        customer_id=1, order_id=1001, reason="refund_above_agent_limit", summary="Wants $150."
+    ticket = _create_ticket(
+        store_client(store.transport), reason="refund_above_agent_limit", summary="Wants $150."
     )
 
     assert (ticket.customer_id, ticket.order_id, ticket.status) == (1, 1001, "open")
     [write] = store.writes
     assert (write.method, write.path) == ("POST", "/tickets")
-    assert {k: write.body[k] for k in ("customer_id", "order_id", "reason", "summary")} == {
+    assert write.body == {
         "customer_id": 1,
         "order_id": 1001,
         "reason": "refund_above_agent_limit",
         "summary": "Wants $150.",
+        "handoff": HANDOFF,
+        "transcript": TRANSCRIPT,
     }
 
 
 def test_create_ticket_without_an_order() -> None:
     store = default_store()
 
-    ticket = store_client(store.transport).create_ticket(
-        customer_id=1, order_id=None, reason="customer_asked_for_human", summary="Wants a person."
-    )
+    ticket = _create_ticket(store_client(store.transport), order_id=None)
 
     assert ticket.order_id is None
     assert [w.body["order_id"] for w in store.writes] == [None]
+
+
+# Notes on a ticket, and reading a ticket back
+
+
+def _store_with_ticket(customer_id: int = 1) -> tuple[FakeStore, int]:
+    store = default_store()
+    ticket = _create_ticket(store_client(store.transport), order_id=None, customer_id=customer_id)
+    store.calls.clear()
+    store.requests.clear()
+    return store, ticket.id
+
+
+def test_add_ticket_note_posts_the_body_to_the_tickets_notes() -> None:
+    store, ticket_id = _store_with_ticket()
+
+    ticket = store_client(store.transport).add_ticket_note(
+        ticket_id, body="Escalated again (model_requested): asked again"
+    )
+
+    assert (ticket.id, ticket.status) == (ticket_id, "open")
+    assert store.writes == [
+        RecordedRequest(
+            "POST",
+            f"/tickets/{ticket_id}/notes",
+            {"body": "Escalated again (model_requested): asked again"},
+        )
+    ]
+    assert [n["body"] for n in store.ticket(ticket_id)["notes"]] == [
+        "Escalated again (model_requested): asked again"
+    ]
+
+
+def test_add_ticket_note_on_a_closed_ticket_raises_ticket_closed() -> None:
+    store, ticket_id = _store_with_ticket()
+    store.close_ticket(ticket_id)
+
+    with pytest.raises(StoreConflict) as raised:
+        store_client(store.transport).add_ticket_note(ticket_id, body="again")
+
+    assert raised.value.code == "ticket_closed"
+
+
+def test_add_ticket_note_on_a_missing_ticket_raises_not_found() -> None:
+    with pytest.raises(StoreNotFound):
+        store_client(default_store().transport).add_ticket_note(999, body="again")
+
+
+def test_add_ticket_note_answered_200_is_unavailable() -> None:
+    store, ticket_id = _store_with_ticket()
+
+    with pytest.raises(StoreUnavailable):
+        store_client(_with_write_status(store, 200)).add_ticket_note(ticket_id, body="again")
+
+
+@pytest.mark.parametrize("kind", get_args(UnavailableKind))
+def test_add_ticket_note_to_an_unavailable_store_raises_unavailable(kind: UnavailableKind) -> None:
+    with pytest.raises(StoreUnavailable) as raised:
+        store_client(unavailable_transport(kind)).add_ticket_note(1, body="again")
+
+    assert TRANSPORT_ERROR_DETAIL not in str(raised.value)
+
+
+def test_get_ticket_returns_the_ticket_with_its_replies_oldest_first() -> None:
+    store, ticket_id = _store_with_ticket()
+    store.add_reply(ticket_id, "We are looking into it.", at=FAKE_NOW - timedelta(hours=2))
+    store.add_reply(ticket_id, "Refund approved.", at=FAKE_NOW - timedelta(hours=1))
+
+    ticket = store_client(store.transport).get_ticket(ticket_id, owner_id=1)
+
+    assert (ticket.id, ticket.customer_id, ticket.status) == (ticket_id, 1, "open")
+    assert [r.body for r in ticket.replies] == ["We are looking into it.", "Refund approved."]
+    assert ticket.replies[0].created_at == FAKE_NOW - timedelta(hours=2)
+    assert store.requests == [f"/tickets/{ticket_id}"]
+
+
+def test_get_ticket_shows_a_closed_ticket_as_closed() -> None:
+    store, ticket_id = _store_with_ticket()
+    store.close_ticket(ticket_id)
+
+    assert store_client(store.transport).get_ticket(ticket_id, owner_id=1).status == "closed"
+
+
+def test_get_ticket_of_another_customer_is_not_found() -> None:
+    store, ticket_id = _store_with_ticket(customer_id=2)
+
+    with pytest.raises(StoreNotFound):
+        store_client(store.transport).get_ticket(ticket_id, owner_id=1)
+
+
+def test_get_ticket_of_another_customer_is_not_found_even_when_its_body_is_broken() -> None:
+    transport = _answering(200, {"id": 5, "customer_id": 2, "replies": "not a list"})
+
+    with pytest.raises(StoreNotFound):
+        store_client(transport).get_ticket(5, owner_id=1)
+
+
+def test_get_ticket_that_does_not_exist_is_not_found() -> None:
+    with pytest.raises(StoreNotFound):
+        store_client(default_store().transport).get_ticket(999, owner_id=1)
+
+
+def test_get_ticket_with_a_reply_time_without_a_time_zone_is_unavailable() -> None:
+    store, ticket_id = _store_with_ticket()
+    reply = store.add_reply(ticket_id, "Hello.")
+    reply["created_at"] = _naive(0)
+
+    with pytest.raises(StoreUnavailable):
+        store_client(store.transport).get_ticket(ticket_id, owner_id=1)
+
+
+@pytest.mark.parametrize("kind", get_args(UnavailableKind))
+def test_get_ticket_from_an_unavailable_store_raises_unavailable(kind: UnavailableKind) -> None:
+    with pytest.raises(StoreUnavailable):
+        store_client(unavailable_transport(kind)).get_ticket(1, owner_id=1)
 
 
 # How the store's answers to a write are read
@@ -321,7 +467,7 @@ WRITES: dict[str, Callable[[StoreClient], object]] = {
         1001, amount_cents=4000, reason="x", allowed=_refund_allowed()
     ),
     "address": lambda c: c.change_shipping_address(1001, NEW_ADDRESS, allowed=_address_allowed()),
-    "ticket": lambda c: c.create_ticket(customer_id=1, order_id=1001, reason="x", summary="y"),
+    "ticket": lambda c: _create_ticket(c),
 }
 KNOWN_CONFLICTS = {
     "refund": ["order_cancelled", "order_fully_refunded", "refund_exceeds_remaining"],
@@ -456,6 +602,4 @@ def test_created_ticket_with_a_time_without_a_time_zone_is_unavailable() -> None
     }
 
     with pytest.raises(StoreUnavailable):
-        store_client(_answering(201, ticket)).create_ticket(
-            customer_id=1, order_id=None, reason="asked", summary="Wants a person."
-        )
+        _create_ticket(store_client(_answering(201, ticket)), order_id=None)
