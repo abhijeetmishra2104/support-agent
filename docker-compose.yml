@@ -54,5 +54,40 @@ services:
       retries: 12
       start_period: 10s
 
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    # Retries a database hiccup during migration. A missing model name or key also exits
+    # the container, and it keeps restarting until they are set.
+    restart: on-failure
+    # Explicit variables instead of env_file: .env, so the agent gets only what it needs.
+    # Compose fills AGENT_MODEL and OPENAI_API_KEY from the shell or from .env.
+    environment:
+      # The least-privilege `agent` role (see docker/postgres/initdb): it owns the agent
+      # database and cannot connect to the store's.
+      AGENT_DATABASE_URL: postgresql+psycopg://agent:agent@db:5432/agent
+      BACKEND_URL: http://backend:8000
+      AGENT_MODEL: ${AGENT_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      # The slim image has no curl, so the check uses Python's standard library.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
 volumes:
   pgdata:
