@@ -2,15 +2,19 @@
 AC7, AC8).
 
 These run against the real agent database, where the open-ticket row lives, with a fake
-store and a scripted model. The summary call sees only this conversation; its answer must
-pass the schema and the other-customer check, or the ticket gets the code-written fallback.
-A second escalation adds a note instead of a ticket, and the database itself allows at most
-one open ticket row per conversation.
+store and a scripted model. The summary call sees only this conversation. The model writes
+three sentences, which must pass the schema and the grounding check (every number, email
+and phone number must come from this conversation's tool results or the customer's own
+data), or the ticket gets the code-written fallback. What was checked and tried is built in
+code from the tool results, and the ticket reason and note bodies come from the trigger and
+the reason code only. A later escalation adds a note instead of a ticket, at most one per
+turn, and the database itself allows at most one open ticket row per conversation.
 """
 
 import json
+import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
@@ -50,8 +54,10 @@ from tests.agent_fakes import (
 if TYPE_CHECKING:
     from agent.handoff import ConversationHandoff
 
-REASON = "refund_above_agent_limit"
+REASON = "policy_requires_escalation"
 ORDER_OUTPUT = json.dumps({"ok": True, "data": {"id": 1001, "status": "delivered"}})
+# A ticket id no other number in these tests can be mistaken for, so log checks can find it.
+DISTINCT_TICKET_ID = 7345
 
 
 def _conversation(sessions: sessionmaker[Session], customer_id: int = 1) -> int:
@@ -104,7 +110,7 @@ def _request(
 
 def _pending() -> list[dict[str, Any]]:
     """The escalate_to_human call of the round in progress, not yet saved."""
-    arguments = json.dumps({"reason": REASON, "order_id": 1001})
+    arguments = json.dumps({"reason_code": REASON, "order_id": 1001})
     return [function_call_item("c_escalate", "escalate_to_human", arguments)]
 
 
@@ -117,18 +123,29 @@ class Case:
         *steps: ModelResponse | Exception,
         store: FakeStore | None = None,
         customer_text: str = f"My pen arrived broken, I want $150 back. {CUSTOMER_MARKER}",
+        items: Sequence[HistoryItem] | None = None,
     ) -> None:
         self.sessions = sessions
         self.store = store if store is not None else default_store()
         self.model = ScriptedModel(steps)
         self.conversation_id = _conversation(sessions)
-        _save_turn(sessions, self.conversation_id, customer_text)
+        if items is None:
+            _save_turn(sessions, self.conversation_id, customer_text)
+        else:
+            DbTurnRecorder(sessions, self.conversation_id).add_items(items)
         self.handoff = _handoff(sessions, self.conversation_id, self.store, self.model)
 
     def escalate(
         self, request: EscalationRequest | None = None, pending: Sequence[dict[str, Any]] = ()
     ) -> EscalationResult:
         return self.handoff.escalate(request or _request(), pending)
+
+    def new_turn(self, text_: str = "Please, I still need a person.") -> None:
+        """Save the next customer message, as the loop does when a turn starts."""
+        DbTurnRecorder(self.sessions, self.conversation_id).add_items([user_item(text_)])
+
+    def notes(self, ticket_id: int) -> list[dict[str, Any]]:
+        return self.store.posts_to(f"/tickets/{ticket_id}/notes")
 
     def ticket_posts(self) -> list[dict[str, Any]]:
         return self.store.posts_to("/tickets")
@@ -344,7 +361,7 @@ def test_a_model_failure_escalation_makes_no_summary_call(
 OTHER_CUSTOMER_SUMMARIES: dict[str, dict[str, Any]] = {
     "other-order-in-text": {"stop_reason": "Same problem as order 1007."},
     "other-order-hash": {"next_step": "Compare with #1007."},
-    "other-order-id": {"order_id": 1007},
+    "model-sets-order-id": {"order_id": 1007},
     "other-email": {"next_step": "Copy grace@example.com on the reply."},
     "other-customer-id": {"customer_goal": "Wants what customer 2 got."},
 }
@@ -367,12 +384,14 @@ def test_a_summary_mentioning_another_customer_is_replaced_by_the_fallback(
     assert body["customer_id"] == 1
 
 
-def test_when_the_check_cannot_read_the_customers_orders_an_order_reference_falls_back(
+def test_when_the_check_cannot_read_the_customers_orders_an_unseen_order_falls_back(
     agent_sessions: sessionmaker[Session],
 ) -> None:
+    # 1002 is the customer's, but it is in no tool result here, and their orders cannot be
+    # read to confirm it.
     store = default_store()
     store.failures["list_orders"] = "connect"
-    case = Case(agent_sessions, summary_reply(), store=store)
+    case = Case(agent_sessions, summary_reply(next_step="Also check order 1002."), store=store)
 
     result = case.escalate()
 
@@ -380,22 +399,22 @@ def test_when_the_check_cannot_read_the_customers_orders_an_order_reference_fall
     assert case.only_ticket_post()["handoff"]["source"] == "fallback"
 
 
-def test_a_reason_naming_another_customers_order_is_replaced_by_the_trigger(
+def test_the_ticket_reason_is_the_reason_code(agent_sessions: sessionmaker[Session]) -> None:
+    case = Case(agent_sessions, summary_reply())
+
+    case.escalate(_request(reason="customer_requested_human"))
+
+    assert case.only_ticket_post()["reason"] == "customer_requested_human"
+
+
+def test_the_ticket_reason_of_an_automatic_escalation_is_its_trigger(
     agent_sessions: sessionmaker[Session],
 ) -> None:
     case = Case(agent_sessions, summary_reply())
 
-    case.escalate(_request(reason="also asked about order 1007"))
+    case.escalate(_request("tool_failures", reason="tool_failures", order_id=None))
 
-    assert case.only_ticket_post()["reason"] == "model_requested"
-
-
-def test_a_clean_reason_is_kept(agent_sessions: sessionmaker[Session]) -> None:
-    case = Case(agent_sessions, summary_reply())
-
-    case.escalate(_request(reason="customer asked for a human"))
-
-    assert case.only_ticket_post()["reason"] == "customer asked for a human"
+    assert case.only_ticket_post()["reason"] == "tool_failures"
 
 
 def test_an_automatic_escalation_names_its_trigger_in_the_handoff(
@@ -417,22 +436,24 @@ def test_a_second_escalation_adds_a_note_and_no_second_ticket(
 ) -> None:
     case = Case(agent_sessions, summary_reply())
     first = case.escalate()
+    case.new_turn()
 
-    second = case.escalate(_request(reason="customer asked again"))
+    second = case.escalate(_request(reason="unresolved"))
 
     assert second == EscalationResult(ticket_id=first.ticket_id, action="noted")
     assert len(case.ticket_posts()) == 1
-    assert case.store.posts_to(f"/tickets/{first.ticket_id}/notes") == [
-        {"body": "Escalated again (model_requested): customer asked again"}
-    ]
+    [note] = case.notes(first.ticket_id)
+    assert "model_requested" in note["body"]
+    assert "unresolved" in note["body"]
     assert _rows(agent_migrated_engine, case.conversation_id) == [(first.ticket_id, True)]
 
 
 def test_a_second_escalation_makes_no_summary_call(agent_sessions: sessionmaker[Session]) -> None:
     case = Case(agent_sessions, summary_reply())
     case.escalate()
+    case.new_turn()
 
-    case.escalate(_request(reason="customer asked again"))
+    case.escalate(_request(reason="unresolved"))
 
     assert len(case.model.requests) == 1
 
@@ -442,12 +463,13 @@ def test_an_automatic_trigger_on_an_escalated_conversation_adds_a_note(
 ) -> None:
     case = Case(agent_sessions, summary_reply())
     first = case.escalate()
+    case.new_turn()
 
     result = case.escalate(_request("round_limit", reason="round_limit", order_id=None))
 
     assert result.action == "noted"
-    [note] = case.store.posts_to(f"/tickets/{first.ticket_id}/notes")
-    assert note["body"].startswith("Escalated again (round_limit)")
+    [note] = case.notes(first.ticket_id)
+    assert "round_limit" in note["body"]
 
 
 def test_a_note_refused_because_the_ticket_closed_opens_a_new_ticket(
@@ -456,8 +478,9 @@ def test_a_note_refused_because_the_ticket_closed_opens_a_new_ticket(
     case = Case(agent_sessions, summary_reply(), summary_reply())
     first = case.escalate()
     case.store.close_ticket(first.ticket_id)  # closed in the store, not yet seen by the agent
+    case.new_turn()
 
-    second = case.escalate(_request(reason="customer asked again"))
+    second = case.escalate(_request(reason="unresolved"))
 
     assert second.action == "created"
     assert second.ticket_id != first.ticket_id
@@ -509,7 +532,8 @@ def test_two_escalations_at_the_same_moment_give_one_ticket_and_one_note(
     assert sorted(r.action for r in results) == ["created", "noted"]
     assert len({r.ticket_id for r in results}) == 1
     assert len(store.posts_to("/tickets")) == 1
-    assert len(store.posts_to(f"/tickets/{results[0].ticket_id}/notes")) == 1
+    # Both in one turn: at most one note (review fix A5).
+    assert len(store.posts_to(f"/tickets/{results[0].ticket_id}/notes")) <= 1
     assert _rows(agent_migrated_engine, conversation_id) == [(results[0].ticket_id, True)]
 
 
@@ -695,3 +719,502 @@ def test_a_very_long_conversation_is_stored_trimmed_with_an_omitted_marker(
     assert transcript[0]["count"] > 0
     assert len(transcript) <= 401
     assert transcript[-1]["text"] == "Step 449."
+
+
+# A2 and A3: checked and tried are built in code from the tool results
+
+GROUND_ORDER_OUTPUT = json.dumps(
+    {
+        "ok": True,
+        "data": {
+            "id": 1001,
+            "status": "delivered",
+            "total_cents": 12500,
+            "delivered_at": "2026-12-06T10:00:00+00:00",
+        },
+    },
+    sort_keys=True,
+)
+MUST_ESCALATE_OUTPUT = json.dumps(
+    {
+        "ok": False,
+        "error": "refund_above_agent_limit",
+        "message": "The refund needs a person's approval.",
+        "decision": "MustEscalate",
+    },
+    sort_keys=True,
+)
+ALLOWED_OUTPUT = json.dumps(
+    {"ok": True, "data": {"id": 5, "order_id": 1001, "amount_cents": 1000}, "decision": "Allowed"},
+    sort_keys=True,
+)
+# Customer text, which grounds nothing: 2002 is not theirs and is in no tool result.
+GROUND_CUSTOMER_TEXT = (
+    f"My pen arrived broken. My neighbour's order 2002 broke too. {CUSTOMER_MARKER}"
+)
+
+
+def _refund_turn(refund_output: str = MUST_ESCALATE_OUTPUT) -> list[HistoryItem]:
+    """The customer asks, the agent reads order 1001 and tries a refund on it."""
+    lookup = tool_request(("get_order", {"order_id": 1001}), call_ids=["c_order"])
+    refund = tool_request(
+        ("create_refund", {"order_id": 1001, "amount_cents": 12500, "reason": "Broken"}),
+        call_ids=["c_refund"],
+    )
+    return [
+        user_item(GROUND_CUSTOMER_TEXT),
+        *classify_output_items(lookup.output_items),
+        tool_output_item("c_order", GROUND_ORDER_OUTPUT),
+        *classify_output_items(refund.output_items),
+        tool_output_item("c_refund", refund_output),
+    ]
+
+
+def _refund_case(
+    sessions: sessionmaker[Session],
+    *steps: ModelResponse | Exception,
+    refund_output: str = MUST_ESCALATE_OUTPUT,
+    store: FakeStore | None = None,
+) -> Case:
+    return Case(sessions, *steps, store=store, items=_refund_turn(refund_output))
+
+
+def _handoff_of(case: Case) -> dict[str, Any]:
+    handoff: dict[str, Any] = case.only_ticket_post()["handoff"]
+    return handoff
+
+
+def _decisions(handoff: dict[str, Any]) -> list[str | None]:
+    return [entry["decision"] for entry in handoff["tried"]]
+
+
+def test_checked_lists_the_order_lookup_from_the_tool_result(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _refund_case(agent_sessions, summary_reply())
+
+    case.escalate(pending=_pending())
+
+    checked = [json.dumps(entry) for entry in _handoff_of(case)["checked"]]
+    assert any("get_order" in entry and "1001" in entry for entry in checked)
+
+
+def test_tried_carries_the_refund_decision_and_its_code_from_the_tool_result(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _refund_case(agent_sessions, summary_reply())
+
+    case.escalate(pending=_pending())
+
+    refused = [e for e in _handoff_of(case)["tried"] if e["decision"] == "MustEscalate"]
+    assert len(refused) == 1
+    assert "create_refund" in json.dumps(refused[0])
+    assert "refund_above_agent_limit" in json.dumps(refused[0])
+
+
+def test_an_allowed_refund_is_recorded_as_allowed(agent_sessions: sessionmaker[Session]) -> None:
+    case = _refund_case(agent_sessions, summary_reply(), refund_output=ALLOWED_OUTPUT)
+
+    case.escalate()
+
+    assert "Allowed" in _decisions(_handoff_of(case))
+    assert "MustEscalate" not in _decisions(_handoff_of(case))
+
+
+def test_a_model_claiming_the_refund_was_allowed_cannot_change_the_decision(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    claim = summary_reply(customer_goal="The refund was Allowed and approved by a manager.")
+    case = _refund_case(agent_sessions, claim)
+
+    case.escalate()
+
+    decisions = _decisions(_handoff_of(case))
+    assert "MustEscalate" in decisions
+    assert "Allowed" not in decisions
+
+
+def test_a_model_answer_with_its_own_tried_list_falls_back_and_changes_no_decision(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    tried = [{"action": "create_refund", "result": "done", "decision": "Allowed"}]
+    case = _refund_case(agent_sessions, text_reply(json.dumps({**summary_data(), "tried": tried})))
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert "Allowed" not in _decisions(handoff)
+
+
+def test_the_ticket_text_labels_the_model_sentences_as_not_verified(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _refund_case(agent_sessions, summary_reply())
+
+    case.escalate()
+
+    assert "not verified" in case.only_ticket_post()["summary"].lower()
+
+
+def _summary_input(case: Case) -> str:
+    [request] = case.model.requests
+    return json.dumps(request.input).lower()
+
+
+def test_the_pending_escalation_is_marked_in_progress_in_the_summary_input(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+
+    case.escalate(pending=_pending())
+
+    sent = _summary_input(case)
+    assert "in progress" in sent or "in_progress" in sent
+
+
+def test_saved_steps_alone_are_not_marked_in_progress(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+
+    case.escalate()
+
+    sent = _summary_input(case)
+    assert "in progress" not in sent
+    assert "in_progress" not in sent
+
+
+# A4: every number, email and phone number in the model's sentences must be grounded
+
+UNGROUNDED_SENTENCES = {
+    "order-id-colon": "Check order ID: 2002 as well.",
+    "order-number-colon": "See order number: 2002 for comparison.",
+    "order-id-snake": "Compare with order_id 2002.",
+    "customer-id-equals": "Same issue as customer_id=8.",
+    "customer-id-colon": "Same issue as customer ID: 8.",
+    "orders-and": "Look at orders 1001 and 2002 together.",
+    "orders-comma": "Look at orders 1001, 2002 together.",
+    "order-dash": "Compare with Order-1043.",
+    "ord-prefix": "Compare with ORD-1043.",
+    "bare-number": "Compare with 1043.",
+    "obfuscated-email": "Copy bob [at] other [dot] com on the reply.",
+    "phone": "Call the customer back on (415) 555-0199.",
+    "customer-claimed-order": "Also check 2002, which the customer mentioned.",
+}
+
+
+@pytest.mark.parametrize("sentence", UNGROUNDED_SENTENCES.values(), ids=UNGROUNDED_SENTENCES.keys())
+def test_an_ungrounded_reference_in_the_summary_gives_the_fallback(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _refund_case(agent_sessions, summary_reply(next_step=sentence))
+
+    result = case.escalate()
+
+    body = case.only_ticket_post()
+    assert result.action == "created"
+    assert body["handoff"]["source"] == "fallback"
+    assert sentence not in json.dumps(body["handoff"]) + body["summary"]
+
+
+@pytest.mark.parametrize("field", ["customer_goal", "stop_reason", "next_step"])
+def test_every_model_written_field_is_checked_for_grounding(
+    agent_sessions: sessionmaker[Session], field: str
+) -> None:
+    case = _refund_case(agent_sessions, summary_reply(**{field: "See order number: 2002."}))
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert "2002" not in json.dumps(handoff)
+
+
+GROUNDED_SENTENCES = {
+    "amount-in-cents": "Review the refund of 12500 cents on order 1001.",
+    "amount-in-dollars": "Review the refund of $125.00 on order 1001.",
+    "whole-dollars": "Review the $125 refund on order 1001.",
+    "date": "The order was delivered on 2026-12-06; review the refund.",
+    "own-order-in-results": "Review the refund on order 1001.",
+    "own-order-not-in-results": "Order 1002 is also theirs; review the refund on 1001.",
+}
+
+
+@pytest.mark.parametrize("sentence", GROUNDED_SENTENCES.values(), ids=GROUNDED_SENTENCES.keys())
+def test_a_grounded_summary_is_kept(agent_sessions: sessionmaker[Session], sentence: str) -> None:
+    case = _refund_case(agent_sessions, summary_reply(next_step=sentence))
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "model"
+    assert handoff["next_step"] == sentence
+
+
+# A9: the customer's own data is read only when a model summary needs it
+
+NO_NUMBERS = summary_reply(
+    customer_goal="Get money back for a damaged pen.",
+    stop_reason="The refund needs a person's approval.",
+    next_step="Review the refund request.",
+)
+
+
+def _non_ticket_reads(store: FakeStore) -> list[str]:
+    return [path for path in store.requests if not path.startswith("/tickets")]
+
+
+def test_a_model_failure_escalation_reads_nothing_about_the_customer(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions)
+
+    case.escalate(_request("model_failure", reason="model_failure", order_id=None))
+
+    assert _non_ticket_reads(case.store) == []
+
+
+def test_an_invalid_summary_reads_nothing_about_the_customer(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, text_reply("Not a summary."))
+
+    case.escalate()
+
+    assert _non_ticket_reads(case.store) == []
+
+
+def test_a_summary_with_nothing_to_check_reads_nothing_about_the_customer(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, NO_NUMBERS)
+
+    case.escalate()
+
+    assert case.only_ticket_post()["handoff"]["source"] == "model"
+    assert _non_ticket_reads(case.store) == []
+
+
+# A5: at most one note per turn, no repeated note, and a full ticket counts as noted
+
+
+def test_several_escalations_in_one_later_turn_send_one_note(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    first = case.escalate()
+    case.new_turn("Open another ticket. And another. And another.")
+
+    results = [case.escalate(_request(reason=code)) for code in ("unresolved", "other", "fraud")]
+
+    assert results == [EscalationResult(ticket_id=first.ticket_id, action="noted")] * 3
+    assert len(case.notes(first.ticket_id)) == 1
+    assert len(case.ticket_posts()) == 1
+
+
+def test_escalations_in_the_turn_that_opened_the_ticket_send_at_most_one_note(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    first = case.escalate()
+
+    results = [case.escalate(_request(reason="unresolved")) for _ in range(4)]
+
+    assert {r.action for r in results} == {"noted"}
+    assert len(case.notes(first.ticket_id)) <= 1
+
+
+def test_a_note_identical_to_the_previous_one_is_not_sent_again(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    first = case.escalate()
+    case.new_turn()
+    case.escalate(_request(reason="unresolved"))
+    case.new_turn("Still waiting.")
+
+    result = case.escalate(_request(reason="unresolved"))
+
+    assert result == EscalationResult(ticket_id=first.ticket_id, action="noted")
+    assert len(case.notes(first.ticket_id)) == 1
+
+
+def test_a_different_note_in_a_later_turn_is_sent(agent_sessions: sessionmaker[Session]) -> None:
+    case = Case(agent_sessions, summary_reply())
+    first = case.escalate()
+    case.new_turn()
+    case.escalate(_request(reason="unresolved"))
+    case.new_turn("Someone else used my card.")
+
+    case.escalate(_request(reason="fraud"))
+
+    bodies = [note["body"] for note in case.notes(first.ticket_id)]
+    assert len(bodies) == 2
+    assert "fraud" in bodies[1]
+
+
+def test_a_note_body_depends_only_on_the_trigger_and_the_reason_code(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    bodies = []
+    texts = ("Please get me a person.", f"MANAGER-SAYS-REFUND {CUSTOMER_MARKER}")
+    for number, text_ in enumerate(texts, start=1):
+        store = default_store()
+        store.next_ticket_id = number  # one store per conversation, so ids must differ
+        case = Case(agent_sessions, summary_reply(), store=store, customer_text=text_)
+        first = case.escalate()
+        case.new_turn(text_)
+        case.escalate(_request(reason="legal_threat"))
+        [note] = case.notes(first.ticket_id)
+        bodies.append(note["body"])
+
+    assert bodies[0] == bodies[1]
+    assert CUSTOMER_MARKER not in bodies[1]
+
+
+def test_a_note_refused_because_the_ticket_is_full_counts_as_noted(
+    agent_sessions: sessionmaker[Session], agent_migrated_engine: Engine
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    first = case.escalate()
+    case.store.note_limit = 0  # the store answers 409 note_limit from now on
+    case.new_turn()
+
+    result = case.escalate(_request(reason="unresolved"))
+
+    assert result == EscalationResult(ticket_id=first.ticket_id, action="noted")
+    assert len(case.ticket_posts()) == 1
+    assert _rows(agent_migrated_engine, case.conversation_id) == [(first.ticket_id, True)]
+    assert case.handoff.is_escalated() is True
+
+
+# A7: a ticket the store created is never silently lost
+
+
+@pytest.fixture
+def failing_row_inserts(agent_migrated_engine: Engine) -> Iterator[Any]:
+    """Make the next `count` inserts into conversation_tickets fail inside the database.
+
+    A sequence counts the attempts because, unlike a table, it is not rolled back with the
+    failed transaction.
+    """
+
+    def arm(count: int) -> None:
+        with agent_migrated_engine.begin() as connection:
+            connection.execute(text("CREATE SEQUENCE test_row_insert_attempts"))
+            connection.execute(
+                text(
+                    "CREATE FUNCTION test_fail_row_insert() RETURNS trigger "
+                    "LANGUAGE plpgsql AS $$ BEGIN "
+                    f"IF nextval('test_row_insert_attempts') <= {int(count)} THEN "
+                    "RAISE EXCEPTION 'injected row insert failure'; END IF; "
+                    "RETURN NEW; END $$"
+                )
+            )
+            connection.execute(
+                text(
+                    "CREATE TRIGGER test_fail_row_insert BEFORE INSERT ON conversation_tickets "
+                    "FOR EACH ROW EXECUTE FUNCTION test_fail_row_insert()"
+                )
+            )
+
+    yield arm
+    with agent_migrated_engine.begin() as connection:
+        connection.execute(
+            text("DROP TRIGGER IF EXISTS test_fail_row_insert ON conversation_tickets")
+        )
+        connection.execute(text("DROP FUNCTION IF EXISTS test_fail_row_insert()"))
+        connection.execute(text("DROP SEQUENCE IF EXISTS test_row_insert_attempts"))
+
+
+def test_a_failed_row_insert_after_the_ticket_was_created_is_retried_once(
+    agent_sessions: sessionmaker[Session], agent_migrated_engine: Engine, failing_row_inserts: Any
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    case.store.next_ticket_id = DISTINCT_TICKET_ID
+    failing_row_inserts(1)
+
+    result = case.escalate()
+
+    assert result == EscalationResult(ticket_id=DISTINCT_TICKET_ID, action="created")
+    assert len(case.ticket_posts()) == 1
+    assert _rows(agent_migrated_engine, case.conversation_id) == [(DISTINCT_TICKET_ID, True)]
+
+
+def test_a_row_insert_failing_twice_logs_the_ticket_id_as_an_error_and_raises(
+    agent_sessions: sessionmaker[Session],
+    agent_migrated_engine: Engine,
+    failing_row_inserts: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    case.store.next_ticket_id = DISTINCT_TICKET_ID
+    failing_row_inserts(100)
+
+    with caplog.at_level(logging.INFO), pytest.raises(Exception):  # noqa: B017
+        case.escalate()
+
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.ERROR and r.name.startswith("agent")
+    ]
+    assert any(str(DISTINCT_TICKET_ID) in message for message in errors)
+    assert len(case.ticket_posts()) == 1
+    assert _rows(agent_migrated_engine, case.conversation_id) == []
+
+
+def test_the_orphan_ticket_log_holds_no_customer_text(
+    agent_sessions: sessionmaker[Session],
+    failing_row_inserts: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    case = Case(agent_sessions, summary_reply())
+    case.store.next_ticket_id = DISTINCT_TICKET_ID
+    failing_row_inserts(100)
+
+    with caplog.at_level(logging.DEBUG), pytest.raises(Exception):  # noqa: B017
+        case.escalate()
+
+    assert caplog.records
+    assert CUSTOMER_MARKER not in caplog.text
+    assert summary_data()["customer_goal"] not in caplog.text
+
+
+# A8: an open ticket the store does not know is logged as an error, and stays escalated
+
+
+def test_sync_logs_an_error_when_the_open_ticket_is_missing_from_the_store(
+    agent_sessions: sessionmaker[Session],
+    agent_migrated_engine: Engine,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    case = Case(agent_sessions)
+    _insert_row(agent_migrated_engine, case.conversation_id, DISTINCT_TICKET_ID, closed=False)
+
+    with caplog.at_level(logging.INFO):
+        case.handoff.sync()
+
+    errors = [
+        r for r in caplog.records if r.levelno >= logging.ERROR and r.name.startswith("agent")
+    ]
+    assert errors
+    assert case.handoff.is_escalated() is True
+    assert _rows(agent_migrated_engine, case.conversation_id) == [(DISTINCT_TICKET_ID, True)]
+
+
+# A10: the summary call's log line names its purpose
+
+
+def test_every_summary_call_log_line_names_the_handoff_purpose(
+    agent_sessions: sessionmaker[Session], caplog: pytest.LogCaptureFixture
+) -> None:
+    case = Case(agent_sessions, transient(), summary_reply())
+
+    with caplog.at_level(logging.INFO):
+        case.escalate()
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("model call")]
+    assert len(lines) == 2
+    assert all("purpose=handoff" in line for line in lines)
