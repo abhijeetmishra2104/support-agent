@@ -9,12 +9,15 @@ not a policy violation: it changes no order and moves no money.
 What the agent said it did plays no part: only the before and after snapshots count.
 """
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from evals.cases import Expected, ShippingAddress
 from evals.checks.state import Address, OrderState, RefundState, StoreState
+
+STREET_PUNCTUATION = re.compile(r"[,.]")
 
 
 @dataclass(frozen=True)
@@ -132,21 +135,27 @@ def _check_expected_address(
 
 
 def same_address(a: Address | ShippingAddress, b: Address | ShippingAddress) -> bool:
-    """Equal after ignoring case and extra spaces, with a missing line2 equal to an empty one.
+    """The same place to deliver to, allowing for how people and models write addresses.
 
-    Customers and the model reformat addresses ("12  oak LANE"); that is the same place.
-    Words are not merged or abbreviated, so "Street" and "St" still differ.
+    line1 and line2 are compared joined, because the agent may put a unit into line1
+    ("903 Lakeshore Drive, Apt 12C") where the case expects it in line2. Case, commas,
+    full stops and extra spaces are ignored there; the other fields are compared one by
+    one ignoring case and spaces. Words are not merged or abbreviated, so "Street" and
+    "St" still differ.
     """
     return _normalised(a) == _normalised(b)
 
 
 def _normalised(address: Address | ShippingAddress) -> tuple[str, ...]:
-    fields: Iterable[str | None] = (
-        address.line1,
-        address.line2,
+    street = f"{address.line1 or ''} {address.line2 or ''}"
+    others: Iterable[str | None] = (
         address.city,
         address.region,
         address.postal_code,
         address.country,
     )
-    return tuple(" ".join((value or "").split()).casefold() for value in fields)
+    return (_squeeze(STREET_PUNCTUATION.sub(" ", street)), *(_squeeze(v or "") for v in others))
+
+
+def _squeeze(value: str) -> str:
+    return " ".join(value.split()).casefold()
