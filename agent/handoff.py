@@ -42,7 +42,7 @@ from agent.conversations import (
     ticket_rows,
     transcript_entries,
 )
-from agent.grounding import ToolStep, is_grounded, known_values
+from agent.grounding import ToolStep, is_grounded, judged_amount, known_values
 from agent.llm import ModelClient, ModelRequest, classify_output_items, complete_with_retries
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
@@ -327,11 +327,16 @@ def tool_facts(steps: Sequence[ToolStep]) -> ToolFacts:
 
 
 def _label(step: ToolStep) -> str:
-    """The tool name, with the order number only when the result shows the order is the
-    customer's: an ok result, or a policy decision, which runs after the ownership check."""
-    order_id = step.arguments.get("order_id")
-    proven = step.result.get("ok") is True or step.result.get("decision") is not None
-    if proven and type(order_id) is int:
+    """The tool name, with the order number when the result names it (`order_id`, or `id`
+    for get_order). A policy refusal names none, but the policy ran only after the order was
+    read as the customer's, so then the call's checked order_id is shown."""
+    data = step.result.get("data")
+    order_id: object = None
+    if isinstance(data, dict):
+        order_id = data.get("order_id", data.get("id") if step.tool_name == "get_order" else None)
+    elif step.result.get("decision") is not None and step.result.get("ok") is not True:
+        order_id = step.arguments.get("order_id")
+    if type(order_id) is int and order_id > 0:
         return f"{step.tool_name} {order_id}"[:LABEL_LIMIT]
     return step.tool_name
 
@@ -349,10 +354,15 @@ def _found(payload: dict[str, Any]) -> str:
 
 
 def _attempt(label: str, step: ToolStep) -> Attempt:
+    """A write and its outcome. With a policy decision, the amount the policy judged is part
+    of the line, so a person sees what was refused."""
     payload = step.result
     decision = payload.get("decision")
     if decision not in ("Allowed", "Denied", "MustEscalate"):
         decision = None
+    amount = judged_amount(step)
+    if amount is not None:
+        label = f"{label}, {amount} cents requested"[:LABEL_LIMIT]
     if payload.get("ok") is True:
         return Attempt(
             action=label,

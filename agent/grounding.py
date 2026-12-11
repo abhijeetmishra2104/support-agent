@@ -63,7 +63,9 @@ _ID_KEYS = frozenset({"id", "order_id", "customer_id"})
 def known_values(steps: Sequence[ToolStep]) -> KnownValues:
     """The values the store generated in these steps, found by walking each result's JSON.
 
-    An amount in cents also counts in whole dollars, so 12500 grounds "$125".
+    An amount in cents also counts in whole dollars, so 12500 grounds "$125". When a write
+    got a policy decision, the amount the policy judged counts too: the decision was made on
+    exactly that validated amount, after the ownership check.
     """
     numbers: set[int] = set()
     dates: set[str] = set()
@@ -78,7 +80,18 @@ def known_values(steps: Sequence[ToolStep]) -> KnownValues:
                 _add_timestamp(value, numbers, dates)
             elif key == "email" and step.tool_name == "get_customer" and isinstance(value, str):
                 emails.add(value.casefold())
+        judged = judged_amount(step)
+        if judged is not None:
+            numbers.update({judged, judged // 100})
     return KnownValues(frozenset(numbers), frozenset(dates), frozenset(emails))
+
+
+def judged_amount(step: ToolStep) -> int | None:
+    """The amount in cents a policy decision was made on, or None if the step has none."""
+    amount = step.arguments.get("amount_cents")
+    if step.result.get("decision") is None or not _is_int(amount) or amount <= 0:
+        return None
+    return amount
 
 
 def _pairs(value: object) -> Iterator[tuple[str, Any]]:
