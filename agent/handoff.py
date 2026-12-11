@@ -4,9 +4,9 @@ When the agent escalates, `ConversationHandoff.escalate` opens a ticket holding 
 structured summary and the transcript. The model writes only three sentences: what the
 customer wants, why the agent stopped and a next step. They come from a separate call that
 must answer in a strict JSON schema, and are then checked twice, against the schema and for
-any reference to another customer's order, email or id. If the call fails or either check
-fails, code writes the sentences instead, so an escalation is never lost because the
-summary failed. What the agent checked and tried is always built by code from the tool
+grounding (agent/grounding.py): every number, email and phone number in them must come from
+the tool results or the customer's own data. If the call fails or either check fails, code
+writes the sentences instead, so an escalation is never lost because the summary failed. What the agent checked and tried is always built by code from the tool
 results, so the model cannot misstate a policy decision.
 
 While the ticket is open the conversation is escalated. The state lives in one place, the
@@ -18,6 +18,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
@@ -37,6 +38,7 @@ from agent.conversations import (
     ticket_rows,
     transcript_entries,
 )
+from agent.grounding import is_grounded
 from agent.llm import ModelClient, ModelRequest, classify_output_items, complete_with_retries
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
@@ -228,43 +230,35 @@ def parse_summary(text: str) -> HandoffSummary | None:
         return None
 
 
-# The other-customer check
-
-_REFERENCE_PREFIX = r"[\s:]*(?:(?:number|no\.?|id)\s*)?#?\s*(\d+)"
-_ORDER_REFERENCE = re.compile(rf"\borders?\b{_REFERENCE_PREFIX}|#\s*(\d+)", re.IGNORECASE)
-_CUSTOMER_REFERENCE = re.compile(rf"\bcustomers?\b{_REFERENCE_PREFIX}", re.IGNORECASE)
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# The customer's own data, for the grounding check
 
 
-@dataclass(frozen=True)
-class OwnData:
-    """What the check compares against: the session customer's orders and email, or None
-    for each that the store could not give."""
+class StoreOwnData:
+    """The session customer's order ids and email, each read from the store the first time
+    the grounding check asks for it, and None if the store cannot give it, which makes the
+    check refuse whatever needed it."""
 
-    customer_id: int
-    order_ids: frozenset[int] | None
-    email: str | None
+    def __init__(self, store: StoreClient, customer_id: int) -> None:
+        self._store = store
+        self.customer_id = customer_id
+        self._order_ids: frozenset[int] | None = None
+        self._email: str | None = None
+        self._read: set[str] = set()
 
+    def order_ids(self) -> frozenset[int] | None:
+        if "orders" not in self._read:
+            self._read.add("orders")
+            with suppress(StoreUnavailable, StoreNotFound):
+                orders = self._store.list_orders(self.customer_id)
+                self._order_ids = frozenset(order.id for order in orders)
+        return self._order_ids
 
-def mentions_other_customer(summary: HandoffSummary, own: OwnData) -> bool:
-    """True if the summary names any order, email or customer id that is not the session
-    customer's own. When the store could not say what is theirs, any reference counts."""
-    texts = [summary.customer_goal, summary.stop_reason, summary.next_step]
-    return any(text_mentions_other_customer(text, own) for text in texts)
-
-
-def text_mentions_other_customer(text: str, own: OwnData) -> bool:
-    for groups in _ORDER_REFERENCE.findall(text):
-        if not _is_own_order(int(groups[0] or groups[1]), own):
-            return True
-    for email in _EMAIL.findall(text):
-        if own.email is None or email.casefold() != own.email.casefold():
-            return True
-    return any(int(number) != own.customer_id for number in _CUSTOMER_REFERENCE.findall(text))
-
-
-def _is_own_order(order_id: int, own: OwnData) -> bool:
-    return own.order_ids is not None and order_id in own.order_ids
+    def email(self) -> str | None:
+        if "email" not in self._read:
+            self._read.add("email")
+            with suppress(StoreUnavailable, StoreNotFound):
+                self._email = self._store.get_customer(self.customer_id).email
+        return self._email
 
 
 # What was checked and tried: built by code from the tool calls and their results
@@ -560,7 +554,6 @@ class ConversationHandoff:
     ) -> EscalationResult:
         """Add a note to the open ticket, or open one. Raises StoreUnavailable, StoreNotFound
         or StoreConflict when the store refuses, and then nothing is saved."""
-        own = self._own_data()
         reason = ticket_reason(request)
         if self.is_escalated():
             with self._sessions.begin() as session:
@@ -570,7 +563,7 @@ class ConversationHandoff:
                 return noted
             # A person closed the ticket since the last sync, so a new one is needed.
         # Written before the lock is taken: the summary call can take seconds.
-        stored = self._summary(request, pending, own)
+        stored = self._summary(request, pending)
         return self._create(request, reason, stored, pending)
 
     def _note_open_ticket(
@@ -648,7 +641,6 @@ class ConversationHandoff:
         self,
         request: EscalationRequest,
         pending: Sequence[dict[str, Any]],
-        own: OwnData,
     ) -> StoredHandoff:
         """The model's sentences if they pass both checks, otherwise the fallback's; with the
         facts code built from the tool results either way."""
@@ -673,8 +665,8 @@ class ConversationHandoff:
         if summary is None:
             logger.warning("Handoff summary did not match the schema; using the fallback")
             return fallback_summary(request, facts)
-        if mentions_other_customer(summary, own):
-            logger.warning("Handoff summary named data that is not the customer's; fallback")
+        if not self._grounded(summary, [*saved, *in_progress], request):
+            logger.warning("Handoff summary named data no tool result grounds; fallback")
             return fallback_summary(request, facts)
         return StoredHandoff(
             **summary.model_dump(),
@@ -694,20 +686,20 @@ class ConversationHandoff:
         saved = transcript_entries(stored_items(session, self._conversation_id))
         return saved, transcript_entries(unsaved)
 
-    def _own_data(self) -> OwnData:
-        """The session customer's order ids and email; None for whatever the store cannot
-        give, which makes the check treat any reference of that kind as someone else's."""
-        try:
-            order_ids: frozenset[int] | None = frozenset(
-                order.id for order in self._store.list_orders(self._customer_id)
-            )
-        except (StoreUnavailable, StoreNotFound):
-            order_ids = None
-        try:
-            email: str | None = self._store.get_customer(self._customer_id).email
-        except (StoreUnavailable, StoreNotFound):
-            email = None
-        return OwnData(customer_id=self._customer_id, order_ids=order_ids, email=email)
+    def _grounded(
+        self,
+        summary: HandoffSummary,
+        entries: Sequence[TranscriptEntry],
+        request: EscalationRequest,
+    ) -> bool:
+        outputs = [e.output for e in entries if e.kind == "tool_result" and e.output]
+        return is_grounded(
+            [summary.customer_goal, summary.stop_reason, summary.next_step],
+            outputs,
+            StoreOwnData(self._store, self._customer_id),
+            # The tool read this order as the customer's before escalating.
+            verified_order_ids=[request.order_id] if request.order_id is not None else [],
+        )
 
     def human_replies(self) -> tuple[list[TranscriptEntry], bool]:
         """Replies people posted on this conversation's tickets, marked as human, and
