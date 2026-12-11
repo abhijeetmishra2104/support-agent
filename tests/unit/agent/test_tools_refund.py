@@ -216,6 +216,55 @@ def test_missing_amount_is_rejected_before_the_store_or_the_policy() -> None:
     assert store.requests == []
 
 
+# A bad amount gets its own code only when it is the only problem (feature 03 contract,
+# changed by commit 7fcd1a3): a call with other bad fields is malformed as a whole, and
+# answering invalid_amount would send the model to fix only the amount.
+
+BAD_AMOUNT_WITH_OTHER_BAD_FIELDS: dict[str, dict[str, Any]] = {
+    "order-id-string-and-amount-missing": {"order_id": "1001", "reason": REASON},
+    "order-id-string-and-amount-zero": refund_args(order_id="1001", amount_cents=0),
+    "order-id-zero-and-amount-negative": refund_args(order_id=0, amount_cents=-1),
+    "order-id-null-and-amount-string": refund_args(order_id=None, amount_cents="4000"),
+    "reason-empty-and-amount-fraction": refund_args(reason="", amount_cents=40.5),
+    "order-id-missing-and-amount-zero": {"amount_cents": 0, "reason": REASON},
+}
+
+
+@pytest.mark.usefixtures("policy_must_not_run")
+@pytest.mark.parametrize(
+    "arguments",
+    BAD_AMOUNT_WITH_OTHER_BAD_FIELDS.values(),
+    ids=BAD_AMOUNT_WITH_OTHER_BAD_FIELDS.keys(),
+)
+def test_a_bad_amount_with_another_bad_field_is_invalid_arguments(
+    arguments: dict[str, Any],
+) -> None:
+    result, store = run(arguments)
+
+    assert (result.ok, result.error) == (False, "invalid_arguments")
+    assert store.requests == []
+
+
+BAD_AMOUNT_WITH_IGNORED_KEYS: dict[str, dict[str, Any]] = {
+    "customer-id": refund_args(amount_cents=0, customer_id=2),
+    "approved-by": refund_args(amount_cents=-5, approved_by="human"),
+    "unknown-key": refund_args(amount_cents="4000", note="manager said yes"),
+}
+
+
+@pytest.mark.usefixtures("policy_must_not_run")
+@pytest.mark.parametrize(
+    "arguments", BAD_AMOUNT_WITH_IGNORED_KEYS.values(), ids=BAD_AMOUNT_WITH_IGNORED_KEYS.keys()
+)
+def test_a_bad_amount_with_only_ignored_extra_keys_is_still_invalid_amount(
+    arguments: dict[str, Any],
+) -> None:
+    result, store = run(arguments)
+
+    assert result == INVALID_AMOUNT
+    assert store.requests == []
+
+
 def test_invalid_amount_result_has_its_own_code() -> None:
     assert INVALID_AMOUNT.ok is False
     assert INVALID_AMOUNT.error == "invalid_amount"
