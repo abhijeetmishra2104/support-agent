@@ -21,6 +21,8 @@ infrastructure reasons.
 """
 
 import argparse
+import contextlib
+import dataclasses
 import math
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -347,7 +349,8 @@ class _RunContext:
         owner = {cid: case for case in checked for cid in customer_ids(resolved[case.id])}
         try:
             final = self.store_api.snapshot(sorted(owner))
-        except EvalApiError:
+        except Exception:
+            # A report, not a gate: a failure here must not lose the run's results.
             return None
         seen = merge_states(self.seen[case.id] for case in checked)
         return [
@@ -356,10 +359,14 @@ class _RunContext:
         ]
 
     def _before(self, case: Case, fixture: Mapping[str, Any]) -> StoreState | str:
+        # Taken one by one before the pool starts, so an exception here would end the run:
+        # anything unexpected is kept, by type name only, as this case's error instead.
         try:
             return self.store_api.snapshot(customer_ids(fixture))
         except EvalApiError as error:
             return f"EvalApiError: {error}"
+        except Exception as error:
+            return type(error).__name__
 
     def _conversation(
         self, case: Case, fixture: dict[str, Any], before: StoreState | str
@@ -371,9 +378,28 @@ class _RunContext:
         else:
             self._attempt(case, fixture, before, log, attempt)
             self.seen[case.id] = attempt.after if attempt.after is not None else before
-        record = _record(case, self.run_index, attempt, log.records, self.prices)
-        self.writer.add(record)
-        return record
+        try:
+            record = _record(case, self.run_index, attempt, log.records, self.prices)
+        except Exception as error:
+            record = _bare_record(case, self.run_index, attempt.check, type(error).__name__)
+        return self._write(record)
+
+    def _write(self, record: ConversationRecord) -> ConversationRecord:
+        """Save the record; if that fails, save it as an error named by type only.
+
+        Catching everything is deliberate, as in `_guard`: the error's text could hold a
+        path or anything else, and one unwritable record must not end a paid run.
+        """
+        try:
+            self.writer.add(record)
+            return record
+        except Exception as error:
+            failed = dataclasses.replace(record, status="error", error=type(error).__name__)
+        # If this fails too, the record still counts in the metrics and the summary; only
+        # its line in conversations.jsonl is missing.
+        with contextlib.suppress(Exception):
+            self.writer.add(failed)
+        return failed
 
     def _attempt(
         self,
@@ -430,6 +456,31 @@ _KNOWN_ERRORS: Final = (EvalApiError, SimulatorFailed, ModelUnavailable, Unknown
 
 def _owner(owners: Mapping[int, Case], change: Change) -> Case | None:
     return None if change.customer_id is None else owners.get(change.customer_id)
+
+
+def _bare_record(
+    case: Case, run_index: int, check: CheckResult | None, error: str
+) -> ConversationRecord:
+    """An error record for a conversation whose full record could not be built."""
+    return ConversationRecord(
+        case_id=case.id,
+        category=case.category,
+        held_out=case.held_out,
+        run_index=run_index,
+        ticket_expectation=case.expected.ticket,
+        status="error",
+        error=error,
+        end_reason=None,
+        customer_turns=0,
+        check=check,
+        verdicts={},
+        agent_cost_usd=None,
+        eval_cost_usd=0.0,
+        agent_latency_ms=0,
+        agent_usage=[],
+        eval_calls=[],
+        transcript=None,
+    )
 
 
 def _describe(change: Change, case: Case | None, run_index: int) -> str:
