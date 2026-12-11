@@ -7,6 +7,7 @@ asked about) and StoreUnavailable (anything else that went wrong).
 """
 
 import httpx2
+import pydantic_core
 from pydantic import TypeAdapter, ValidationError
 
 from agent.tools.schemas import CustomerView, OrderDetailView, OrderSummaryView
@@ -83,9 +84,21 @@ class StoreClient:
 
 def _json(response: httpx2.Response) -> object:
     try:
-        return response.json()
+        return _parse(response)
     except ValueError:
         raise StoreUnavailable("response was not JSON") from None
+
+
+def _parse(response: httpx2.Response) -> object:
+    """Parse a body as JSON, raising only ValueError.
+
+    pydantic-core's parser (installed with pydantic) is used instead of `response.json()`:
+    the stdlib parser raises RecursionError on a deeply nested body, which would escape the
+    client's two-exception contract, while this one stops at a fixed depth and reports that,
+    like bad UTF-8, as a ValueError. Catching RecursionError instead would mean relying on
+    the interpreter's stack limit to bound a parse of untrusted input.
+    """
+    return pydantic_core.from_json(response.content)
 
 
 def _owner(body: object) -> int:
@@ -105,7 +118,7 @@ def _validate[T](adapter: TypeAdapter[T], body: object) -> T:
 
 def _error_code(response: httpx2.Response) -> object:
     try:
-        body = response.json()
+        body = _parse(response)
     except ValueError:
         return None
     return body.get("code") if isinstance(body, dict) else None
