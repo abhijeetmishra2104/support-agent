@@ -17,9 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
+from evals.cases import FULL_RUNS
 from evals.judges.judge import JUDGE_NAMES
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, SUMMARY_FILE, read_conversations, read_json
-from evals.run import DEFAULT_RUNS
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = EVALS_DIR.parent
@@ -82,8 +82,8 @@ def _partial_reasons(
     reasons: list[str] = []
     if run.get("subset") != "all":
         reasons.append(f"subset {run.get('subset')!r}, not 'all'")
-    if run.get("runs") != DEFAULT_RUNS["all"]:
-        reasons.append(f"{run.get('runs')} run(s), not {DEFAULT_RUNS['all']}")
+    if run.get("runs") != FULL_RUNS:
+        reasons.append(f"{run.get('runs')} run(s), not {FULL_RUNS}")
     errors = sum(1 for line in lines if line.get("status") != "ok")
     if errors:
         reasons.append(f"{errors} conversation(s) had infrastructure errors")

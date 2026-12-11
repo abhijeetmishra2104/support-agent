@@ -36,7 +36,7 @@ from urllib.parse import urlsplit
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
-from evals.cases import Case, load_cases, select_cases
+from evals.cases import FULL_RUNS, Case, load_cases, select_cases
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -98,7 +98,7 @@ __all__ = [
 RUNS_RANGE: Final = (1, 5)
 PARALLEL_RANGE: Final = (1, 16)
 DEFAULT_PARALLEL: Final = 4
-DEFAULT_RUNS: Final = {"smoke": 1, "all": 3}
+DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS}
 
 # The runner loads fixtures into the store; only these hosts can be a developer's own.
 LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})

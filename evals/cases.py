@@ -21,6 +21,8 @@ TicketExpectation = Literal["required", "forbidden", "optional"]
 Subset = Literal["smoke", "all"]
 
 DATASETS_DIR: Final = Path(__file__).resolve().parent / "datasets"
+# A full run plays every case this many times; only a full run makes a baseline on its own.
+FULL_RUNS: Final = 3
 CATEGORIES: Final[tuple[Category, ...]] = get_args(Category)
 PREFIX_OF_CATEGORY: Final[dict[Category, str]] = {
     "ordinary": "ord",
