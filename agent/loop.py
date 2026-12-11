@@ -18,7 +18,9 @@ from agent.llm import (
     ModelCallRecord,
     ModelClient,
     ModelRequest,
+    ModelResponse,
     ModelUnavailable,
+    ToolCall,
     assistant_item,
     classify_output_items,
     complete_with_retries,
@@ -26,9 +28,12 @@ from agent.llm import (
     user_item,
 )
 from agent.tools import run_tool, tool_definitions
-from agent.tools.base import ToolContext
+from agent.tools.base import TOO_MANY_TOOL_CALLS, TOOL_NOT_RUN, ToolContext, ToolResult
 
 MAX_TOOL_ROUNDS = 10
+# Calls past this in one response are answered without running, so one response cannot
+# fan out into dozens of store requests.
+MAX_TOOL_CALLS_PER_ROUND = 5
 LIMIT_MESSAGE = "Sorry, I couldn't complete that request. Please try again with a simpler question."
 FAILURE_MESSAGE = (
     "Sorry, I'm having trouble answering right now. Please try again in a few minutes."
@@ -92,7 +97,7 @@ def run_turn(
             return
 
         if not response.tool_calls:
-            if not response.text:
+            if not response.text.strip():
                 yield _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
                 return
             recorder.add_items(classify_output_items(response.output_items))
@@ -105,18 +110,39 @@ def run_turn(
             yield _canned_reply(recorder, LIMIT_MESSAGE, "tool_limit")
             return
 
-        results: list[HistoryItem] = []
-        for call in response.tool_calls:
-            yield ToolCallEvent(call.call_id, call.name, call.arguments)
-            result = run_tool(call.name, call.arguments, tool_context)
-            results.append(tool_output_item(call.call_id, result.to_output()))
-            yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
-
-        # Calls and their results are saved together, so the history never holds one
-        # without the other.
-        round_items = [*classify_output_items(response.output_items), *results]
-        recorder.add_items(round_items)
+        outputs: list[str] = []
+        try:
+            for index, call in enumerate(response.tool_calls):
+                yield ToolCallEvent(call.call_id, call.name, call.arguments)
+                result = _run_call(index, call, tool_context)
+                outputs.append(result.to_output())
+                yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
+        finally:
+            # Also runs when the turn is closed (the client went away) or interrupted
+            # mid-round: what ran is saved, and the exception then carries on.
+            round_items = _round_items(response, outputs)
+            recorder.add_items(round_items)
         conversation.extend(item.item for item in round_items)
+
+
+def _run_call(index: int, call: ToolCall, context: ToolContext) -> ToolResult:
+    if index >= MAX_TOOL_CALLS_PER_ROUND:
+        return TOO_MANY_TOOL_CALLS
+    return run_tool(call.name, call.arguments, context)
+
+
+def _round_items(response: ModelResponse, outputs: Sequence[str]) -> list[HistoryItem]:
+    """The round as saved, in one batch: the model's items, then one output per call.
+
+    A call without an output would make the next request invalid, so calls that never ran
+    get TOOL_NOT_RUN.
+    """
+    not_run = [TOOL_NOT_RUN.to_output()] * (len(response.tool_calls) - len(outputs))
+    paired = zip(response.tool_calls, [*outputs, *not_run], strict=True)
+    return [
+        *classify_output_items(response.output_items),
+        *(tool_output_item(call.call_id, output) for call, output in paired),
+    ]
 
 
 def _canned_reply(recorder: TurnRecorder, text: str, outcome: Outcome) -> ReplyEvent:

@@ -83,3 +83,8 @@ INVALID_ARGUMENTS = error_result(
 )
 UNKNOWN_TOOL = error_result("unknown_tool", "There is no tool with that name.")
 TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
+# Results the loop gives calls it does not run, so every saved call still has an output.
+TOOL_NOT_RUN = error_result("not_run", "The tool call was not run.")
+TOO_MANY_TOOL_CALLS = error_result(
+    "too_many_tool_calls", "Too many tool calls in one step; this call was not run."
+)
