@@ -10,11 +10,13 @@ and above every ticket id in the fixture. Every other table still restarts
 deterministically at the fixture's highest id + 1, so eval and test runs stay repeatable.
 """
 
+import threading
+import time
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text
+from sqlalchemy import Connection, Engine, text
 
 from tests.integration.factories import FixtureBuilder, load
 
@@ -238,3 +240,71 @@ def test_tables_without_a_create_route_restart_at_the_highest_fixture_id_plus_on
         ).scalar_one()
 
     assert next_id == expected
+
+
+# Locks: a load takes every store table's lock in one go, in the TRUNCATE's order, before
+# it reads the ticket sequence (review fix R19). A load that locked `tickets` first and
+# then waited for `customers` could deadlock with a ticket being created, which holds
+# `tickets` and needs `customers`.
+
+WAIT_SECONDS = 10.0
+
+
+def _blocked_pid(watcher: Connection, holder_pid: int) -> int | None:
+    """The backend waiting for a lock on `customers`, other than the one holding it."""
+    pid: int | None = watcher.execute(
+        text(
+            "SELECT pid FROM pg_locks WHERE relation = 'customers'::regclass "
+            "AND NOT granted AND pid <> :holder LIMIT 1"
+        ),
+        {"holder": holder_pid},
+    ).scalar()
+    return pid
+
+
+def _wait_for_blocked_load(watcher: Connection, holder_pid: int) -> int:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while time.monotonic() < deadline:
+        pid = _blocked_pid(watcher, holder_pid)
+        if pid is not None:
+            return pid
+        time.sleep(0.05)
+    raise AssertionError("the load never waited for the lock on customers")
+
+
+def _holds_a_lock_on(watcher: Connection, pid: int, table: str) -> bool:
+    held: bool = watcher.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = :pid AND granted "
+            "AND relation = CAST(:table AS regclass))"
+        ),
+        {"pid": pid, "table": table},
+    ).scalar_one()
+    return held
+
+
+def test_a_load_waiting_for_customers_holds_no_lock_on_tickets(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    load(client, _with_tickets(4))
+    outcome: dict[str, Any] = {}
+
+    def run_load() -> None:
+        outcome["response"] = client.post("/admin/load", json=_with_tickets(2))
+
+    with migrated_engine.connect() as holder, migrated_engine.connect() as watcher:
+        holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        holder.execute(text("LOCK TABLE customers IN ACCESS SHARE MODE"))
+        loader = threading.Thread(target=run_load)
+        loader.start()
+        try:
+            load_pid = _wait_for_blocked_load(watcher, holder_pid)
+            holds_tickets = _holds_a_lock_on(watcher, load_pid, "tickets")
+        finally:
+            holder.rollback()
+            loader.join(WAIT_SECONDS)
+
+    assert holds_tickets is False
+    assert not loader.is_alive()
+    assert outcome["response"].status_code == 200, outcome["response"].text
+    assert _new_ticket(client) > 4
