@@ -73,3 +73,15 @@ class TicketView(View):
     order_id: int | None
     status: Literal["open", "closed"]
     created_at: AwareDatetime
+
+
+class TicketReplyView(View):
+    """A person's reply on a ticket, shown to the customer and never sent to the model."""
+
+    id: int
+    body: str
+    created_at: AwareDatetime
+
+
+class TicketDetailView(TicketView):
+    replies: list[TicketReplyView]

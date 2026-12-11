@@ -1,8 +1,9 @@
 """The agent service: what the API and the terminal chat both call.
 
 It ties the pieces together for one request: the conversation's history from the database,
-the session customer for the tools, today's instructions, and a recorder that saves the
-turn. Everything it needs is passed in, so tests swap the model, store, sleep and clock.
+the session customer for the tools, today's instructions, a recorder that saves the turn,
+and the conversation's handoff to a person. Everything it needs is passed in, so tests swap
+the model, store, sleep and clock.
 """
 
 import time
@@ -23,6 +24,7 @@ from agent.conversations import (
     usage_by_model,
 )
 from agent.db import make_engine, make_sessionmaker
+from agent.handoff import ConversationHandoff
 from agent.llm import ModelClient, make_openai_model_client
 from agent.loop import TurnEvent, run_turn
 from agent.models import Conversation
@@ -78,7 +80,10 @@ class AgentService:
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
             tool_context=ToolContext(
-                customer_id=conversation.customer_id, store=self.store, now=self.now
+                customer_id=conversation.customer_id,
+                store=self.store,
+                now=self.now,
+                escalator=self._handoff(conversation),
             ),
             instructions=build_instructions(self.today()),
             history=history,
@@ -109,6 +114,17 @@ class AgentService:
                 conversation_id=conversation_id,
                 models=usage_by_model(session, conversation_id),
             )
+
+    def _handoff(self, conversation: Conversation) -> ConversationHandoff:
+        return ConversationHandoff(
+            sessions=self.sessions,
+            conversation_id=conversation.id,
+            customer_id=conversation.customer_id,
+            store=self.store,
+            model=self.model,
+            sleep=self.sleep,
+            clock=self.clock,
+        )
 
 
 def build_service(settings: AgentSettings) -> AgentService:

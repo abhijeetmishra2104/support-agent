@@ -6,10 +6,10 @@ never exception text or a stack trace, and they never quote the arguments the mo
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import AfterValidator, Field, StrictInt
 
@@ -42,16 +42,35 @@ class EscalationResult:
     action: Literal["created", "noted"]
 
 
+class Escalator(Protocol):
+    """The conversation's handoff to a person: agent/handoff.py, or a fake in tests."""
+
+    def is_escalated(self) -> bool:
+        """Whether a ticket is open for the conversation, read fresh on every call."""
+        ...
+
+    def escalate(
+        self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
+    ) -> EscalationResult:
+        """Open a ticket, or note the open one. Raises the store client's exceptions."""
+        ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler may trust. The customer comes from the conversation, never the model.
 
     `now` is the clock the policy reads, passed in so tests and evals can fix the date.
+    `escalator` has no default, so no context can be built that skips the escalated-state
+    check. `pending` holds the current round's items that are not saved yet, so a ticket
+    opened mid-round still shows the call that opened it.
     """
 
     customer_id: int
     store: StoreClient
     now: Callable[[], datetime] = field(default=utc_now)
+    escalator: Escalator = field(kw_only=True)
+    pending: tuple[dict[str, Any], ...] = field(default=(), kw_only=True)
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]

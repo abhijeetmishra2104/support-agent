@@ -49,9 +49,13 @@ def load_history(session: Session, conversation_id: int) -> list[dict[str, Any]]
 
 def list_transcript(session: Session, conversation_id: int) -> list[TranscriptEntry]:
     """The visible steps in order. Reasoning and other replay-only items are left out."""
+    return transcript_entries(stored_items(session, conversation_id))
+
+
+def stored_items(session: Session, conversation_id: int) -> list[StoredItem]:
     query = select(Message).where(Message.conversation_id == conversation_id)
     messages = session.scalars(query.order_by(Message.id))
-    return transcript_entries((m.id, m.kind, m.item, m.created_at) for m in messages)
+    return [(m.id, m.kind, m.item, m.created_at) for m in messages]
 
 
 def transcript_entries(items: Iterable[StoredItem]) -> list[TranscriptEntry]:

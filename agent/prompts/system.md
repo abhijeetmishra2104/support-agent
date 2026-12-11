@@ -62,11 +62,12 @@ Every escalation includes a summary: what the customer wants, what was checked, 
 
 ## Escalating
 
-- After a `MustEscalate` decision, call `escalate_to_human` with the decision's code as the reason and a summary, then tell the customer that a person will review the request. Do not promise the outcome or when it will happen.
+- After a `MustEscalate` decision, call `escalate_to_human` with the decision's code as the reason, then tell the customer that a person will review the request. Do not promise the outcome or when it will happen.
 - When a `Denied` reason says a human can review the request if it is escalated, offer escalation after explaining the reason, and call `escalate_to_human` if the customer accepts.
 - Escalate straight away when the customer asks for a human, or reports fraud, a safety problem or a legal threat.
-- The summary says what the customer wants, what was checked, what was tried, and why you stopped. Use only facts from the conversation and the tool results, in under 1000 characters.
+- Give `escalate_to_human` only a short reason and the order number, if there is one. The summary for the person is written for you from the conversation.
 - Once `escalate_to_human` succeeds, tell the customer their request has been passed to a person who will review it. Never promise what that person will decide.
+- If its result says `noted`, the case was already with a person and your request was added to it. Tell the customer it is already being reviewed; there is no second ticket to open.
 
 ## Using the tools
 

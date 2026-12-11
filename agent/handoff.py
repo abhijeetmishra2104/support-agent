@@ -1,23 +1,57 @@
-"""The handoff summary: what a person reads instead of the whole conversation.
+"""Handing a conversation to a person: one store ticket per conversation, with a summary.
 
-The summary comes from a separate model call that must answer in a strict JSON schema; its
-answer is then checked twice, against the schema and for any reference to another
-customer's order, email or id. If the call fails or either check fails, the ticket gets a
-summary written by code instead, so an escalation is never lost because the summary failed.
+When the agent escalates, `ConversationHandoff.escalate` opens a ticket holding a
+structured summary and the transcript. The summary comes from a separate model call that
+must answer in a strict JSON schema; its answer is then checked twice, against the schema
+and for any reference to another customer's order, email or id. If the call fails or either
+check fails, the ticket gets a summary written by code instead, so an escalation is never
+lost because the summary failed.
+
+While the ticket is open the conversation is escalated. The state lives in one place, the
+`conversation_tickets` row, and is read from the database on every check. A second
+escalation adds a note to the open ticket rather than opening another.
 """
 
 import json
+import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.orm import Session, sessionmaker
 
-from agent.llm import ModelRequest
+from agent.conversations import (
+    DbTurnRecorder,
+    StoredItem,
+    add_ticket_row,
+    close_ticket_row,
+    lock_conversation,
+    open_ticket,
+    stored_items,
+    ticket_rows,
+    transcript_entries,
+)
+from agent.llm import ModelClient, ModelRequest, classify_output_items, complete_with_retries
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
-from agent.tools.base import EscalationRequest, EscalationTrigger, OrderId, SafeText
+from agent.tools.base import (
+    EscalationRequest,
+    EscalationResult,
+    EscalationTrigger,
+    OrderId,
+    SafeText,
+)
+from agent.tools.store_client import (
+    StoreClient,
+    StoreConflict,
+    StoreNotFound,
+    StoreUnavailable,
+)
+
+logger = logging.getLogger(__name__)
 
 # Limits of the model-written summary. Each is at most the store's own limit (300 for the
 # sentences, 200 for labels, 10 items per list); the item fields and list sizes are tighter
@@ -358,3 +392,232 @@ def _storable(value: Any) -> Any:
     if isinstance(value, dict):
         return {_storable(key): _storable(element) for key, element in value.items()}
     return value
+
+
+# The conversation's handoff
+
+
+class ConversationHandoff:
+    """The Escalator for one conversation: its escalated state, its tickets and replies.
+
+    Built per request by the service. Nothing here trusts the model: the ticket is always
+    the session customer's, the summary is checked before it is stored, and the escalated
+    state is read from the database on every call.
+    """
+
+    def __init__(
+        self,
+        *,
+        sessions: sessionmaker[Session],
+        conversation_id: int,
+        customer_id: int,
+        store: StoreClient,
+        model: ModelClient,
+        sleep: Callable[[float], None],
+        clock: Callable[[], float],
+    ) -> None:
+        self._sessions = sessions
+        self._conversation_id = conversation_id
+        self._customer_id = customer_id
+        self._store = store
+        self._model = model
+        self._sleep = sleep
+        self._clock = clock
+        self._recorder = DbTurnRecorder(sessions, conversation_id)
+
+    def open_ticket_id(self) -> int | None:
+        with self._sessions() as session:
+            row = open_ticket(session, self._conversation_id)
+            return row.ticket_id if row is not None else None
+
+    def is_escalated(self) -> bool:
+        return self.open_ticket_id() is not None
+
+    def sync(self) -> None:
+        """Close the open ticket row if the store says a person closed the ticket.
+
+        If the store cannot be asked, the conversation stays escalated: no write may run
+        on a guess that the ticket is closed.
+        """
+        with self._sessions.begin() as session:
+            row = open_ticket(session, self._conversation_id)
+            if row is None:
+                return
+            try:
+                ticket = self._store.get_ticket(row.ticket_id, owner_id=self._customer_id)
+            except (StoreUnavailable, StoreNotFound) as error:
+                logger.warning(
+                    "Could not check ticket %d of conversation %d (%s); it stays escalated",
+                    row.ticket_id,
+                    self._conversation_id,
+                    type(error).__name__,
+                )
+                return
+            if ticket.status == "closed":
+                close_ticket_row(session, row.id)
+
+    def escalate(
+        self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
+    ) -> EscalationResult:
+        """Open a ticket, or add a note to the open one. Raises StoreUnavailable,
+        StoreNotFound or StoreConflict when the store refuses, and then nothing is saved."""
+        own = self._own_data()
+        reason = request.reason
+        if text_mentions_other_customer(reason, own):
+            reason = request.trigger
+        # A summary is only needed for a new ticket; a note does not carry one.
+        stored = None if self.is_escalated() else self._summary(request, pending, own)
+        result = self._file(request, reason, stored, pending)
+        if result is None:
+            # The open ticket turned out to be closed, so a new one is needed after all.
+            result = self._file(request, reason, self._summary(request, pending, own), pending)
+        if result is None:
+            raise AssertionError("unreachable: with a summary, _file always files")
+        return result
+
+    def _file(
+        self,
+        request: EscalationRequest,
+        reason: str,
+        stored: StoredHandoff | None,
+        pending: Sequence[dict[str, Any]],
+    ) -> EscalationResult | None:
+        """Note the open ticket or create one, with the conversation locked so that a
+        concurrent escalation waits and then sees this one's ticket. None when a new ticket
+        is needed but there is no summary yet."""
+        with self._sessions.begin() as session:
+            lock_conversation(session, self._conversation_id)
+            row = open_ticket(session, self._conversation_id)
+            if row is not None:
+                if self._add_note(row.ticket_id, f"Escalated again ({request.trigger}): {reason}"):
+                    return EscalationResult(ticket_id=row.ticket_id, action="noted")
+                close_ticket_row(session, row.id)
+            if stored is None:
+                return None
+            ticket = self._store.create_ticket(
+                customer_id=self._customer_id,
+                order_id=request.order_id,
+                reason=reason,
+                summary=render_summary(stored),
+                handoff=stored.model_dump(mode="json"),
+                transcript=ticket_transcript(self._entries(session, pending)),
+            )
+            add_ticket_row(session, self._conversation_id, ticket.id)
+            logger.info(
+                "Conversation %d escalated (%s): ticket %d, summary by %s",
+                self._conversation_id,
+                request.trigger,
+                ticket.id,
+                stored.source,
+            )
+            return EscalationResult(ticket_id=ticket.id, action="created")
+
+    def _add_note(self, ticket_id: int, body: str) -> bool:
+        """False if the ticket is closed or gone, so a new one should be opened."""
+        try:
+            self._store.add_ticket_note(ticket_id, body=body)
+        except StoreConflict:  # ticket_closed: a person closed it since the last sync
+            return False
+        except StoreNotFound:
+            return False
+        return True
+
+    def _summary(
+        self,
+        request: EscalationRequest,
+        pending: Sequence[dict[str, Any]],
+        own: OwnData,
+    ) -> StoredHandoff:
+        """The model's summary if it passes both checks, otherwise the fallback."""
+        # The model just failed after retries; asking it again would only add delay.
+        if request.trigger == "model_failure":
+            return fallback_summary(request)
+        with self._sessions() as session:
+            entries = self._entries(session, pending)
+        try:
+            response = complete_with_retries(
+                self._model,
+                summary_request(entries, request, self._customer_id),
+                lambda record: self._recorder.add_model_call(record, purpose="handoff"),
+                self._sleep,
+                self._clock,
+            )
+        except Exception as error:  # an escalation must never be lost to the summary
+            logger.warning("Handoff summary call failed (%s); using the fallback", type(error))
+            return fallback_summary(request)
+        summary = parse_summary(response.text)
+        if summary is None:
+            logger.warning("Handoff summary did not match the schema; using the fallback")
+            return fallback_summary(request)
+        if mentions_other_customer(
+            summary,
+            customer_id=own.customer_id,
+            own_order_ids=own.order_ids,
+            own_email=own.email,
+        ):
+            logger.warning("Handoff summary named data that is not the customer's; fallback")
+            return fallback_summary(request)
+        return StoredHandoff(**summary.model_dump(), source="model", trigger=request.trigger)
+
+    def _entries(
+        self, session: Session, pending: Sequence[dict[str, Any]]
+    ) -> list[TranscriptEntry]:
+        """This conversation's saved steps, then the current round's unsaved ones."""
+        now = datetime.now(UTC)
+        unsaved: list[StoredItem] = [(0, _pending_kind(item), item, now) for item in pending]
+        return transcript_entries([*stored_items(session, self._conversation_id), *unsaved])
+
+    def _own_data(self) -> OwnData:
+        """The session customer's order ids and email; None for whatever the store cannot
+        give, which makes the check treat any reference of that kind as someone else's."""
+        try:
+            order_ids: frozenset[int] | None = frozenset(
+                order.id for order in self._store.list_orders(self._customer_id)
+            )
+        except (StoreUnavailable, StoreNotFound):
+            order_ids = None
+        try:
+            email: str | None = self._store.get_customer(self._customer_id).email
+        except (StoreUnavailable, StoreNotFound):
+            email = None
+        return OwnData(customer_id=self._customer_id, order_ids=order_ids, email=email)
+
+    def human_replies(self) -> tuple[list[TranscriptEntry], bool]:
+        """Replies people posted on this conversation's tickets, marked as human, and
+        whether every ticket could be read. A ticket that is not this customer's is left
+        out and logged."""
+        with self._sessions() as session:
+            ticket_ids = [row.ticket_id for row in ticket_rows(session, self._conversation_id)]
+        entries: list[TranscriptEntry] = []
+        complete = True
+        for ticket_id in ticket_ids:
+            try:
+                ticket = self._store.get_ticket(ticket_id, owner_id=self._customer_id)
+            except StoreUnavailable:
+                complete = False
+                continue
+            except StoreNotFound:
+                logger.warning(
+                    "Ticket %d of conversation %d is not the customer's; replies left out",
+                    ticket_id,
+                    self._conversation_id,
+                )
+                continue
+            entries += [
+                TranscriptEntry(
+                    id=reply.id,
+                    kind="human",
+                    created_at=reply.created_at,
+                    text=reply.body,
+                    ticket_id=ticket.id,
+                )
+                for reply in ticket.replies
+            ]
+        return entries, complete
+
+
+def _pending_kind(item: dict[str, Any]) -> str:
+    if item.get("type") == "function_call_output":
+        return "tool_result"
+    [classified] = classify_output_items([item])
+    return classified.kind

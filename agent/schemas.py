@@ -66,20 +66,25 @@ class TurnOut(BaseModel):
     tool_calls: list[ToolCallOut]
 
 
-TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result"]
+# "human" is a reply a person posted on the conversation's ticket in the store.
+TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result", "human"]
 
 
 class TranscriptEntry(BaseModel):
-    """One visible step of a conversation. Fields that do not apply to a kind are null."""
+    """One visible step of a conversation. Fields that do not apply to a kind are null.
+
+    For a human reply, `id` is the store's reply id, so it can repeat an agent message's id.
+    """
 
     id: int
     kind: TranscriptKind
     created_at: datetime
-    text: str | None = None  # user and assistant
+    text: str | None = None  # user, assistant and human
     tool_name: str | None = None  # tool_call and tool_result
     call_id: str | None = None  # tool_call and tool_result
     arguments: str | None = None  # tool_call
     output: str | None = None  # tool_result: the JSON string the model received
+    ticket_id: int | None = None  # human: the ticket the reply was posted on
 
 
 class TranscriptOut(BaseModel):
