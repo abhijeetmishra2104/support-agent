@@ -1704,3 +1704,28 @@ def test_a_date_in_an_unknown_year_is_still_checked_as_numbers(
     case.escalate()
 
     assert _handoff_of(case)["source"] == "fallback"
+
+
+# R15: a successful address change labels its order id from the result
+
+
+def test_a_successful_address_change_shows_the_order_id_from_its_result(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    arguments = {
+        "order_id": 51006,  # not what the store answered: the label must come from the result
+        "line1": "1 New Street",
+        "line2": None,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": "62701",
+        "country": "US",
+    }
+    tools: list[ToolStep] = [("change_shipping_address", arguments, {"ok": True, "data": _order()})]
+    case = _results_case(agent_sessions, summary_reply(), tools=tools)
+
+    case.escalate()
+
+    facts = [json.dumps(e) for e in _handoff_of(case)["checked"] + _handoff_of(case)["tried"]]
+    assert any("change_shipping_address" in e and "1001" in e for e in facts)
+    assert "51006" not in "".join(facts)

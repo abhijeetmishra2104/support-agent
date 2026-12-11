@@ -889,3 +889,63 @@ def test_a_failure_in_the_escalating_round_does_not_count_after_the_ticket_close
     assert body["outcome"] == "answered"
     assert len(fake_store.tickets) == 1
     assert _transcript(agent_client, conversation_id)["status"] == "open"
+
+
+# R13: an amount the policy allowed still grounds when the store write then failed
+
+
+def test_an_allowed_amount_grounds_the_summary_after_the_store_write_failed(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    # hand-001: two refunds of 2500 cents pass the policy, the store is down for both, and
+    # the automatic escalation's summary names the amount the customer asked for.
+    fake_store.failures["create_refund"] = "500"
+    refund = {"order_id": 1001, "amount_cents": 2500, "reason": "Arrived damaged"}
+    scripted_model.extend(
+        [
+            tool_request(("create_refund", refund)),
+            tool_request(("create_refund", refund)),
+            summary_reply(customer_goal="Customer wants a $25.00 refund on order 1001."),
+        ]
+    )
+    conversation_id = _start(agent_client)
+
+    body = _turn(agent_client, conversation_id, "I want $25 back on order 1001.")
+
+    assert body["outcome"] == "tool_failures"
+    [ticket] = fake_store.tickets
+    assert ticket["handoff"]["source"] == "model"
+    assert "$25.00" in ticket["handoff"]["customer_goal"]
+
+
+# R8 follow-up: two escalations in one round keep their order after the move
+
+
+def test_two_escalations_in_one_round_keep_their_order_after_their_results(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    scripted_model.extend(
+        [
+            tool_request(
+                ("escalate_to_human", ESCALATE),
+                ("escalate_to_human", {"reason_code": "unresolved", "order_id": None}),
+                call_ids=["c_a", "c_b"],
+            ),
+            summary_reply(),
+            text_reply("A person will review it."),
+        ]
+    )
+    conversation_id = _start(agent_client)
+    _turn(agent_client, conversation_id, "Get me a person. Actually, two tickets.")
+
+    messages = _transcript(agent_client, conversation_id)["messages"]
+
+    where = {(m["kind"], m["call_id"]): n for n, m in enumerate(messages)}
+    handoffs = [(n, m) for n, m in enumerate(messages) if m["kind"] == "handoff"]
+    assert [m["action"] for _, m in handoffs] == ["created", "noted"]
+    (first_at, _), (second_at, _) = handoffs
+    assert where[("tool_result", "c_a")] < first_at
+    assert where[("tool_result", "c_b")] < second_at
+    assert first_at < second_at
+    assert messages[-1]["kind"] == "assistant"
+    assert len(fake_store.tickets) == 1
