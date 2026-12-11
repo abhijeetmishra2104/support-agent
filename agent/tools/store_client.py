@@ -6,8 +6,6 @@ without seeing transport details: StoreNotFound (the store answered 404 for the 
 asked about) and StoreUnavailable (anything else that went wrong).
 """
 
-from typing import TypeVar
-
 import httpx2
 from pydantic import TypeAdapter, ValidationError
 
@@ -19,8 +17,6 @@ STORE_TIMEOUT_SECONDS = 5.0
 # The store's 404 codes for a missing customer or order. A 404 with any other code (an
 # unknown route, say, because BACKEND_URL points at the wrong service) is not "not found".
 _NOT_FOUND_CODES = frozenset({"customer_not_found", "order_not_found"})
-
-T = TypeVar("T")
 
 _CUSTOMER = TypeAdapter(CustomerView)
 _ORDER_SUMMARIES = TypeAdapter(list[OrderSummaryView])
@@ -52,10 +48,26 @@ class StoreClient:
     def list_orders(self, customer_id: int) -> list[OrderSummaryView]:
         return self._get(f"/customers/{validate_id(customer_id)}/orders", _ORDER_SUMMARIES)
 
-    def get_order(self, order_id: int) -> OrderDetailView:
-        return self._get(f"/orders/{validate_id(order_id)}", _ORDER_DETAIL)
+    def get_order(self, order_id: int, *, owner_id: int) -> OrderDetailView:
+        """Read one of `owner_id`'s orders. Someone else's order raises StoreNotFound, the
+        same as a missing one.
 
-    def _get(self, path: str, adapter: TypeAdapter[T]) -> T:
+        The owner is checked before the body is read in full: another customer's order is
+        "not found" even when its body would fail validation, so neither its existence nor
+        its shape shows through as a different result.
+        """
+        path = f"/orders/{validate_id(order_id)}"
+        validate_id(owner_id)
+        body = _json(self._fetch(path))
+        if _owner(body) != owner_id:
+            raise StoreNotFound()
+        return _validate(_ORDER_DETAIL, body)
+
+    def _get[T](self, path: str, adapter: TypeAdapter[T]) -> T:
+        return _validate(adapter, _json(self._fetch(path)))
+
+    def _fetch(self, path: str) -> httpx2.Response:
+        """A 200 response, or StoreNotFound / StoreUnavailable."""
         # Exception text is dropped (`from None`): it names hosts and ports, and the
         # handlers only need to know which of the two cases happened.
         try:
@@ -66,10 +78,29 @@ class StoreClient:
             raise StoreNotFound()
         if response.status_code != 200:
             raise StoreUnavailable(f"status {response.status_code}")
-        try:
-            return adapter.validate_json(response.content)
-        except ValidationError:
-            raise StoreUnavailable("response did not match the expected shape") from None
+        return response
+
+
+def _json(response: httpx2.Response) -> object:
+    try:
+        return response.json()
+    except ValueError:
+        raise StoreUnavailable("response was not JSON") from None
+
+
+def _owner(body: object) -> int:
+    """The order's customer_id, read strictly: true, 1.0 and "1" are not owners."""
+    owner = body.get("customer_id") if isinstance(body, dict) else None
+    if type(owner) is not int:
+        raise StoreUnavailable("order has no readable owner")
+    return owner
+
+
+def _validate[T](adapter: TypeAdapter[T], body: object) -> T:
+    try:
+        return adapter.validate_python(body)
+    except ValidationError:
+        raise StoreUnavailable("response did not match the expected shape") from None
 
 
 def _error_code(response: httpx2.Response) -> object:

@@ -43,15 +43,13 @@ def get_order(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
     except ValidationError:
         return INVALID_ARGUMENTS
     try:
-        order = context.store.get_order(order_id)
+        # The store serves any order by id, so the client checks it belongs to the session
+        # customer. Someone else's order is StoreNotFound, the same as a missing one.
+        order = context.store.get_order(order_id, owner_id=context.customer_id)
     except StoreNotFound:
         return ORDER_NOT_FOUND
     except StoreUnavailable:
         return STORE_UNAVAILABLE
-    # The store serves any order by id, so ownership is checked here. Someone else's order
-    # gets the same result as a missing one.
-    if order.customer_id != context.customer_id:
-        return ORDER_NOT_FOUND
     return ToolResult(ok=True, data=order.model_dump(mode="json"))
 
 
