@@ -1391,3 +1391,137 @@ def test_a_grounded_date_still_passes_once_digits_are_joined(
     case.escalate()
 
     assert _handoff_of(case)["source"] == "model"
+
+
+# R6: the order id in checked and tried comes from the result, never the call's arguments
+
+ORDER_LIST = {"ok": True, "data": [_order()]}
+NOT_FOUND = {"ok": False, "error": "order_not_found", "message": "No such order."}
+
+
+def _facts(case: Case) -> str:
+    handoff = _handoff_of(case)
+    return json.dumps(handoff["checked"]) + json.dumps(handoff["tried"])
+
+
+def test_an_order_id_argument_to_list_orders_never_reaches_the_facts(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    tools: list[ToolStep] = [("list_orders", {"order_id": 51006}, ORDER_LIST)]
+    case = _results_case(agent_sessions, summary_reply(), tools=tools)
+
+    case.escalate()
+
+    assert "51006" not in _facts(case)
+    assert "list_orders" in _facts(case)
+
+
+def test_a_lookup_with_no_order_in_its_result_shows_the_tool_name_only(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    tools: list[ToolStep] = [("get_order", {"order_id": 51006}, NOT_FOUND)]
+    case = _results_case(agent_sessions, summary_reply(), tools=tools)
+
+    case.escalate()
+
+    assert "51006" not in _facts(case)
+    assert "get_order" in _facts(case)
+
+
+def test_get_order_shows_the_order_id_from_its_result(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _results_case(agent_sessions, summary_reply(), tools=[_get_order()])
+
+    case.escalate()
+
+    checked = [json.dumps(entry) for entry in _handoff_of(case)["checked"]]
+    assert any("get_order" in entry and "1001" in entry for entry in checked)
+
+
+def test_an_allowed_refund_shows_the_order_id_from_its_result(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    refund = {"ok": True, "data": {"id": 5, "order_id": 1001, "amount_cents": 1000}}
+    tools: list[ToolStep] = [
+        (
+            "create_refund",
+            {"order_id": 1001, "amount_cents": 1000, "reason": "Broken"},
+            {**refund, "decision": "Allowed"},
+        )
+    ]
+    case = _results_case(agent_sessions, summary_reply(), tools=tools)
+
+    case.escalate()
+
+    tried = [json.dumps(entry) for entry in _handoff_of(case)["tried"]]
+    assert any("create_refund" in entry and "1001" in entry for entry in tried)
+
+
+# R7: the amount the policy judged is recorded and grounds the summary
+
+JUDGED_REFUND_ARGS = {"order_id": 1001, "amount_cents": 25000, "reason": "Broken"}
+MUST_ESCALATE_25000 = {
+    "ok": False,
+    "error": "refund_above_agent_limit",
+    "message": "The refund needs a person's approval.",
+    "decision": "MustEscalate",
+}
+INVALID_AMOUNT_RESULT = {
+    "ok": False,
+    "error": "invalid_amount",
+    "message": "The amount must be a whole number of cents above zero.",
+}
+
+
+def _judged_case(
+    sessions: sessionmaker[Session],
+    *steps: ModelResponse | Exception,
+    refund_output: dict[str, Any] = MUST_ESCALATE_25000,
+) -> Case:
+    # The order total is 30000 cents, so 25000 is known only if the judged amount counts.
+    tools: list[ToolStep] = [
+        _get_order(total_cents=30000),
+        ("create_refund", JUDGED_REFUND_ARGS, refund_output),
+    ]
+    return _results_case(sessions, *steps, tools=tools)
+
+
+def test_a_policy_decision_records_the_judged_amount_in_tried(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    case = _judged_case(agent_sessions, summary_reply())
+
+    case.escalate()
+
+    [refused] = [e for e in _handoff_of(case)["tried"] if e["decision"] == "MustEscalate"]
+    assert "25000" in json.dumps(refused)
+    assert "refund_above_agent_limit" in json.dumps(refused)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["The customer asked for $250 back.", "The customer asked for 25000 cents back."],
+    ids=["dollars", "cents"],
+)
+def test_the_judged_amount_grounds_the_summary(
+    agent_sessions: sessionmaker[Session], sentence: str
+) -> None:
+    case = _judged_case(agent_sessions, summary_reply(customer_goal=sentence))
+
+    case.escalate()
+
+    assert _handoff_of(case)["source"] == "model"
+
+
+def test_an_amount_from_a_call_without_a_policy_decision_grounds_nothing(
+    agent_sessions: sessionmaker[Session],
+) -> None:
+    claim = summary_reply(customer_goal="The customer asked for $250 back.")
+    case = _judged_case(agent_sessions, claim, refund_output=INVALID_AMOUNT_RESULT)
+
+    case.escalate()
+
+    handoff = _handoff_of(case)
+    assert handoff["source"] == "fallback"
+    assert "25000" not in json.dumps(handoff)
