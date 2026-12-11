@@ -546,6 +546,14 @@ class FakeStore:
         self.ticket(ticket_id)["replies"].append(reply)
         return reply
 
+    def seed_ticket(self, customer_id: int, summary: str = "Wants a person.") -> int:
+        """Open a ticket directly, as another conversation or a person would have; its id."""
+        response = self._create_ticket(
+            {"customer_id": customer_id, "order_id": None, "reason": "asked", "summary": summary}
+        )
+        ticket_id: int = response.json()["id"]
+        return ticket_id
+
     def close_ticket(self, ticket_id: int) -> None:
         ticket = self.ticket(ticket_id)
         now = datetime.now(UTC).isoformat()
