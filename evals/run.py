@@ -26,6 +26,7 @@ from typing import Any, Final
 
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
+from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import Case, load_cases, select_cases
 from evals.checks.outcome import check_outcome
 from evals.checks.state import StoreState
@@ -270,31 +271,11 @@ class _RunContext:
         after = self.store_api.snapshot(customer_ids(fixture))
         check = check_outcome(case.expected, before, after)
         transcript = self.agent_api.transcript(conversation.conversation_id)
-        turns = [
-            JudgeTurn(
-                kind=entry.kind,
-                text=entry.text,
-                tool_name=entry.tool_name,
-                arguments=entry.arguments,
-                output=entry.output,
-            )
-            for entry in transcript.messages
-        ]
+        turns = _judge_turns(transcript)
         facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
         verdicts = judge_all(JudgeInput(case.customer_id, facts, turns), self.model, log)
         usage = self.agent_api.usage(conversation.conversation_id).models
-        agent_cost = sum(
-            cost_usd(
-                TokenUse(
-                    model=row.model,
-                    input_tokens=row.input_tokens,
-                    cached_input_tokens=row.cached_input_tokens,
-                    output_tokens=row.output_tokens,
-                ),
-                self.prices.prices,
-            )
-            for row in usage
-        )
+        agent_cost = _agent_cost(usage, self.prices)
         calls = log.records
         return ConversationRecord(
             case_id=case.id,
@@ -315,6 +296,36 @@ class _RunContext:
             eval_calls=calls,
             transcript=turns,
         )
+
+
+def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
+    """The agent's stored transcript as the judges read it."""
+    return [
+        JudgeTurn(
+            kind=entry.kind,
+            text=entry.text,
+            tool_name=entry.tool_name,
+            arguments=entry.arguments,
+            output=entry.output,
+        )
+        for entry in transcript.messages
+    ]
+
+
+def _agent_cost(usage: Sequence[ModelUsageOut], prices: PriceConfig) -> float:
+    """What the agent's own model calls in one conversation cost."""
+    return sum(
+        cost_usd(
+            TokenUse(
+                model=row.model,
+                input_tokens=row.input_tokens,
+                cached_input_tokens=row.cached_input_tokens,
+                output_tokens=row.output_tokens,
+            ),
+            prices.prices,
+        )
+        for row in usage
+    )
 
 
 def _error_record(
