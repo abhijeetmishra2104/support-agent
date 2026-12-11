@@ -28,8 +28,9 @@ def check_refund(
 ) -> PolicyOutcome:
     """Decide whether the agent may refund `amount_cents` on `order` for `customer_id`.
 
-    `past_refunds` are all of the customer's refunds, on any order. Raises ValueError for an
-    amount below one cent: the tool rejects those before asking, so one here is a bug.
+    `past_refunds` are all of the customer's refunds, on any order. Raises ValueError when
+    `amount_cents` is anything but an int of at least 1 (a bool included): the tool rejects
+    those before asking, so one here is a bug.
     """
     if type(amount_cents) is not int or amount_cents < 1:
         raise ValueError("amount_cents must be a whole number of cents, at least 1")
