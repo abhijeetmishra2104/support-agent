@@ -1,0 +1,34 @@
+"""Eval settings, read once from the environment.
+
+A frozen dataclass like the agent's settings. Model names are never defaulted in code:
+they come from AGENT_MODEL and JUDGE_MODEL, and whatever needs one checks it is set.
+"""
+
+import os
+from dataclasses import dataclass, field
+
+# Local defaults for runs from the host, matching the ports docker compose publishes.
+DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
+DEFAULT_BACKEND_URL = "http://localhost:8000"
+
+
+@dataclass(frozen=True)
+class EvalSettings:
+    agent_api_url: str
+    backend_url: str
+    # The agent model is read only to price the agent's calls and to label results; the
+    # agent service itself decides which model it uses.
+    agent_model: str
+    judge_model: str
+    # Excluded from repr so the key cannot reach a log line or traceback that prints settings.
+    openai_api_key: str = field(default="", repr=False)
+
+
+def load_settings() -> EvalSettings:
+    return EvalSettings(
+        agent_api_url=os.environ.get("AGENT_API_URL", DEFAULT_AGENT_API_URL).strip(),
+        backend_url=os.environ.get("BACKEND_URL", DEFAULT_BACKEND_URL).strip(),
+        agent_model=os.environ.get("AGENT_MODEL", "").strip(),
+        judge_model=os.environ.get("JUDGE_MODEL", "").strip(),
+        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+    )
