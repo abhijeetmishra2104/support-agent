@@ -34,6 +34,11 @@ extend-exclude = ["web"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N"]
 
+[tool.ruff.lint.isort]
+# Ruff decides first-party by looking for the module on disk, so naming the packages keeps
+# import order stable while a module is still being written.
+known-first-party = ["agent", "backend", "evals", "tests"]
+
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI declares dependencies and parameters as call defaults by design.
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Path", "fastapi.Query", "fastapi.Body"]
