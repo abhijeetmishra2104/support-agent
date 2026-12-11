@@ -1,0 +1,100 @@
+"""Turn every agent API failure into `{"code", "message"}`.
+
+The same shape and rules as the store's handlers, copied because the agent must not import
+the backend: messages never echo request values, and internals go to the log only.
+"""
+
+import logging
+from collections.abc import Sequence
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from agent.conversations import ConversationNotFound
+from agent.service import CustomerNotFound
+from agent.tools.store_client import StoreUnavailable
+
+logger = logging.getLogger(__name__)
+
+INTERNAL_ERROR_MESSAGE = "The agent had an internal error."
+MAX_REPORTED_VALIDATION_ERRORS = 10
+MAX_LOCATION_PART_LENGTH = 80
+UNREADABLE_BODY_MESSAGE = "The request body could not be read. Send one JSON object."
+
+# Service exceptions and the response each becomes. Ids are not quoted: the caller knows
+# which one it sent.
+_SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
+    ConversationNotFound: (404, "conversation_not_found", "No conversation with that id."),
+    CustomerNotFound: (404, "customer_not_found", "No customer with that id in the store."),
+    StoreUnavailable: (
+        503,
+        "store_unavailable",
+        "The store could not be reached. Try again in a moment.",
+    ),
+}
+
+
+def error_response(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"code": code, "message": message})
+
+
+def _describe(error: Any) -> str:
+    """One "<location>: <reason>" line. Pydantic's `msg` never contains the input."""
+    loc = [str(part)[:MAX_LOCATION_PART_LENGTH] for part in error.get("loc", ())]
+    if error.get("type") == "extra_forbidden":
+        # The last part of the location is the unexpected key itself: caller text, possibly
+        # an instruction aimed at the agent, so it is never echoed.
+        return f"{'.'.join(loc[:-1])}: unexpected field; only the documented fields are allowed"
+    return f"{'.'.join(loc)}: {error.get('msg', 'invalid value')}"
+
+
+def validation_message(errors: Sequence[Any]) -> str:
+    parts = [_describe(error) for error in errors[:MAX_REPORTED_VALIDATION_ERRORS]]
+    hidden = len(errors) - len(parts)
+    if hidden > 0:
+        parts.append(f"and {hidden} more errors")
+    return "; ".join(parts) or "The request is not valid."
+
+
+# Starlette types every handler as taking `Exception`; each one narrows to the class it
+# was registered for and re-raises anything else.
+async def _service_error(_: Request, exc: Exception) -> JSONResponse:
+    for error_type, (status_code, code, message) in _SERVICE_ERRORS.items():
+        if isinstance(exc, error_type):
+            return error_response(status_code, code, message)
+    raise exc
+
+
+async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, RequestValidationError):
+        raise exc
+    return error_response(422, "invalid_input", validation_message(exc.errors()))
+
+
+async def _http_error(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, StarletteHTTPException):
+        raise exc
+    if exc.status_code == 404:
+        return error_response(404, "not_found", "No route matches this path.")
+    if exc.status_code == 405:
+        return error_response(405, "method_not_allowed", "This method is not allowed here.")
+    if exc.status_code == 400:
+        # FastAPI raises 400 only when the JSON decoder itself fails: invalid input.
+        return error_response(422, "invalid_input", UNREADABLE_BODY_MESSAGE)
+    return error_response(exc.status_code, "http_error", str(exc.detail))
+
+
+async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+    logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    return error_response(500, "internal_error", INTERNAL_ERROR_MESSAGE)
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    for error_type in _SERVICE_ERRORS:
+        app.add_exception_handler(error_type, _service_error)
+    app.add_exception_handler(RequestValidationError, _validation_error)
+    app.add_exception_handler(StarletteHTTPException, _http_error)
+    app.add_exception_handler(Exception, _unhandled_error)

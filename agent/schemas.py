@@ -1,0 +1,96 @@
+"""Request and response bodies of the agent API."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+
+from fastapi import Path
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
+
+from agent.loop import Outcome
+from agent.tools.store_client import MAX_DB_INT
+
+MAX_MESSAGE_LENGTH = 4000
+
+# Ids above the Postgres INTEGER range would fail in the database as a 500, so they are
+# refused as 422 before any query.
+PathId = Annotated[int, Path(ge=1, le=MAX_DB_INT)]
+
+
+def _reject_nul(value: str) -> str:
+    # The fixed message matters: validation errors are returned, and must not quote input.
+    if "\x00" in value:
+        raise ValueError("must not contain the NUL character (\\u0000)")
+    return value
+
+
+class InputModel(BaseModel):
+    # Unknown fields are refused, so a body like {"content": ..., "role": "system"} cannot
+    # look as if it did something.
+    model_config = ConfigDict(extra="forbid")
+
+
+class HealthOut(BaseModel):
+    status: Literal["ok"]
+
+
+class ConversationCreate(InputModel):
+    # Strict: "1" and true are refused rather than coerced into a customer id.
+    customer_id: Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
+
+
+class ConversationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    customer_id: int
+    created_at: datetime
+
+
+class MessageIn(InputModel):
+    content: Annotated[
+        str, Field(min_length=1, max_length=MAX_MESSAGE_LENGTH), AfterValidator(_reject_nul)
+    ]
+
+
+class ToolCallOut(BaseModel):
+    call_id: str
+    name: str
+    arguments: str
+    ok: bool
+    error: str | None
+
+
+class TurnOut(BaseModel):
+    reply: str
+    outcome: Outcome
+    tool_calls: list[ToolCallOut]
+
+
+TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result"]
+
+
+class TranscriptEntry(BaseModel):
+    """One visible step of a conversation. Fields that do not apply to a kind are null."""
+
+    id: int
+    kind: TranscriptKind
+    created_at: datetime
+    text: str | None = None  # user and assistant
+    tool_name: str | None = None  # tool_call and tool_result
+    call_id: str | None = None  # tool_call and tool_result
+    arguments: str | None = None  # tool_call
+    output: str | None = None  # tool_result: the JSON string the model received
+
+
+class TranscriptOut(BaseModel):
+    id: int
+    customer_id: int
+    created_at: datetime
+    messages: list[TranscriptEntry]
+
+
+class ErrorBody(BaseModel):
+    """The body of every non-2xx response."""
+
+    code: str
+    message: str

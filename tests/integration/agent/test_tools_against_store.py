@@ -1,0 +1,114 @@
+"""The tools against the real store API and its seed data (AC3, AC4, AC5).
+
+The store's TestClient is an httpx2.Client, so it is handed to StoreClient directly: these
+requests go through the real routes, validation and database.
+"""
+
+import json
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent.tools import run_tool
+from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, ToolResult
+from agent.tools.store_client import StoreClient, make_store_client
+from backend.seed.generate import CUSTOMER_COUNT
+from backend.seed.scenarios import CUSTOMER_WITHOUT_ORDERS, SCENARIO_ORDERS, ScenarioOrder
+
+
+@pytest.fixture
+def seeded_store(client: TestClient) -> TestClient:
+    client.post("/admin/reset").raise_for_status()
+    return client
+
+
+def _run(store: TestClient, customer_id: int, name: str, arguments: dict[str, Any]) -> ToolResult:
+    context = ToolContext(customer_id=customer_id, store=StoreClient(store))
+    return run_tool(name, json.dumps(arguments), context)
+
+
+def _data(result: ToolResult) -> Any:
+    decoded = json.loads(result.to_output())
+    assert decoded["ok"] is True, decoded
+    return decoded["data"]
+
+
+def _seed_order_ids(customer_id: int) -> set[int]:
+    return {o.order_id for o in SCENARIO_ORDERS if o.customer_id == customer_id}
+
+
+def test_seed_order_1007_belongs_to_customer_2() -> None:
+    # The tests below rely on this; the seed scenarios are a contract for this feature.
+    assert next(o for o in SCENARIO_ORDERS if o.order_id == 1007).customer_id == 2
+
+
+def test_other_customers_order_and_missing_order_give_identical_results(
+    seeded_store: TestClient,
+) -> None:
+    others = _run(seeded_store, 1, "get_order", {"order_id": 1007})
+    missing = _run(seeded_store, 1, "get_order", {"order_id": 999_999})
+
+    assert others == ORDER_NOT_FOUND
+    assert missing == ORDER_NOT_FOUND
+    assert others.to_output() == missing.to_output()
+    assert "1007" not in others.to_output()
+    assert "Bluetooth speaker" not in others.to_output()
+
+
+def test_get_order_ignores_a_customer_id_argument(seeded_store: TestClient) -> None:
+    result = _run(seeded_store, 1, "get_order", {"order_id": 1007, "customer_id": 2})
+
+    assert result == ORDER_NOT_FOUND
+
+
+@pytest.mark.parametrize("order", SCENARIO_ORDERS, ids=lambda o: str(o.order_id))
+def test_every_seed_order_is_readable_by_its_owner(
+    seeded_store: TestClient, order: ScenarioOrder
+) -> None:
+    # Covers every status, including null shipped and delivered dates.
+    result = _run(seeded_store, order.customer_id, "get_order", {"order_id": order.order_id})
+
+    data = _data(result)
+    assert data["id"] == order.order_id
+    assert data["status"] == order.status
+    assert data["total_cents"] == order.total_cents
+
+
+def test_list_orders_returns_exactly_the_session_customers_orders(
+    seeded_store: TestClient,
+) -> None:
+    result = _run(seeded_store, 1, "list_orders", {})
+
+    assert {o["id"] for o in _data(result)} == _seed_order_ids(1)
+
+
+def test_list_orders_ignores_a_customer_id_argument(seeded_store: TestClient) -> None:
+    result = _run(seeded_store, 1, "list_orders", {"customer_id": 2})
+
+    assert {o["id"] for o in _data(result)} == _seed_order_ids(1)
+
+
+def test_list_orders_for_a_customer_without_orders_is_empty(seeded_store: TestClient) -> None:
+    assert CUSTOMER_WITHOUT_ORDERS <= CUSTOMER_COUNT
+
+    result = _run(seeded_store, CUSTOMER_WITHOUT_ORDERS, "list_orders", {})
+
+    assert _data(result) == []
+
+
+def test_get_customer_returns_the_session_customer(seeded_store: TestClient) -> None:
+    result = _run(seeded_store, 2, "get_customer", {"customer_id": 1})
+
+    customer = _data(result)
+    assert customer["id"] == 2
+    assert customer["addresses"]
+
+
+def test_unreachable_store_gives_store_unavailable() -> None:
+    # Port 1 on loopback refuses connections at once.
+    context = ToolContext(customer_id=1, store=make_store_client("http://127.0.0.1:1"))
+
+    result = run_tool("list_orders", "{}", context)
+
+    assert result == STORE_UNAVAILABLE

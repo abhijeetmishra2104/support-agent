@@ -8,7 +8,6 @@ test then starts from empty tables.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -17,85 +16,36 @@ from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from psycopg.errors import DuplicateDatabase, UniqueViolation
-from sqlalchemy import Connection, Engine, create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.exc import IntegrityError, OperationalError, ProgrammingError
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.integration.databases import (
+    ensure_database_exists,
+    make_alembic_config,
+    safe_test_database_name,
+)
 from tests.integration.factories import STORE_TABLES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALEMBIC_INI = REPO_ROOT / "backend" / "alembic.ini"
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/store_test"
-UNREACHABLE_MESSAGE = "Postgres not reachable; run docker compose up -d db"
-
-# The database name is interpolated into CREATE DATABASE, so only plain identifiers are
-# accepted. Requiring "test" in the name stops a mistyped
-# TEST_STORE_DATABASE_URL from dropping the schema of the real `store` database.
-_SAFE_DATABASE_NAME = re.compile(r"[a-z_][a-z0-9_]*")
 # Any fixed number works; every test run must use the same one so runs queue on it.
 TEST_RUN_LOCK_KEY = 4_201_001
-
-
-def _test_database_name(url: str) -> str:
-    name = make_url(url).database
-    if name is None or not _SAFE_DATABASE_NAME.fullmatch(name) or "test" not in name:
-        pytest.exit(f"Refusing to use database {name!r}: its name must contain 'test'.")
-    return name
-
-
-def _create_database(connection: Connection, name: str) -> None:
-    try:
-        connection.execute(text(f'CREATE DATABASE "{name}"'))
-    except (ProgrammingError, IntegrityError) as error:
-        # This runs before the advisory lock is taken, so two runs started together on a
-        # fresh server can both try to create the database. Whichever loses finds it made.
-        # Postgres reports the loser as a duplicate database or, if both got past its own
-        # check, as a duplicate key in its catalogue.
-        if not isinstance(error.orig, (DuplicateDatabase, UniqueViolation)):
-            raise
-
-
-def _ensure_database_exists(url: str) -> None:
-    name = _test_database_name(url)
-    maintenance_url = make_url(url).set(database="postgres")
-    engine = create_engine(
-        maintenance_url, isolation_level="AUTOCOMMIT", connect_args={"connect_timeout": 5}
-    )
-    try:
-        with engine.connect() as connection:
-            exists = connection.execute(
-                text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
-            ).scalar()
-            if exists is None:
-                _create_database(connection, name)
-    except OperationalError:
-        pytest.exit(UNREACHABLE_MESSAGE)
-    finally:
-        engine.dispose()
-
-
-def _alembic_config(database_url: str) -> Config:
-    config = Config(str(ALEMBIC_INI))
-    # configparser treats % as interpolation, so a password containing % must be escaped.
-    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
-    return config
 
 
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
     url = os.environ.get("TEST_STORE_DATABASE_URL", DEFAULT_TEST_DATABASE_URL)
-    _ensure_database_exists(url)
+    ensure_database_exists(url)
     return url
 
 
 @pytest.fixture
 def alembic_config(test_db_url: str) -> Config:
-    return _alembic_config(test_db_url)
+    return make_alembic_config(ALEMBIC_INI, test_db_url)
 
 
 @pytest.fixture(scope="session")
@@ -126,7 +76,7 @@ def exclusive_test_run(test_db_url: str) -> Iterator[None]:
 def _reset_database_time_zone(url: str) -> None:
     # A run killed while a test had changed the database's default time zone would leave
     # that default behind; clearing it means every run starts from the server's default.
-    name = _test_database_name(url)
+    name = safe_test_database_name(url)
     engine = create_engine(
         url, poolclass=NullPool, isolation_level="AUTOCOMMIT", connect_args={"connect_timeout": 5}
     )
@@ -144,7 +94,7 @@ def migrated_engine(test_db_url: str, exclusive_test_run: None) -> Iterator[Engi
     with engine.begin() as connection:
         connection.execute(text("DROP SCHEMA public CASCADE"))
         connection.execute(text("CREATE SCHEMA public"))
-    command.upgrade(_alembic_config(test_db_url), "head")
+    command.upgrade(make_alembic_config(ALEMBIC_INI, test_db_url), "head")
     yield engine
     engine.dispose()
 

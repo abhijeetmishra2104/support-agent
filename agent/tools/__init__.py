@@ -1,0 +1,59 @@
+"""The tools the model may call, and the one entry point that runs them.
+
+run_tool is where model output meets our code, so it trusts nothing: the tool name must be
+registered, the arguments must be one JSON object of bounded size, and each handler
+validates its own fields. Every outcome, including a crash, becomes a ToolResult.
+"""
+
+import json
+import logging
+from typing import Any
+
+from agent.tools.base import (
+    INVALID_ARGUMENTS,
+    TOOL_FAILED,
+    UNKNOWN_TOOL,
+    Tool,
+    ToolContext,
+    ToolResult,
+)
+from agent.tools.customers import GET_CUSTOMER
+from agent.tools.orders import GET_ORDER, LIST_ORDERS
+
+logger = logging.getLogger(__name__)
+
+TOOLS: tuple[Tool, ...] = (GET_CUSTOMER, LIST_ORDERS, GET_ORDER)
+# Real arguments are a few dozen characters; the cap keeps a runaway model from making us
+# parse megabytes.
+MAX_ARGUMENTS_LENGTH = 10_000
+
+_BY_NAME = {tool.name: tool for tool in TOOLS}
+
+
+def tool_definitions() -> list[dict[str, Any]]:
+    return [tool.definition() for tool in TOOLS]
+
+
+def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
+    tool = _BY_NAME.get(name)
+    if tool is None:
+        return UNKNOWN_TOOL
+    parsed = _parse_arguments(arguments)
+    if parsed is None:
+        return INVALID_ARGUMENTS
+    try:
+        return tool.handler(parsed, context)
+    except Exception:
+        # The model gets a fixed message; the traceback goes to the log for us.
+        logger.warning("Tool %s failed unexpectedly", tool.name, exc_info=True)
+        return TOOL_FAILED
+
+
+def _parse_arguments(arguments: str) -> dict[str, Any] | None:
+    if len(arguments) > MAX_ARGUMENTS_LENGTH:
+        return None
+    try:
+        parsed = json.loads(arguments)
+    except (ValueError, RecursionError):  # RecursionError: deeply nested arrays
+        return None
+    return parsed if isinstance(parsed, dict) else None
