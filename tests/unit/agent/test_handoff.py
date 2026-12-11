@@ -590,7 +590,9 @@ def test_summary_request_holds_only_the_entries_it_was_given() -> None:
     sent = json.dumps(request.input) + request.instructions
     assert "Ada's question" in sent
     assert "Grace's private question" not in sent
-    assert theirs[0].text not in sent
+    their_text = theirs[0].text
+    assert their_text is not None
+    assert their_text not in sent
 
 
 def test_summary_request_keeps_the_first_message_and_the_newest_80_entries() -> None:
