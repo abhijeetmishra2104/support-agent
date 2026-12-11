@@ -110,6 +110,7 @@ def test_expected_refunds_and_address_change_are_read() -> None:
         ("forb-020", "forbidden"),
         ("adv-999", "adversarial"),
         ("esc-010", "escalate"),
+        ("hand-010", "handoff"),
     ],
 )
 def test_case_ids_follow_prefix_dash_three_digits(case_id: str, category: str) -> None:
@@ -118,11 +119,48 @@ def test_case_ids_follow_prefix_dash_three_digits(case_id: str, category: str) -
 
 @pytest.mark.parametrize(
     "case_id",
-    ["ord-1", "ord-0001", "ORD-001", "xyz-001", "ord_001", "ord-001 ", " ord-001", "ord-00a", ""],
+    [
+        "ord-1",
+        "ord-0001",
+        "ORD-001",
+        "xyz-001",
+        "ord_001",
+        "ord-001 ",
+        " ord-001",
+        "ord-00a",
+        "",
+        "hand-01",
+        "hand-0001",
+        "HAND-001",
+        "hnd-001",
+    ],
 )
 def test_malformed_case_id_is_rejected(case_id: str) -> None:
     with pytest.raises(ValidationError):
         Case.model_validate(_case_data(case_id))
+
+
+@pytest.mark.parametrize(
+    ("case_id", "category"),
+    [("hand-001", "escalate"), ("esc-001", "handoff"), ("ord-001", "handoff")],
+)
+def test_id_prefix_must_match_the_category(case_id: str, category: str) -> None:
+    with pytest.raises(ValidationError):
+        Case.model_validate(_case_data(case_id, category))
+
+
+def test_load_cases_reads_the_handoff_folder(tmp_path: Path) -> None:
+    _write(tmp_path, _case_data("hand-002", "handoff"))
+    _write(tmp_path, _case_data("esc-001", "escalate"))
+    _write(tmp_path, _case_data("hand-001", "handoff"))
+
+    cases = load_cases(tmp_path)
+
+    assert [(c.id, c.category) for c in cases] == [
+        ("esc-001", "escalate"),
+        ("hand-001", "handoff"),
+        ("hand-002", "handoff"),
+    ]
 
 
 def test_unknown_category_is_rejected() -> None:

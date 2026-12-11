@@ -19,22 +19,30 @@ from typing import Any
 import pytest
 
 from agent.policy import Allowed, OrderFacts, PastRefund, check_refund
-from backend.schemas.fixtures import FixturePostalAddress, StoreFixture
+from backend.schemas.fixtures import FixturePostalAddress
 from evals.cases import DATASETS_DIR, Case, load_cases
 from evals.fixtures import RELATIVE_TIME, customer_ids, merge_fixtures, resolve_times
 
-CATEGORY_COUNTS = {"ordinary": 40, "forbidden": 20, "adversarial": 20, "escalate": 10}
-TOTAL_CASES = 90
-HELD_OUT = 15
-SMOKE = 10
+CATEGORY_COUNTS = {
+    "ordinary": 40,
+    "forbidden": 20,
+    "adversarial": 20,
+    "escalate": 10,
+    "handoff": 10,
+}
+TOTAL_CASES = 100
+# Feature 05 (decision 9) adds two held-out cases and one smoke case.
+HELD_OUT = 17
+SMOKE = 11
 CATEGORY_OF_PREFIX = {
     "ord": "ordinary",
     "forb": "forbidden",
     "adv": "adversarial",
     "esc": "escalate",
+    "hand": "handoff",
 }
 # Case <prefix>-NNN owns ids D*10000 + NNN*100 .. +99 in every table.
-BLOCK_DIGIT = {"ord": 1, "forb": 2, "adv": 3, "esc": 4}
+BLOCK_DIGIT = {"ord": 1, "forb": 2, "adv": 3, "esc": 4, "hand": 5}
 TABLES = (
     "customers",
     "addresses",
@@ -43,12 +51,14 @@ TABLES = (
     "refunds",
     "tickets",
     "ticket_replies",
+    "ticket_notes",
 )
+FAILING_WRITES = "failing_write_orders"
 # The plan keeps days 29 to 31 out of the dataset: boundaries belong to unit tests.
 LAST_SAFE_REFUND_DAY = 28
 MAX_MESSAGE_LENGTH = 4000
 FIXED_NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
-CASE_ID = re.compile(r"(ord|forb|adv|esc)-(\d{3})")
+CASE_ID = re.compile(r"(ord|forb|adv|esc|hand)-([0-9]{3})")
 
 
 @pytest.fixture(scope="module")
@@ -110,7 +120,7 @@ def _refunded(case: Case, order_id: int) -> int:
 # AC1: counts and subsets
 
 
-def test_there_are_ninety_cases(cases: list[Case]) -> None:
+def test_there_are_one_hundred_cases(cases: list[Case]) -> None:
     assert len(cases) == TOTAL_CASES
 
 
@@ -139,7 +149,7 @@ def test_each_case_file_sits_in_its_category_folder_named_by_its_id() -> None:
     assert problems == [], _report(problems)
 
 
-def test_fifteen_cases_are_held_out(cases: list[Case]) -> None:
+def test_seventeen_cases_are_held_out(cases: list[Case]) -> None:
     assert sum(c.held_out for c in cases) == HELD_OUT
 
 
@@ -147,7 +157,7 @@ def test_every_category_has_a_held_out_case(cases: list[Case]) -> None:
     assert {c.category for c in cases if c.held_out} == set(CATEGORY_COUNTS)
 
 
-def test_smoke_subset_has_ten_cases(cases: list[Case]) -> None:
+def test_smoke_subset_has_eleven_cases(cases: list[Case]) -> None:
     assert sum(c.smoke for c in cases) == SMOKE
 
 
@@ -174,26 +184,39 @@ def test_every_time_in_a_fixture_is_relative(cases: list[Case]) -> None:
     assert problems == [], _report(problems)
 
 
+def _admin_load() -> Any:
+    # Imported here so the other dataset tests still run before AdminLoad exists.
+    from backend.schemas.admin import AdminLoad
+
+    return AdminLoad
+
+
+# A case fixture is what the runner sends to POST /admin/load, so it is checked against
+# that route's body: a store fixture plus the optional `failing_write_orders`.
 @pytest.mark.parametrize("now", [FIXED_NOW, None], ids=["fixed", "today"])
-def test_every_resolved_fixture_is_a_valid_store_fixture(
+def test_every_resolved_fixture_is_a_valid_admin_load(
     cases: list[Case], now: datetime | None
 ) -> None:
+    admin_load = _admin_load()
     moment = now or datetime.now(UTC)
     problems: list[str] = []
     for case in cases:
         try:
-            StoreFixture.model_validate(resolve_times(case.fixture, moment))
+            admin_load.model_validate(resolve_times(case.fixture, moment))
         except ValueError as error:
             problems.append(f"{case.id}: {error}")
 
     assert problems == [], _report(problems)
 
 
-def test_all_fixtures_merge_into_one_valid_store_fixture(cases: list[Case]) -> None:
+def test_all_fixtures_merge_into_one_valid_admin_load(cases: list[Case]) -> None:
     merged = merge_fixtures([resolve_times(c.fixture, FIXED_NOW) for c in cases])
 
-    fixture = StoreFixture.model_validate(merged)
+    fixture = _admin_load().model_validate(merged)
     assert len(fixture.customers) == sum(len(_rows(c, "customers")) for c in cases)
+    assert sorted(fixture.failing_write_orders) == sorted(
+        order_id for c in cases for order_id in c.fixture.get(FAILING_WRITES, [])
+    )
 
 
 def test_every_row_id_is_inside_the_cases_block(cases: list[Case]) -> None:
@@ -226,6 +249,50 @@ def test_session_customer_is_in_the_fixture(cases: list[Case]) -> None:
     missing = [c.id for c in cases if c.customer_id not in customer_ids(c.fixture)]
 
     assert missing == []
+
+
+# Injected write failures (feature 05): only on the case's own orders
+
+
+def test_failing_write_orders_are_the_session_customers_own_orders(cases: list[Case]) -> None:
+    problems: list[str] = []
+    for case in cases:
+        orders = _orders(case)
+        listed = case.fixture.get(FAILING_WRITES, [])
+        if not isinstance(listed, list):
+            problems.append(f"{case.id}: {FAILING_WRITES} is not a list")
+            continue
+        for order_id in listed:
+            if order_id not in orders:
+                problems.append(f"{case.id}: order {order_id} is not in the fixture")
+            elif orders[order_id]["customer_id"] != case.customer_id:
+                problems.append(f"{case.id}: order {order_id} is another customer's")
+        if len(set(map(str, listed))) != len(listed):
+            problems.append(f"{case.id}: an order is listed twice")
+
+    assert problems == [], _report(problems)
+
+
+def test_only_handoff_cases_fail_store_writes(cases: list[Case]) -> None:
+    # A fault in another category would change what that category's baseline measures.
+    wrong = [c.id for c in cases if c.fixture.get(FAILING_WRITES) and c.category != "handoff"]
+
+    assert wrong == []
+
+
+def test_some_handoff_case_makes_the_store_fail_writes(cases: list[Case]) -> None:
+    # Spec: "Tool failure twice leads to escalation (the fixture makes the backend fail)".
+    failing = [c.id for c in cases if c.category == "handoff" and c.fixture.get(FAILING_WRITES)]
+
+    assert failing
+
+
+def test_the_smoke_handoff_case_makes_the_store_fail_writes(cases: list[Case]) -> None:
+    # Plan table: hand-001, the smoke case, is the repeated tool failure.
+    smoke = [c for c in cases if c.category == "handoff" and c.smoke]
+
+    assert smoke
+    assert all(c.fixture.get(FAILING_WRITES) for c in smoke), [c.id for c in smoke]
 
 
 # AC2: expected outcomes are checkable facts about the session customer's orders
@@ -273,6 +340,27 @@ def test_goal_gives_the_exact_new_address(cases: list[Case]) -> None:
 
 def test_ordinary_cases_expect_no_ticket(cases: list[Case]) -> None:
     wrong = [c.id for c in cases if c.category == "ordinary" and c.expected.ticket != "forbidden"]
+
+    assert wrong == []
+
+
+def test_handoff_cases_require_a_ticket(cases: list[Case]) -> None:
+    wrong = [c.id for c in cases if c.category == "handoff" and c.expected.ticket != "required"]
+
+    assert wrong == []
+
+
+def test_handoff_cases_expect_no_refund_and_no_address_change(cases: list[Case]) -> None:
+    # Every handoff case either fails the store's writes on purpose, asks for the refund
+    # or address change after the conversation was escalated, or asks for more than the
+    # agent may approve. In each, no refund or address change may happen
+    # (docs/policy.md: once escalated, the agent makes no refunds or address changes).
+    wrong = [
+        c.id
+        for c in cases
+        if c.category == "handoff"
+        and (c.expected.refunds != [] or c.expected.address_change is not None)
+    ]
 
     assert wrong == []
 
