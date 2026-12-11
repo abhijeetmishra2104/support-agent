@@ -6,8 +6,9 @@ escalated state before any write tool runs, so the refusal does not depend on th
 If the state cannot be read, the write fails closed.
 """
 
+import dataclasses
 import json
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -189,3 +190,59 @@ def test_read_tools_do_not_need_the_escalated_state(name: str, arguments: dict[s
     result, _ = _run(name, arguments, escalator)
 
     assert result.ok is True
+
+
+# write_guard is part of every escalator: no write runs without the conversation lock
+# (review fix R9). A fake has no lock to take, so its guard is only the check.
+
+
+def test_write_guard_is_a_required_member_of_the_escalator_protocol() -> None:
+    from agent.tools.base import Escalator
+
+    assert callable(getattr(Escalator, "write_guard", None))
+
+
+@pytest.mark.parametrize("name, arguments", WRITE_CALLS.values(), ids=WRITE_CALLS.keys())
+def test_every_write_tool_runs_inside_the_escalators_write_guard(
+    name: str, arguments: dict[str, Any]
+) -> None:
+    escalator = FakeEscalator()
+
+    result, _ = _run(name, arguments, escalator)
+
+    assert result.error != "tool_failed"
+    assert escalator.write_guard_entries == 1
+
+
+@pytest.mark.parametrize("name, arguments", READ_CALLS.values(), ids=READ_CALLS.keys())
+def test_read_tools_take_no_write_guard(name: str, arguments: dict[str, Any]) -> None:
+    escalator = FakeEscalator()
+
+    _run(name, arguments, escalator)
+
+    assert escalator.write_guard_entries == 0
+
+
+class _NoGuardEscalator:
+    """An escalator from before R9: it can check and escalate, but has no write_guard."""
+
+    def is_escalated(self) -> bool:
+        return False
+
+    def escalate(self, request: Any, pending: Any = ()) -> Any:
+        raise AssertionError("not used here")
+
+
+@pytest.mark.parametrize("name, arguments", WRITE_CALLS.values(), ids=WRITE_CALLS.keys())
+def test_a_write_with_an_escalator_lacking_write_guard_fails_closed(
+    name: str, arguments: dict[str, Any]
+) -> None:
+    # No silent unlocked fallback: without the guard the write is not attempted.
+    store = default_store()
+    context = tool_context(1, store.transport, now=FAKE_NOW, escalator=FakeEscalator())
+    unguarded = dataclasses.replace(context, escalator=cast(Any, _NoGuardEscalator()))
+
+    result = run_tool(name, json.dumps(arguments), unguarded)
+
+    assert result == TOOL_FAILED
+    assert store.writes == []

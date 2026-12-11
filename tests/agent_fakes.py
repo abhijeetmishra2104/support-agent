@@ -15,7 +15,8 @@ import dataclasses
 import itertools
 import json
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -294,12 +295,19 @@ class FakeEscalator:
         self.requests: list[EscalationRequest] = []
         self.pendings: list[list[dict[str, Any]]] = []
         self.is_escalated_calls = 0
+        self.write_guard_entries = 0
 
     def is_escalated(self) -> bool:
         self.is_escalated_calls += 1
         if self.is_escalated_error is not None:
             raise self.is_escalated_error
         return self.escalated
+
+    @contextmanager
+    def write_guard(self) -> Iterator[bool]:
+        """No lock to take in a fake: only the escalated check, counted."""
+        self.write_guard_entries += 1
+        yield self.is_escalated()
 
     def escalate(
         self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
