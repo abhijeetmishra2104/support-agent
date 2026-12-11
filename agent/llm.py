@@ -20,6 +20,8 @@ from openai.types.responses import (
     Response,
     ResponseFunctionToolCall,
     ResponseInputParam,
+    ResponseOutputItem,
+    ResponseReasoningItem,
     ToolParam,
 )
 
@@ -130,6 +132,9 @@ class OpenAIModelClient:
                 input=cast(ResponseInputParam, request.input),
                 tools=cast(list[ToolParam], request.tools),
                 store=False,
+                # With store=False the API keeps no reasoning state; the encrypted copy is
+                # what lets the next call carry the model's reasoning forward.
+                include=["reasoning.encrypted_content"],
             )
         # `from None` keeps the SDK exception, whose message can quote the request, out of
         # any traceback that reaches a log.
@@ -167,12 +172,20 @@ def _parse_response(response: Response) -> ModelResponse:
         output_items=[
             item.model_dump(mode="json", exclude_none=True, by_alias=True)
             for item in response.output
+            if _replayable(item)
         ],
         input_tokens=usage.input_tokens if usage else None,
         output_tokens=usage.output_tokens if usage else None,
         cached_input_tokens=getattr(details, "cached_tokens", None),
         request_id=response._request_id,
     )
+
+
+def _replayable(item: ResponseOutputItem) -> bool:
+    # A reasoning item without its encrypted content carries nothing the API can use, and
+    # it may refuse the request. Once saved, it would be replayed on every later call, so
+    # one bad response could break the conversation for good.
+    return not isinstance(item, ResponseReasoningItem) or bool(item.encrypted_content)
 
 
 def make_openai_model_client(
@@ -204,7 +217,8 @@ def complete_with_retries(
     """Call the model, retrying transient failures with backoff.
 
     Every attempt, failed or not, is logged and passed to `on_call`. Raises ModelUnavailable
-    after MAX_ATTEMPTS transient failures or on the first permanent one.
+    after MAX_ATTEMPTS transient failures or on the first permanent one; any other exception
+    is raised as it is, without a retry.
     """
     for attempt in range(1, MAX_ATTEMPTS + 1):
         start = clock()
@@ -217,6 +231,13 @@ def complete_with_retries(
                 raise ModelUnavailable(error_type) from error
             sleep(BACKOFF_SECONDS[attempt - 1])
             continue
+        except Exception as error:
+            # Not a model outage but a bug or an error type we did not expect: recorded like
+            # any attempt, then raised unchanged, because retrying would hide it.
+            _report(
+                on_call, _error_record(model.model, attempt, type(error).__name__, clock() - start)
+            )
+            raise
         _report(on_call, _ok_record(model.model, attempt, response, clock() - start))
         return response
     raise AssertionError("unreachable: the last attempt returns or raises")
