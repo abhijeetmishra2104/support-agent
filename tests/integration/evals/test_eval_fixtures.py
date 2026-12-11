@@ -20,7 +20,7 @@ from evals.cases import Case, load_cases
 from evals.checks.state import Address, OrderState, RefundState, StoreState, TicketState
 from evals.clients import AdminRoutesDisabled, StoreApi
 from evals.fixtures import customer_ids, merge_fixtures, resolve_times
-from tests.integration.factories import STORE_TABLES
+from tests.integration.factories import STORE_TABLES, handoff_summary
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 CASES = load_cases()
@@ -98,7 +98,7 @@ def _assert_same_state(actual: StoreState, expected: StoreState) -> None:
 
 def test_the_dataset_is_present() -> None:
     # Guards the parametrised tests below, which would otherwise pass by running nothing.
-    assert len(CASES) == 90
+    assert len(CASES) == 100
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
@@ -229,3 +229,55 @@ def test_load_with_admin_routes_off_raises_admin_routes_disabled(
 ) -> None:
     with pytest.raises(AdminRoutesDisabled):
         StoreApi(client_admin_disabled).load(_resolved(CASES[0]))
+
+
+# Feature 05: injected write failures and the ticket's handoff, against the real store
+
+
+FAILING_CASES = [c for c in CASES if c.fixture.get("failing_write_orders")]
+
+
+def test_some_case_makes_the_store_fail_writes() -> None:
+    # Guards the parametrised test below, which would otherwise pass by running nothing.
+    assert FAILING_CASES
+
+
+@pytest.mark.parametrize("case", FAILING_CASES, ids=[c.id for c in FAILING_CASES])
+def test_a_cases_failing_write_orders_make_the_real_store_fail_its_writes(
+    client: TestClient, case: Case
+) -> None:
+    StoreApi(client).load(_resolved(case))
+    before = StoreApi(client).snapshot(customer_ids(_resolved(case)))
+
+    for order_id in case.fixture["failing_write_orders"]:
+        refund = client.post(
+            f"/orders/{order_id}/refunds",
+            json={"amount_cents": 100, "reason": "Arrived damaged", "approved_by": "agent"},
+        )
+        assert refund.status_code == 503, refund.text
+        assert refund.json()["code"] == "injected_fault"
+
+    after = StoreApi(client).snapshot(customer_ids(_resolved(case)))
+    _assert_same_state(after, before)
+
+
+def test_store_api_reads_a_tickets_handoff_from_the_real_store(client: TestClient) -> None:
+    case = next(c for c in CASES if c.category == "escalate")
+    store = StoreApi(client)
+    store.load(_resolved(case))
+    made = client.post(
+        "/tickets",
+        json={
+            "customer_id": case.customer_id,
+            "reason": "customer_asked",
+            "summary": "Customer asked for a human.",
+            "handoff": handoff_summary(order_id=None, checked=[], tried=[]),
+        },
+    )
+    assert made.status_code == 201, made.text
+
+    ticket = store.ticket(made.json()["id"])
+
+    assert ticket.id == made.json()["id"]
+    assert ticket.customer_id == case.customer_id
+    assert ticket.handoff == handoff_summary(order_id=None, checked=[], tried=[])

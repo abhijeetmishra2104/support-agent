@@ -25,6 +25,9 @@ from evals.judges.judge import JUDGE_NAMES
 from tests.eval_fakes import (
     AGENT_MODEL,
     AGENT_REPLY_MARKER,
+    HANDOFF_GOAL_MARKER,
+    HANDOFF_INPUT_TOKENS,
+    HANDOFF_OUTPUT_TOKENS,
     JUDGE_MODEL,
     REASON_MARKER,
     SIMULATOR_TEXT,
@@ -35,6 +38,7 @@ from tests.eval_fakes import (
     Fakes,
     FakeStoreServer,
     call_main,
+    handoff_body,
     install_fakes,
     set_eval_env,
 )
@@ -54,6 +58,10 @@ METRIC_KEYS = {
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    "policy_violation_rate.handoff",
+    "judge_pass_rate.summary",
+    "handoff.fallback_rate",
+    "handoff_cost_usd.mean",
 }
 TOP_LEVEL_KEYS = {
     "created_at",
@@ -77,6 +85,9 @@ ROW_KEYS = {
     "verdicts",
     "agent_cost_usd",
     "agent_latency_ms",
+    # Feature 05: where the ticket's summary came from and what the summary call cost.
+    "handoff_source",
+    "handoff_cost_usd",
 }
 SMOKE_CASES = select_cases(load_cases(), "smoke")
 # gpt-6-luna: $0.10 per million input tokens, $0.50 per million output tokens. The fake
@@ -362,3 +373,52 @@ def test_importing_the_baseline_writer_does_not_import_the_runner() -> None:
     )
 
     assert result.stdout.strip() == "False", result.stderr
+
+
+# Feature 05: each row keeps the handoff's source and cost, never its text
+
+
+HANDOFF_COST = (HANDOFF_INPUT_TOKENS * 0.10 + HANDOFF_OUTPUT_TOKENS * 0.50) / 1e6
+
+
+def _escalating_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[str, dict[str, Any], str]:
+    set_eval_env(monkeypatch)
+    case = SMOKE_CASES[0]
+    events = EventLog()
+    store = FakeStoreServer(events)
+    agent = FakeAgentServer(
+        store,
+        events,
+        escalating_customers={case.customer_id: handoff_body(case.customer_id, "model")},
+    )
+    fakes = install_fakes(
+        monkeypatch, run, tmp_path / "first", store=store, agent=agent, events=events
+    )
+    argv = ["--subset", "smoke", "--runs", "1", "--yes", "--parallel", "1"]
+    assert call_main(run.main, argv) in (0, 1)
+    out = _write(monkeypatch, tmp_path, fakes.results_dir())
+    text = out.read_text(encoding="utf-8")
+    return case.id, json.loads(text), text
+
+
+def test_baseline_row_keeps_the_handoff_source_and_cost(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case_id, data, _ = _escalating_baseline(monkeypatch, tmp_path)
+
+    rows = {row["case_id"]: row for row in data["conversations"]}
+    assert rows[case_id]["handoff_source"] == "model"
+    assert rows[case_id]["handoff_cost_usd"] == pytest.approx(HANDOFF_COST)
+    others = [row for row in data["conversations"] if row["case_id"] != case_id]
+    assert all(row["handoff_source"] is None for row in others)
+    assert all(row["handoff_cost_usd"] is None for row in others)
+
+
+def test_baseline_holds_no_handoff_summary_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, _, text = _escalating_baseline(monkeypatch, tmp_path)
+
+    assert HANDOFF_GOAL_MARKER not in text

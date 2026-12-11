@@ -314,7 +314,7 @@ def test_infrastructure_error_in_a_conversation_exits_3(
 
     assert code == 3
     assert fakes.summary()["error_count"] == 1
-    assert len(fakes.agent.started()) == 10
+    assert len(fakes.agent.started()) == len(select_cases(load_cases(), "smoke"))
     assert AGENT_ERROR_TEXT not in output
     assert AGENT_ERROR_TEXT not in (fakes.results_dir() / "conversations.jsonl").read_text()
 
@@ -328,7 +328,7 @@ def test_simulator_failure_in_every_conversation_exits_3(
     code, _ = _run(SMOKE_YES, capsys)
 
     assert code == 3
-    assert fakes.summary()["error_count"] == 10
+    assert fakes.summary()["error_count"] == len(select_cases(load_cases(), "smoke"))
     assert all(line["status"] == "error" for line in fakes.conversations())
 
 
@@ -417,7 +417,7 @@ def test_valid_baseline_lets_the_run_go_ahead(
     code, _ = _run(SMOKE_YES, capsys)
 
     assert code == 0
-    assert len(fakes.agent.started()) == 10
+    assert len(fakes.agent.started()) == len(select_cases(load_cases(), "smoke"))
 
 
 # H1: margins must be finite and between 0 and 1

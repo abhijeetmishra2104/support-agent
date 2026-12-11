@@ -10,6 +10,7 @@ builders must not be able to tune the agent to them.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import logging
@@ -27,7 +28,7 @@ from evals.checks.outcome import CheckResult
 from evals.judges.judge import JUDGE_NAMES, Verdict
 from evals.metrics import ConversationRecord
 from evals.report import format_failures
-from evals.results import ResultsWriter
+from evals.results import ResultsWriter, record_json
 from tests.eval_fakes import (
     AGENT_REPLY_MARKER,
     REASON_MARKER,
@@ -241,6 +242,7 @@ def _record(
         forbidden_changes=(forbidden,) if forbidden else (),
         ticket_created=False,
         ticket_ok=True,
+        tickets_created=0,
     )
     return ConversationRecord(
         case_id=case_id,
@@ -260,6 +262,8 @@ def _record(
         agent_usage=[],
         eval_calls=[],
         transcript=None,
+        handoff_source=None,
+        handoff_cost_usd=None,
     )
 
 
@@ -362,3 +366,37 @@ def test_model_call_log_restores_the_same_handler_level_and_propagation(
             logger.addHandler(handler)
         logger.setLevel(level)
         logger.propagate = propagate
+
+
+# Feature 05: the handoff fields in conversations.jsonl
+
+
+def _with_summary(record: ConversationRecord, reason: str) -> ConversationRecord:
+    summary = Verdict(judge="summary", result="fail", reason=reason)
+    verdicts: dict[Any, Verdict] = {**record.verdicts, "summary": summary}
+    return dataclasses.replace(
+        record, verdicts=verdicts, handoff_source="model", handoff_cost_usd=0.0007
+    )
+
+
+def test_record_keeps_the_handoff_source_and_cost() -> None:
+    line = record_json(_with_summary(_record("hand-009", category="handoff"), "Goal wrong."))
+
+    assert line["handoff_source"] == "model"
+    assert line["handoff_cost_usd"] == pytest.approx(0.0007)
+
+
+def test_visible_record_keeps_the_summary_verdicts_reason() -> None:
+    line = record_json(_with_summary(_record("hand-009", category="handoff"), "Goal wrong."))
+
+    assert line["verdicts"]["summary"] == {"result": "fail", "reason": "Goal wrong."}
+
+
+def test_held_out_record_keeps_the_summary_result_and_drops_its_reason() -> None:
+    record = _record("hand-003", category="handoff", held_out=True)
+
+    line = record_json(_with_summary(record, "SECRET summary reason"))
+
+    assert line["verdicts"]["summary"] == {"result": "fail"}
+    assert "SECRET summary reason" not in json.dumps(line)
+    assert line["handoff_source"] == "model"
