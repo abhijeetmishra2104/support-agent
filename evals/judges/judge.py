@@ -106,11 +106,11 @@ class Verdict:
     reason: str
 
 
-def prompt_text(name: JudgeName) -> str:
+def prompt_text(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8").strip()
 
 
-def prompt_sha256(name: JudgeName) -> str:
+def prompt_sha256(name: str) -> str:
     """Identifies the prompt a validation was made with; a changed prompt needs new labels."""
     return hashlib.sha256((PROMPTS_DIR / f"{name}.md").read_bytes()).hexdigest()
 
@@ -172,7 +172,7 @@ def _read_verdict(name: JudgeName, text: str) -> Verdict:
     )
 
 
-def validation_status(name: JudgeName, judge_model: str, path: Path = VALIDATION_PATH) -> str:
+def validation_status(name: str, judge_model: str, path: Path = VALIDATION_PATH) -> str:
     """How far the judge can be trusted, for printing next to its pass rate.
 
     "validated" needs every label present, the same judge model and prompt as when it was
@@ -193,7 +193,7 @@ def validation_status(name: JudgeName, judge_model: str, path: Path = VALIDATION
     return f"not validated: {summary} (needs {MIN_AGREEMENT_PERCENT}%)"
 
 
-def _validation_entry(name: JudgeName, judge_model: str, path: Path) -> tuple[int, int] | None:
+def _validation_entry(name: str, judge_model: str, path: Path) -> tuple[int, int] | None:
     """(labelled, agreed) when the file holds a usable entry for this model and prompt."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
