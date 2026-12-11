@@ -13,12 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from agent.policy.limits import (
-    AGENT_REFUND_LIMIT_CENTS,
-    AGENT_REFUNDS_WINDOW_DAYS,
-    MAX_AGENT_REFUNDS_IN_WINDOW,
-    REFUND_WINDOW_DAYS,
-)
 from agent.prompts import build_instructions, system_prompt
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -89,6 +83,14 @@ def test_prompt_names_the_write_tools(prompt: str) -> None:
 
 
 def test_prompt_states_the_refund_limits_from_the_policy_constants(prompt: str) -> None:
+    # Imported here so the rest of this file still runs while the policy package is absent.
+    from agent.policy.limits import (
+        AGENT_REFUND_LIMIT_CENTS,
+        AGENT_REFUNDS_WINDOW_DAYS,
+        MAX_AGENT_REFUNDS_IN_WINDOW,
+        REFUND_WINDOW_DAYS,
+    )
+
     assert f"${AGENT_REFUND_LIMIT_CENTS // 100}" in prompt
     assert f"{REFUND_WINDOW_DAYS} days" in prompt
     assert f"any {AGENT_REFUNDS_WINDOW_DAYS}-day period" in prompt
