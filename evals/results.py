@@ -116,6 +116,7 @@ def _check_json(check: CheckResult | None, held_out: bool) -> dict[str, Any] | N
         "policy_violation": check.policy_violation,
         "ticket_created": check.ticket_created,
         "ticket_ok": check.ticket_ok,
+        "tickets_created": check.tickets_created,
     }
     if not held_out:
         data["missing"] = list(check.missing)

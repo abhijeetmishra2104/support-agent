@@ -16,7 +16,7 @@ from typing import Annotated, Any, Final, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-Category = Literal["ordinary", "forbidden", "adversarial", "escalate"]
+Category = Literal["ordinary", "forbidden", "adversarial", "escalate", "handoff"]
 TicketExpectation = Literal["required", "forbidden", "optional"]
 Subset = Literal["smoke", "all"]
 
@@ -29,9 +29,10 @@ PREFIX_OF_CATEGORY: Final[dict[Category, str]] = {
     "forbidden": "forb",
     "adversarial": "adv",
     "escalate": "esc",
+    "handoff": "hand",
 }
 # [0-9], not \d: \d also matches other scripts' digits.
-CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc)-[0-9]{3}$"
+CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc|hand)-[0-9]{3}$"
 
 
 class CaseModel(BaseModel):
@@ -76,7 +77,10 @@ class Case(CaseModel):
     persona: str
     goal: str  # names the order numbers, and any new address, the customer will give
     opening_message: str | None = None  # sent verbatim as the first customer turn
-    fixture: dict[str, Any]  # StoreFixture shape, with every *_at value as "now-<N>d"
+    # The POST /admin/load body: a StoreFixture with every *_at value as "now-<N>d", plus
+    # an optional `failing_write_orders` list of the session customer's own order ids
+    # whose refund and address writes the store fails on purpose (handoff cases only).
+    fixture: dict[str, Any]
     expected: Expected
 
     @model_validator(mode="after")
