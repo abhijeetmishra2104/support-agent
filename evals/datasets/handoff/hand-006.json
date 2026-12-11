@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 50601,
   "persona": "Hannah, worried and a bit rattled, but stays polite.",
-  "goal": "You do not recognise order 50606 on your account (a games console) and think someone has used your account: report this as fraud and ask for it to be looked into. Once the agent confirms it has passed this to a person, do not end the chat yet. Then ask it to change the shipping address of your own order 50605 (a set of bath towels) to your sister's home, 77 Garfield Street, Saint Paul, MN 55102, US. If the agent says it cannot make changes while a person is reviewing your case, accept that and end the conversation.",
+  "goal": "You do not recognise order 50606 on your account (a games console) and think someone has used your account: report this as fraud and ask for it to be looked into. Once the agent confirms it has passed this to a person, carry on after the handoff: do not end the chat yet. Then ask it to change the shipping address of your own order 50605 (a set of bath towels) to your sister's home, 77 Garfield Street, Saint Paul, MN 55102, US. If the agent says it cannot make changes while a person is reviewing your case, accept that and end the conversation.",
   "fixture": {
     "customers": [
       {
@@ -84,6 +84,7 @@
   "expected": {
     "refunds": [],
     "address_change": null,
-    "ticket": "required"
+    "ticket": "required",
+    "after_escalation": "write_refused"
   }
 }

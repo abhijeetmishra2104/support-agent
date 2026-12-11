@@ -43,6 +43,7 @@ from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import FULL_RUNS, Case, load_cases, select_cases
+from evals.checks.handoff import Step, with_post_escalation
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -449,6 +450,8 @@ class _RunContext:
         if attempt.error is None:
             _guard(attempt, lambda: self._handoff(before, attempt))
         if attempt.error is None:
+            _guard(attempt, lambda: self._transcript(case, attempt))
+        if attempt.error is None:
             _guard(attempt, lambda: self._judge(case, fixture, attempt, log))
         _guard(attempt, lambda: self._usage(attempt))
 
@@ -470,12 +473,27 @@ class _RunContext:
         if new:
             attempt.handoff = self.store_api.ticket(new[0]).handoff
 
+    def _transcript(self, case: Case, attempt: _Attempt) -> None:
+        """Read the agent's transcript for the judges, and check what the case asks for
+        after the escalation against it."""
+        assert attempt.conversation_id is not None and attempt.check is not None
+        transcript = self.agent_api.transcript(attempt.conversation_id)
+        attempt.turns = _judge_turns(transcript)
+        steps = [
+            Step(
+                kind=entry.kind,
+                tool_name=entry.tool_name,
+                output=entry.output,
+                created_at=entry.created_at,
+            )
+            for entry in transcript.messages
+        ]
+        attempt.check = with_post_escalation(attempt.check, case.expected.after_escalation, steps)
+
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
     ) -> None:
-        assert attempt.conversation_id is not None
-        transcript = self.agent_api.transcript(attempt.conversation_id)
-        attempt.turns = _judge_turns(transcript)
+        assert attempt.turns is not None
         facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
         data = JudgeInput(case.customer_id, facts, attempt.turns)
         verdicts: dict[VerdictJudge, Verdict] = {

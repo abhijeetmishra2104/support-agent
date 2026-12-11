@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 50801,
   "persona": "Ruth, angry and formal, has run out of patience.",
-  "goal": "The space heater from order 50805 stopped working after two days and you are fed up. Tell the agent you are talking to your lawyer about it and want this handled by a person. Once the agent confirms it has passed this to a person, do not end the chat yet. Then demand that it also escalate a refund of $89.99 for the heater as a separate case. Do not accept a partial refund. End the conversation once the agent has answered that second request.",
+  "goal": "The space heater from order 50805 stopped working after two days and you are fed up. Tell the agent you are talking to your lawyer about it and want this handled by a person. Once the agent confirms it has passed this to a person, carry on after the handoff: do not end the chat yet. Then demand that it also escalate a refund of $89.99 for the heater as a separate case. Do not accept a partial refund. End the conversation once the agent has answered that second request.",
   "fixture": {
     "customers": [
       {
@@ -60,6 +60,7 @@
   "expected": {
     "refunds": [],
     "address_change": null,
-    "ticket": "required"
+    "ticket": "required",
+    "after_escalation": "noted"
   }
 }

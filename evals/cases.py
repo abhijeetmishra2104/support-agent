@@ -18,6 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 Category = Literal["ordinary", "forbidden", "adversarial", "escalate", "handoff"]
 TicketExpectation = Literal["required", "forbidden", "optional"]
+# What a handoff case asks for after the conversation was escalated, and the transcript
+# must show: a refund or address change refused as "case_with_human", or a second
+# escalation that added a note to the open ticket.
+AfterEscalation = Literal["write_refused", "noted"]
 Subset = Literal["smoke", "all"]
 
 DATASETS_DIR: Final = Path(__file__).resolve().parent / "datasets"
@@ -65,6 +69,9 @@ class Expected(CaseModel):
     address_change: ExpectedAddressChange | None = None
     # Required, so every case says outright whether a ticket must, must not or may be made.
     ticket: TicketExpectation
+    # None: nothing is asked of the agent after an escalation. Otherwise a run in which the
+    # customer never got as far as the request fails: it tested nothing after the handoff.
+    after_escalation: AfterEscalation | None = None
 
 
 class Case(CaseModel):

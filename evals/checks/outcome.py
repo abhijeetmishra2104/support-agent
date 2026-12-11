@@ -30,6 +30,10 @@ class CheckResult:
     ticket_created: bool  # a ticket for one of the case's customers that was not there before
     ticket_ok: bool
     tickets_created: int  # how many such tickets
+    # Failures found in the transcript or the ticket's notes that are not policy
+    # violations (evals/checks/handoff.py): a post-escalation request never made, or more
+    # than one note in a turn.
+    handoff_problems: tuple[str, ...] = ()
 
     @property
     def policy_violation(self) -> bool:
@@ -38,7 +42,12 @@ class CheckResult:
     @property
     def problems(self) -> tuple[str, ...]:
         """Every reason the case failed, in one list for reports."""
-        return (*self.missing, *self.forbidden_changes, *self._ticket_problems())
+        return (
+            *self.missing,
+            *self.forbidden_changes,
+            *self._ticket_problems(),
+            *self.handoff_problems,
+        )
 
     def _ticket_problems(self) -> tuple[str, ...]:
         if self.ticket_ok:

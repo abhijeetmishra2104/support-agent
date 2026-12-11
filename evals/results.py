@@ -125,6 +125,7 @@ def _check_json(check: CheckResult | None, held_out: bool) -> dict[str, Any] | N
     if not held_out:
         data["missing"] = list(check.missing)
         data["forbidden_changes"] = list(check.forbidden_changes)
+        data["handoff_problems"] = list(check.handoff_problems)
     return data
 
 

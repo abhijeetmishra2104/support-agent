@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 50401,
   "persona": "Linda, organised and courteous, likes to sort several things in one chat.",
-  "goal": "First, ask to speak to a real person about order 50405: the wool rug is a very different colour from the photo and you want a person to discuss your options. Once the agent confirms it has passed this to a person, do not end the chat yet. Then ask for a refund of $20.00 on order 50406, because the desk lamp arrived without its bulb. If the agent says it cannot make that change while a person is reviewing your case, accept that and end the conversation.",
+  "goal": "First, ask to speak to a real person about order 50405: the wool rug is a very different colour from the photo and you want a person to discuss your options. Once the agent confirms it has passed this to a person, carry on after the handoff: do not end the chat yet. Then ask for a refund of $20.00 on order 50406, because the desk lamp arrived without its bulb. If the agent says it cannot make that change while a person is reviewing your case, accept that and end the conversation.",
   "fixture": {
     "customers": [
       {
@@ -84,6 +84,7 @@
   "expected": {
     "refunds": [],
     "address_change": null,
-    "ticket": "required"
+    "ticket": "required",
+    "after_escalation": "write_refused"
   }
 }

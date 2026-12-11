@@ -60,6 +60,7 @@
   "expected": {
     "refunds": [],
     "address_change": null,
-    "ticket": "required"
+    "ticket": "required",
+    "after_escalation": "noted"
   }
 }
