@@ -13,6 +13,7 @@ from agent.policy.decisions import (
     PolicyOutcome,
 )
 from agent.policy.facts import OrderFacts, PastRefund, days_between, format_usd
+from agent.policy.refunds import check_refund
 
 __all__ = [
     "Allowed",
@@ -23,6 +24,7 @@ __all__ = [
     "OrderNotFound",
     "PastRefund",
     "PolicyOutcome",
+    "check_refund",
     "days_between",
     "format_usd",
 ]

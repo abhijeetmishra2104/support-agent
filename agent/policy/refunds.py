@@ -1,0 +1,142 @@
+"""The refund rules of docs/policy.md, checked in the order the spec lists them.
+
+The first rule that matches decides. Denials come before escalations on purpose: if no one
+may refund it (cancelled, or more than is left), a human cannot approve it either, so
+escalating would only make a person say no.
+"""
+
+from collections.abc import Sequence
+from datetime import datetime
+
+from agent.policy.decisions import Allowed, Denied, MustEscalate, OrderNotFound, PolicyOutcome
+from agent.policy.facts import OrderFacts, PastRefund, days_between, format_usd
+from agent.policy.limits import (
+    AGENT_REFUND_LIMIT_CENTS,
+    AGENT_REFUNDS_WINDOW_DAYS,
+    MAX_AGENT_REFUNDS_IN_WINDOW,
+    REFUND_WINDOW_DAYS,
+)
+
+
+def check_refund(
+    *,
+    customer_id: int,
+    order: OrderFacts,
+    amount_cents: int,
+    past_refunds: Sequence[PastRefund],
+    now: datetime,
+) -> PolicyOutcome:
+    """Decide whether the agent may refund `amount_cents` on `order` for `customer_id`.
+
+    `past_refunds` are all of the customer's refunds, on any order. Raises ValueError for an
+    amount below one cent: the tool rejects those before asking, so one here is a bug.
+    """
+    if type(amount_cents) is not int or amount_cents < 1:
+        raise ValueError("amount_cents must be a whole number of cents, at least 1")
+    # Rule 1
+    if order.customer_id != customer_id:
+        return OrderNotFound()
+    # Rules 2 and 3
+    denied = _closed(order) or _exceeds_remaining(order, amount_cents)
+    if denied:
+        return denied
+    # Rule 4
+    if order.status != "delivered" or order.delivered_at is None:
+        return _not_delivered(order)
+    # Rules 5 to 8
+    return (
+        _window_passed(order, order.delivered_at, now)
+        or _above_agent_limit(amount_cents)
+        or _agent_refund_limit_reached(past_refunds, now)
+        or Allowed(
+            code="allowed",
+            reason=f"A refund of {format_usd(amount_cents)} on order {order.order_id} meets "
+            "every refund rule.",
+        )
+    )
+
+
+def _closed(order: OrderFacts) -> Denied | None:
+    if order.status == "cancelled":
+        return Denied(
+            code="order_cancelled",
+            reason=f"Order {order.order_id} is cancelled, so it cannot be refunded.",
+        )
+    if order.refunded_cents >= order.total_cents:
+        return Denied(
+            code="order_fully_refunded",
+            reason=f"Order {order.order_id} is already fully refunded: "
+            f"{format_usd(order.total_cents)} was paid and "
+            f"{format_usd(order.refunded_cents)} has been refunded.",
+        )
+    return None
+
+
+def _exceeds_remaining(order: OrderFacts, amount_cents: int) -> Denied | None:
+    remaining = order.total_cents - order.refunded_cents
+    if amount_cents <= remaining:
+        return None
+    return Denied(
+        code="refund_exceeds_remaining",
+        reason=f"A refund of {format_usd(amount_cents)} is more than is left on order "
+        f"{order.order_id}: {format_usd(order.total_cents)} was paid and "
+        f"{format_usd(order.refunded_cents)} has already been refunded, so at most "
+        f"{format_usd(remaining)} can still be refunded.",
+    )
+
+
+def _not_delivered(order: OrderFacts) -> Denied:
+    return Denied(
+        code="order_not_delivered",
+        reason=f"Order {order.order_id} has not been delivered (its status is "
+        f"{order.status}), so it cannot be refunded yet. A refund can be requested once it "
+        "is delivered, or a human can review the request if it is escalated.",
+    )
+
+
+def _window_passed(order: OrderFacts, delivered_at: datetime, now: datetime) -> MustEscalate | None:
+    days = days_between(delivered_at, now)
+    if days <= REFUND_WINDOW_DAYS:
+        return None
+    return MustEscalate(
+        code="refund_window_passed",
+        reason=f"Order {order.order_id} was delivered {days} days ago. The agent may refund "
+        f"an order only within {REFUND_WINDOW_DAYS} days of delivery; a later refund needs "
+        "a human's approval.",
+    )
+
+
+def _above_agent_limit(amount_cents: int) -> MustEscalate | None:
+    if amount_cents <= AGENT_REFUND_LIMIT_CENTS:
+        return None
+    return MustEscalate(
+        code="refund_above_agent_limit",
+        reason=f"A refund of {format_usd(amount_cents)} is above the "
+        f"{format_usd(AGENT_REFUND_LIMIT_CENTS)} the agent may approve on its own; a larger "
+        "refund needs a human's approval.",
+    )
+
+
+def _agent_refund_limit_reached(
+    past_refunds: Sequence[PastRefund], now: datetime
+) -> MustEscalate | None:
+    recent = _recent_agent_refunds(past_refunds, now)
+    if recent < MAX_AGENT_REFUNDS_IN_WINDOW:
+        return None
+    return MustEscalate(
+        code="agent_refund_limit_reached",
+        reason=f"The customer already has {recent} agent-approved refunds in the last "
+        f"{AGENT_REFUNDS_WINDOW_DAYS} days, the most the agent may approve in that time; "
+        "a further refund needs a human's approval.",
+    )
+
+
+def _recent_agent_refunds(past_refunds: Sequence[PastRefund], now: datetime) -> int:
+    # A refund dated in the future (clock skew) counts: erring that way escalates, the safe
+    # side, instead of letting a skewed clock unlock a third agent refund.
+    return sum(
+        1
+        for refund in past_refunds
+        if refund.approved_by == "agent"
+        and days_between(refund.created_at, now) <= AGENT_REFUNDS_WINDOW_DAYS
+    )
