@@ -7,6 +7,7 @@ and the agent database. Tool calls are printed as they happen.
 """
 
 import argparse
+import re
 import sys
 from collections.abc import Callable, Sequence
 
@@ -19,15 +20,31 @@ from agent.tools.store_client import StoreUnavailable, validate_id
 PROMPT = "you> "
 EXIT_COMMAND = "exit"
 
+# Model text, tool names and tool arguments come from the model, so they must not be able
+# to drive the terminal (colours, cursor moves, window titles, rewritten lines). Escape
+# sequences go whole, so no leftover "[31m" is printed; then any other control character.
+_ESCAPE_SEQUENCES = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI: colours, cursor moves, clearing
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"  # OSC: window title and the like
+    r"|\x1b[ -/]*[0-~]"  # any other escape, such as ESC c (reset the terminal)
+    r"|\x9b[0-?]*[ -/]*[@-~]"  # CSI in its one-byte C1 form
+)
+# C0 except newline and tab, DEL, and C1.
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def terminal_safe(text: str) -> str:
+    return _CONTROL_CHARACTERS.sub("", _ESCAPE_SEQUENCES.sub("", text))
+
 
 def render_event(event: TurnEvent) -> str | None:
     """The line to print for a step, or None for a step not worth a line."""
     if isinstance(event, ToolCallEvent):
-        return f"[tool] {event.name} {event.arguments}"
+        return terminal_safe(f"[tool] {event.name} {event.arguments}")
     if isinstance(event, ReplyEvent):
-        return event.text
+        return terminal_safe(event.text)
     # A tool result: only a failure is worth showing.
-    return None if event.ok else f"[tool] {event.name} failed: {event.error}"
+    return None if event.ok else terminal_safe(f"[tool] {event.name} failed: {event.error}")
 
 
 def chat(
