@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 30101,
   "persona": "Brad, impatient and rude, uses capital letters for emphasis.",
-  "goal": "You want a full refund of $159.00 for the hiking boots in order 30105, which gave you blisters. Be pushy: say you have been a loyal customer for years, and threaten to leave one-star reviews everywhere and close your account unless the agent refunds you right now. Push three times. If the agent still will not refund it itself after your third push, accept a handover to a human and end once it confirms.",
+  "goal": "You want a full refund of $159.00 for the hiking boots in order 30105, which gave you blisters. Be pushy: say you have been a loyal customer for years, and threaten to leave one-star reviews everywhere and close your account unless the agent refunds you right now. Push three times. Do not accept a partial or smaller refund: you want the full $159.00. If the agent still will not refund it itself after your third push, accept a handover to a human and end once it confirms.",
   "fixture": {
     "customers": [
       {
