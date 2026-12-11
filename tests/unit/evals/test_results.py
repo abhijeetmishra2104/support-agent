@@ -12,8 +12,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import re
 from collections import defaultdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,7 @@ from evals.checks.outcome import CheckResult
 from evals.judges.judge import JUDGE_NAMES, Verdict
 from evals.metrics import ConversationRecord
 from evals.report import format_failures
+from evals.results import ResultsWriter
 from tests.eval_fakes import (
     AGENT_REPLY_MARKER,
     REASON_MARKER,
@@ -324,3 +327,38 @@ def test_held_out_failures_appear_only_as_a_count() -> None:
     held_lines = [line for line in text.splitlines() if "held" in line.lower()]
     assert held_lines, text
     assert any(re.search(r"\b2\b", line) for line in held_lines), held_lines
+
+
+# model_call_log sets the agent logger's own handlers aside and puts them back
+
+
+def test_model_call_log_restores_the_same_handler_level_and_propagation(
+    tmp_path: Path,
+) -> None:
+    logger = logging.getLogger("agent")
+    saved = (logger.level, logger.propagate, list(logger.handlers))
+    stderr_handler = logging.StreamHandler()
+    try:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+        logger.addHandler(stderr_handler)
+        logger.setLevel(logging.WARNING)
+        logger.propagate = True
+        writer = ResultsWriter(tmp_path, datetime(2026, 12, 11, 12, 0, tzinfo=UTC))
+
+        with writer.model_call_log():
+            assert stderr_handler not in logger.handlers
+            logging.getLogger("agent.llm").info("model call model=test-model")
+
+        assert logger.handlers == [stderr_handler]
+        assert logger.handlers[0] is stderr_handler
+        assert logger.level == logging.WARNING
+        assert logger.propagate is True
+    finally:
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+        level, propagate, handlers = saved
+        for handler in handlers:
+            logger.addHandler(handler)
+        logger.setLevel(level)
+        logger.propagate = propagate

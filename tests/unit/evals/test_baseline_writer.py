@@ -10,6 +10,8 @@ an offline run against fakes, and the output goes to a temporary path, never to 
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -333,3 +335,30 @@ def test_allow_partial_writes_a_baseline_from_a_smoke_run(
 
     assert code == 0
     assert out.exists()
+
+
+# evals.baseline stands alone: writing a baseline never loads the runner
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_full_run_count_is_a_shared_constant_of_three() -> None:
+    from evals.cases import FULL_RUNS
+
+    assert FULL_RUNS == 3
+
+
+def test_importing_the_baseline_writer_does_not_import_the_runner() -> None:
+    probe = "import sys, evals.baseline; print('evals.run' in sys.modules)"
+
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    )
+
+    assert result.stdout.strip() == "False", result.stderr

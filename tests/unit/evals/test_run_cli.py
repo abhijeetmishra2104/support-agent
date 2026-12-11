@@ -518,3 +518,22 @@ def test_dry_run_prints_the_estimate_without_an_api_key(
     assert re.search(r"\b10 conversations\b", output), output
     assert re.search(r"\$\d+\.\d+", output), output
     _assert_nothing_contacted(fakes)
+
+
+# Credentials in a URL are never printed
+
+
+def test_dry_run_hides_credentials_in_both_urls(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BACKEND_URL", "http://user:secret@localhost:8000")
+    monkeypatch.setenv("AGENT_API_URL", "http://agentuser:agentsecret@agent.test:8001")
+
+    code, output = _run(SMOKE, capsys)
+
+    assert code == 2
+    for credential in ("user", "secret", "agentuser", "agentsecret"):
+        assert credential not in output, credential
+    assert "http://localhost:8000" in output
+    assert "http://agent.test:8001" in output
+    _assert_nothing_contacted(fakes)

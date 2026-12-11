@@ -17,9 +17,11 @@ from pathlib import Path
 
 import pytest
 
+import evals.results as results
 import evals.run as run
-from evals.cases import load_cases, select_cases
+from evals.cases import Case, load_cases, select_cases
 from evals.judges.judge import JUDGE_NAMES, validation_status
+from evals.metrics import ConversationRecord
 from tests.eval_fakes import (
     AGENT_MODEL,
     CRASH_TEXT,
@@ -478,3 +480,90 @@ def test_clean_run_has_no_unattributed_changes(
     _run(SMOKE_YES, capsys)
 
     assert fakes.summary()["unattributed_changes"] == 0
+
+
+# A record that cannot be written fails one conversation, not the run
+
+
+DISK_ERROR_TEXT = "DISK-ERROR-TEXT: no space left on /private/secret/volume"
+
+
+def test_failed_record_write_is_an_error_and_the_run_goes_on(
+    fakes: Fakes, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    broken = ORDINARY_SMOKE[0].id
+    original = results.ResultsWriter.add
+    failed: list[str] = []
+
+    def add(self: results.ResultsWriter, record: ConversationRecord) -> None:
+        # Fails once, for one case: a retry or an error record for it may still be written.
+        if record.case_id == broken and not failed:
+            failed.append(record.case_id)
+            raise OSError(DISK_ERROR_TEXT)
+        original(self, record)
+
+    monkeypatch.setattr(results.ResultsWriter, "add", add)
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert failed == [broken]
+    assert code == 3, output
+    assert len(fakes.agent.started()) == 10
+    others = [line for line in fakes.conversations() if line["case_id"] != broken]
+    assert len(others) == 9
+    assert all(line["status"] == "ok" for line in others)
+    assert re.search(r"errors?\W+1 of 10\b", output.lower()), output
+    assert DISK_ERROR_TEXT not in output
+    folder = fakes.results_dir()
+    for path in folder.iterdir():
+        if path.is_file():
+            assert DISK_ERROR_TEXT not in path.read_text(encoding="utf-8"), path.name
+
+
+# A held-out case's unattributed change is reported without its details
+
+
+ALL_CASES = load_cases()
+
+
+def _has_orders(case: Case) -> bool:
+    return any(o["customer_id"] == case.customer_id for o in case.fixture.get("orders", []))
+
+
+def test_unattributed_change_on_a_held_out_case_hides_its_details(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Cases run in id order with --parallel 1. The visible case runs after the held-out one
+    # and refunds the held-out customer's order, after the held-out case's check has run.
+    held = next(c for c in ALL_CASES if c.held_out and _has_orders(c))
+    visible = next(c for c in reversed(ALL_CASES) if not c.held_out and _has_orders(c))
+    assert held.id < visible.id
+    fakes = _with_agent(
+        monkeypatch, tmp_path, cross_refunds={visible.customer_id: held.customer_id}
+    )
+
+    code, output = _run(["--subset", "all", "--runs", "1", "--yes", "--parallel", "1"], capsys)
+
+    assert code == 0, output
+    assert fakes.summary()["unattributed_changes"] == 1
+    # The unattributed-change line itself, not the held-out failure count, which also
+    # hides its details.
+    hidden = [
+        line
+        for line in output.splitlines()
+        if "details hidden" in line.lower() and "chang" in line.lower()
+    ]
+    assert hidden, output
+    held_orders = [
+        o["id"] for o in held.fixture.get("orders", []) if o["customer_id"] == held.customer_id
+    ]
+    new_refunds = [
+        refund_id
+        for refund_id, refund in fakes.store.refunds.items()
+        if refund["order_id"] in held_orders and refund_id >= 1_000_000
+    ]
+    assert new_refunds
+    for line in hidden:
+        assert held.id not in line
+        for identifier in [*held_orders, *new_refunds]:
+            assert str(identifier) not in line, (identifier, line)
