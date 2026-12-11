@@ -42,7 +42,7 @@ from agent.conversations import (
     ticket_rows,
     transcript_entries,
 )
-from agent.grounding import is_grounded
+from agent.grounding import ToolStep, is_grounded, known_values
 from agent.llm import ModelClient, ModelRequest, classify_output_items, complete_with_retries
 from agent.prompts import handoff_prompt
 from agent.schemas import TranscriptEntry
@@ -288,41 +288,52 @@ class ToolFacts:
     tried: list[Attempt]
 
 
-def tool_facts(entries: Sequence[TranscriptEntry]) -> ToolFacts:
-    """One line per tool call that has a result, newest kept: lookups under `checked`,
-    refunds and address changes under `tried` with the policy decision the tool returned.
+def tool_steps(entries: Sequence[TranscriptEntry]) -> list[ToolStep]:
+    """Each call to a registered tool that has a result, in order, with the call's arguments
+    and its result parsed. Anything else (an unknown tool, unreadable JSON) is left out."""
+    calls = {entry.call_id: entry for entry in entries if entry.kind == "tool_call"}
+    steps: list[ToolStep] = []
+    for result in entries:
+        call = calls.get(result.call_id) if result.kind == "tool_result" else None
+        if call is None or call.tool_name not in _TOOLS_BY_NAME:
+            continue
+        payload = _json_object(result.output)
+        if payload is not None:
+            steps.append(ToolStep(call.tool_name, _json_object(call.arguments) or {}, payload))
+    return steps
+
+
+def tool_facts(steps: Sequence[ToolStep]) -> ToolFacts:
+    """One line per tool call, newest kept: lookups under `checked`, refunds and address
+    changes under `tried` with the policy decision the tool returned.
 
     The pending escalate_to_human call is this handoff itself, so escalations are left out.
     """
-    calls = {entry.call_id: entry for entry in entries if entry.kind == "tool_call"}
     checked: list[CheckedFact] = []
     tried: list[Attempt] = []
-    for result in entries:
-        call = calls.get(result.call_id) if result.kind == "tool_result" else None
-        tool = _TOOLS_BY_NAME.get(call.tool_name or "") if call is not None else None
-        payload = _json_object(result.output)
-        if call is None or tool is None or tool is ESCALATE_TO_HUMAN or payload is None:
+    for step in steps:
+        tool = _TOOLS_BY_NAME[step.tool_name]
+        if tool is ESCALATE_TO_HUMAN:
             continue
-        label = _label(tool.name, call, payload)
+        label = _label(step)
         try:
             if tool.writes:
-                tried.append(_attempt(label, payload))
+                tried.append(_attempt(label, step))
             else:
-                checked.append(CheckedFact(what=label, found=_found(payload)))
+                checked.append(CheckedFact(what=label, found=_found(step.result)))
         except ValidationError:
             continue  # text the store would refuse; a fact less beats a lost escalation
     return ToolFacts(checked=checked[-MAX_ITEMS:], tried=tried[-MAX_ITEMS:])
 
 
-def _label(tool_name: str, call: TranscriptEntry, payload: dict[str, Any]) -> str:
+def _label(step: ToolStep) -> str:
     """The tool name, with the order number only when the result shows the order is the
     customer's: an ok result, or a policy decision, which runs after the ownership check."""
-    arguments = _json_object(call.arguments) or {}
-    order_id = arguments.get("order_id")
-    proven = payload.get("ok") is True or payload.get("decision") is not None
+    order_id = step.arguments.get("order_id")
+    proven = step.result.get("ok") is True or step.result.get("decision") is not None
     if proven and type(order_id) is int:
-        return f"{tool_name} {order_id}"[:LABEL_LIMIT]
-    return tool_name
+        return f"{step.tool_name} {order_id}"[:LABEL_LIMIT]
+    return step.tool_name
 
 
 def _found(payload: dict[str, Any]) -> str:
@@ -337,7 +348,8 @@ def _found(payload: dict[str, Any]) -> str:
     return ("; ".join(parts) or "found")[:DETAIL_LIMIT]
 
 
-def _attempt(label: str, payload: dict[str, Any]) -> Attempt:
+def _attempt(label: str, step: ToolStep) -> Attempt:
+    payload = step.result
     decision = payload.get("decision")
     if decision not in ("Allowed", "Denied", "MustEscalate"):
         decision = None
@@ -732,7 +744,8 @@ class ConversationHandoff:
         facts code built from the tool results either way."""
         with self._sessions() as session:
             saved, in_progress = self._entries(session, pending)
-        facts = tool_facts([*saved, *in_progress])
+        steps = tool_steps([*saved, *in_progress])
+        facts = tool_facts(steps)
         # The model just failed after retries; asking it again would only add delay.
         if request.trigger == "model_failure":
             return fallback_summary(request, facts)
@@ -752,7 +765,7 @@ class ConversationHandoff:
         if summary is None:
             logger.warning("Handoff summary did not match the schema; using the fallback")
             return fallback_summary(request, facts)
-        if not self._grounded(summary, [*saved, *in_progress], request):
+        if not self._grounded(summary, steps, request):
             logger.warning("Handoff summary named data no tool result grounds; fallback")
             return fallback_summary(request, facts)
         return StoredHandoff(
@@ -776,13 +789,12 @@ class ConversationHandoff:
     def _grounded(
         self,
         summary: HandoffSummary,
-        entries: Sequence[TranscriptEntry],
+        steps: Sequence[ToolStep],
         request: EscalationRequest,
     ) -> bool:
-        outputs = [e.output for e in entries if e.kind == "tool_result" and e.output]
         return is_grounded(
             [summary.customer_goal, summary.stop_reason, summary.next_step],
-            outputs,
+            known_values(steps),
             StoreOwnData(self._store, self._customer_id),
             # The tool read this order as the customer's before escalating.
             verified_order_ids=[request.order_id] if request.order_id is not None else [],
