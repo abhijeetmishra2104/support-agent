@@ -22,7 +22,6 @@ from agent.tools.base import (
     Tool,
     ToolContext,
     ToolResult,
-    write_guard,
 )
 from agent.tools.customers import GET_CUSTOMER
 from agent.tools.orders import GET_ORDER, LIST_ORDERS
@@ -59,8 +58,9 @@ def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
             return _call(tool, arguments, context)
         # Before the arguments are even parsed: an escalated conversation gets the same
         # answer for every write, and the store is never asked. If the state cannot be
-        # read, the exception below makes it TOOL_FAILED, so the write fails closed.
-        with write_guard(context.escalator) as escalated:
+        # read, or the escalator has no guard, the exception below makes it TOOL_FAILED, so
+        # the write fails closed.
+        with context.escalator.write_guard() as escalated:
             if escalated:
                 return CASE_WITH_HUMAN
             return _call(tool, arguments, context)

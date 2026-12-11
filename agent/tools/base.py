@@ -6,11 +6,11 @@ never exception text or a stack trace, and they never quote the arguments the mo
 
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol, get_args, runtime_checkable
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from pydantic import AfterValidator, Field, StrictInt
 
@@ -67,29 +67,12 @@ class Escalator(Protocol):
         """Open a ticket, or note the open one. Raises the store client's exceptions."""
         ...
 
-
-@runtime_checkable
-class LockingEscalator(Escalator, Protocol):
-    """An Escalator that can keep escalations waiting while a write tool runs."""
-
     def write_guard(self) -> AbstractContextManager[bool]:
-        """Hold the lock escalations take until the context exits; give whether the
-        conversation is escalated, read under that lock."""
+        """What a write tool runs inside, from its escalated check to the end of its store
+        write: hold the lock escalations take until the context exits, and give whether the
+        conversation is escalated, read under that lock. Required, so no write can run
+        unlocked by accident; a test fake with no lock to take only checks."""
         ...
-
-
-def write_guard(escalator: Escalator) -> AbstractContextManager[bool]:
-    """What a write tool runs inside: from the escalated check to the end of its store write,
-    no escalation of the conversation can start, so none can open a ticket in between. An
-    escalator without a lock, such as a test fake, is only checked."""
-    if isinstance(escalator, LockingEscalator):
-        return escalator.write_guard()
-    return _checked(escalator)
-
-
-@contextmanager
-def _checked(escalator: Escalator) -> Iterator[bool]:
-    yield escalator.is_escalated()
 
 
 @dataclass(frozen=True)
