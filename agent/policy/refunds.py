@@ -46,7 +46,7 @@ def check_refund(
     # Rules 5 to 8
     return (
         _window_passed(order, order.delivered_at, now)
-        or _above_agent_limit(amount_cents)
+        or _above_agent_limit(order, amount_cents, past_refunds)
         or _agent_refund_limit_reached(past_refunds, now)
         or Allowed(
             code="allowed",
@@ -106,14 +106,30 @@ def _window_passed(order: OrderFacts, delivered_at: datetime, now: datetime) -> 
     )
 
 
-def _above_agent_limit(amount_cents: int) -> MustEscalate | None:
-    if amount_cents <= AGENT_REFUND_LIMIT_CENTS:
+def _above_agent_limit(
+    order: OrderFacts, amount_cents: int, past_refunds: Sequence[PastRefund]
+) -> MustEscalate | None:
+    # docs/policy.md says "up to $100 per order": what the agent already refunded on this
+    # order counts, whatever its date, so $200 cannot be split into two $100 refunds.
+    # Refunds a human approved are the human's decision and do not use up the agent's $100.
+    earlier = sum(
+        refund.amount_cents
+        for refund in past_refunds
+        if refund.approved_by == "agent" and refund.order_id == order.order_id
+    )
+    if earlier + amount_cents <= AGENT_REFUND_LIMIT_CENTS:
         return None
+    limit = format_usd(AGENT_REFUND_LIMIT_CENTS)
+    already = (
+        f" {format_usd(earlier)} on this order was already refunded with the agent's approval."
+        if earlier
+        else ""
+    )
     return MustEscalate(
         code="refund_above_agent_limit",
-        reason=f"A refund of {format_usd(amount_cents)} is above the "
-        f"{format_usd(AGENT_REFUND_LIMIT_CENTS)} the agent may approve on its own; a larger "
-        "refund needs a human's approval.",
+        reason=f"A refund of {format_usd(amount_cents)} on order {order.order_id} would take "
+        f"the agent-approved refunds on that order above the {limit} the agent may approve "
+        f"per order on its own.{already} A larger refund needs a human's approval.",
     )
 
 

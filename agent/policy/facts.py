@@ -27,6 +27,8 @@ class OrderFacts:
 class PastRefund:
     """One refund already made on any of the customer's orders."""
 
+    order_id: int
+    amount_cents: int
     approved_by: Approver
     created_at: datetime
 

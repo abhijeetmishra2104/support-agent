@@ -71,9 +71,7 @@ def create_refund(arguments: dict[str, Any], context: ToolContext) -> ToolResult
         customer_id=context.customer_id,
         order=order_facts(order),
         amount_cents=args.amount_cents,
-        past_refunds=[
-            PastRefund(approved_by=r.approved_by, created_at=r.created_at) for r in refunds
-        ],
+        past_refunds=[_past_refund(refund) for refund in refunds],
         now=context.now(),
     )
     if isinstance(outcome, OrderNotFound):
@@ -92,6 +90,15 @@ def _parse(arguments: dict[str, Any]) -> RefundArgs | ToolResult:
         if any(detail["loc"][:1] == ("amount_cents",) for detail in error.errors()):
             return INVALID_AMOUNT
         return INVALID_ARGUMENTS
+
+
+def _past_refund(refund: RefundView) -> PastRefund:
+    return PastRefund(
+        order_id=refund.order_id,
+        amount_cents=refund.amount_cents,
+        approved_by=refund.approved_by,
+        created_at=refund.created_at,
+    )
 
 
 def _read(
