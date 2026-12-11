@@ -334,6 +334,7 @@ class _Attempt:
     # The structured summary of the ticket the conversation opened, if it has one. Held in
     # memory for the summary judge only; never written anywhere.
     handoff: dict[str, Any] | None = None
+    note_times: tuple[datetime, ...] = ()  # when each note on that ticket was added
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
 
@@ -462,7 +463,8 @@ class _RunContext:
         attempt.check = check_outcome(case.expected, before, attempt.after)
 
     def _handoff(self, before: StoreState, attempt: _Attempt) -> None:
-        """Read the structured summary of the ticket this conversation opened.
+        """Read the structured summary and the notes of the ticket this conversation
+        opened.
 
         Only the first new ticket is read: a conversation may open at most one, and a
         second one already fails the check. Tickets from before the conversation are
@@ -470,12 +472,15 @@ class _RunContext:
         """
         assert attempt.after is not None
         new = sorted(set(attempt.after.tickets) - set(before.tickets))
-        if new:
-            attempt.handoff = self.store_api.ticket(new[0]).handoff
+        if not new:
+            return
+        ticket = self.store_api.ticket(new[0])
+        attempt.handoff = ticket.handoff
+        attempt.note_times = ticket.note_times
 
     def _transcript(self, case: Case, attempt: _Attempt) -> None:
         """Read the agent's transcript for the judges, and check what the case asks for
-        after the escalation against it."""
+        after the escalation and the one-note-per-turn rule against it."""
         assert attempt.conversation_id is not None and attempt.check is not None
         transcript = self.agent_api.transcript(attempt.conversation_id)
         attempt.turns = _judge_turns(transcript)
@@ -488,7 +493,9 @@ class _RunContext:
             )
             for entry in transcript.messages
         ]
-        attempt.check = with_post_escalation(attempt.check, case.expected.after_escalation, steps)
+        attempt.check = with_post_escalation(
+            attempt.check, case.expected.after_escalation, steps, attempt.note_times
+        )
 
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog

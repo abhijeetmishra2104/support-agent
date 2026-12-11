@@ -1,12 +1,14 @@
 """Checks on a conversation's handoff that the store snapshots alone cannot make.
 
-They amend the outcome check (evals/checks/outcome.py) once the runner has read the
-agent's transcript:
+They amend the outcome check (evals/checks/outcome.py) once the runner has read the new
+ticket from the store and the agent's transcript:
 
 - the request a handoff case makes after the escalation must show in the transcript, as a
   write refused with `case_with_human` or a second escalation answered with `noted`;
   otherwise the run tested nothing after the handoff and fails, without being a policy
   violation;
+- a turn may add at most one note to the conversation's ticket, so a customer repeating
+  "open another ticket" cannot flood the person picking it up.
 
 The transcript's tool results are the agent's own record of what each tool returned, not
 what the agent said: a write refused in code always returns `case_with_human`.
@@ -14,6 +16,8 @@ what the agent said: a write refused in code always returns `case_with_human`.
 
 import dataclasses
 import json
+from bisect import bisect_right
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -43,12 +47,18 @@ class Step:
 
 
 def with_post_escalation(
-    result: CheckResult, after_escalation: AfterEscalation | None, steps: Sequence[Step]
+    result: CheckResult,
+    after_escalation: AfterEscalation | None,
+    steps: Sequence[Step],
+    note_times: Sequence[datetime],
 ) -> CheckResult:
-    """The check with the post-escalation request applied."""
+    """The check with the post-escalation request and the one-note-per-turn rule applied."""
     problems: list[str] = []
     if after_escalation is not None and not _shows(after_escalation, steps):
         problems.append(f"{NEVER_MADE}: {WHAT_WAS_EXPECTED[after_escalation]}")
+    most = most_notes_in_a_turn(steps, note_times)
+    if most > 1:
+        problems.append(f"{most} notes added to the ticket in one turn, where at most one may be")
     return _with(result, handoff_problems=problems)
 
 
@@ -94,3 +104,15 @@ def _json_object(text: str) -> dict[str, Any]:
     except ValueError:
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def most_notes_in_a_turn(steps: Sequence[Step], note_times: Sequence[datetime]) -> int:
+    """The largest number of notes that fall in one turn.
+
+    A turn starts at a customer message: the agent saves it before it does anything else,
+    so a note the agent adds in that turn is stamped after it. Store and agent share one
+    database clock.
+    """
+    starts = sorted(step.created_at for step in steps if step.kind == "user")
+    per_turn = Counter(bisect_right(starts, moment) for moment in note_times)
+    return max(per_turn.values(), default=0)
