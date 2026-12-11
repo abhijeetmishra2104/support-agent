@@ -1,0 +1,119 @@
+"""The terminal chat: rendering of steps, the chat loop and its arguments."""
+
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import cast
+
+import pytest
+
+from agent.cli import chat, main, render_event
+from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
+from agent.service import AgentService
+
+CONVERSATION_ID = 7
+
+
+class StubService:
+    """Stands in for AgentService: one conversation, and a fixed set of events per message."""
+
+    def __init__(self, events: list[TurnEvent]) -> None:
+        self.events = events
+        self.started: list[int] = []
+        self.sent: list[tuple[int, str]] = []
+
+    def start_conversation(self, customer_id: int) -> SimpleNamespace:
+        self.started.append(customer_id)
+        return SimpleNamespace(id=CONVERSATION_ID, customer_id=customer_id)
+
+    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+        self.sent.append((conversation_id, text))
+        return iter(self.events)
+
+
+def _reader(*lines: str) -> Callable[[str], str]:
+    """Stands in for input(): returns the lines in order, then signals end of input."""
+    remaining = list(lines)
+
+    def read_line(prompt: str) -> str:
+        if not remaining:
+            raise EOFError
+        return remaining.pop(0)
+
+    return read_line
+
+
+def test_tool_call_is_rendered_with_its_arguments() -> None:
+    event = ToolCallEvent(call_id="c1", name="get_order", arguments='{"order_id": 1001}')
+
+    assert render_event(event) == '[tool] get_order {"order_id": 1001}'
+
+
+def test_failed_tool_result_is_rendered_with_its_error() -> None:
+    event = ToolResultEvent(call_id="c1", name="get_order", ok=False, error="store_unavailable")
+
+    assert render_event(event) == "[tool] get_order failed: store_unavailable"
+
+
+def test_successful_tool_result_prints_nothing() -> None:
+    event = ToolResultEvent(call_id="c1", name="get_order", ok=True, error=None)
+
+    assert render_event(event) is None
+
+
+def test_reply_is_rendered_as_its_text() -> None:
+    assert render_event(ReplyEvent(text="It shipped.", outcome="answered")) == "It shipped."
+
+
+def test_chat_sends_each_line_and_prints_steps_and_reply() -> None:
+    service = StubService(
+        [
+            ToolCallEvent(call_id="c1", name="list_orders", arguments="{}"),
+            ToolResultEvent(call_id="c1", name="list_orders", ok=True, error=None),
+            ReplyEvent(text="Your latest order shipped.", outcome="answered"),
+        ]
+    )
+    written: list[str] = []
+
+    chat(
+        cast(AgentService, service),
+        1,
+        read_line=_reader("Where is my latest order?", "exit"),
+        write=written.append,
+    )
+
+    assert service.started == [1]
+    assert service.sent == [(CONVERSATION_ID, "Where is my latest order?")]
+    output = "\n".join(written)
+    assert "[tool] list_orders {}" in output
+    assert "Your latest order shipped." in output
+
+
+def test_chat_ends_on_end_of_input() -> None:
+    service = StubService([])
+
+    chat(cast(AgentService, service), 1, read_line=_reader(), write=lambda _: None)
+
+    assert service.sent == []
+
+
+def test_chat_ends_on_exit_without_sending_it() -> None:
+    service = StubService([])
+
+    chat(
+        cast(AgentService, service),
+        1,
+        read_line=_reader("exit", "never read"),
+        write=lambda _: None,
+    )
+
+    assert service.sent == []
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["--customer"], ["--customer", "abc"]], ids=["missing", "no-value", "not-int"]
+)
+def test_customer_argument_must_be_an_integer(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(argv)
+
+    assert raised.value.code == 2
