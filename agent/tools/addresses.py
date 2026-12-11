@@ -43,21 +43,33 @@ _STORE_REFUSALS = {
     "escalated.",
 }
 
-# Bidi embedding, override and isolate characters: they can make an address display in a
-# different order from how it is stored, on a label or in the human console.
-_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+# Characters that change how an address displays without being visible themselves: bidi
+# embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069), direction marks
+# (U+200E, U+200F, U+061C) that reorder text, and the zero-width space (U+200B) that makes
+# two different addresses look the same. Only these format characters are listed, not all
+# of category Cf: the zero-width non-joiner and joiner (U+200C, U+200D) are part of correct
+# spelling in Persian and in Indic scripts, so blocking them would refuse real addresses.
+_INVISIBLE_MARKS = frozenset(
+    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c\u200b"
+)
+# Control characters (Cc: line breaks, tabs, escape, the C1 controls) and the line and
+# paragraph separators (Zl, Zp, U+2028 and U+2029), which also start a new line.
+_LINE_BREAKING_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
 def _reject_control_characters(value: str) -> str:
-    """An address is one line per field: control characters (category Cc, which includes
-    line breaks, tabs, escape and the C1 controls) and bidi controls are refused.
+    """An address is one line per field, shown as stored: control characters, line and
+    paragraph separators, and the invisible marks above are refused.
 
     Runs after whitespace is stripped, so a trailing newline is trimmed, not refused; one
     inside the value is refused.
     """
     for character in value:
-        if unicodedata.category(character) == "Cc" or character in _BIDI_CONTROLS:
-            raise ValueError("address fields must not contain control characters")
+        if (
+            unicodedata.category(character) in _LINE_BREAKING_CATEGORIES
+            or character in _INVISIBLE_MARKS
+        ):
+            raise ValueError("address fields must not contain control or invisible characters")
     return value
 
 
