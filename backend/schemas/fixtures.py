@@ -191,7 +191,7 @@ class StoreFixture(FixtureModel):
             *self._over_refunded_orders(),
         ]
         if problems:
-            raise ValueError(_report(problems))
+            raise ValueError(report_problems(problems))
         return self
 
     def _repeated_ids(self) -> list[str]:
@@ -281,7 +281,7 @@ class StoreFixture(FixtureModel):
         ]
 
 
-def _report(problems: Sequence[str]) -> str:
+def report_problems(problems: Sequence[str]) -> str:
     """Join problems up to the length budget, then say how many were left out."""
     shown: list[str] = []
     length = 0

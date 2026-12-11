@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from backend.config import Settings, load_settings
 from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
+from backend.faults import WriteFaults
 from backend.routes import admin, customers, health, orders, tickets
 
 
@@ -30,6 +31,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)
+    # Orders whose writes WriteFaults fails; set by /admin/load, cleared by /admin/reset.
+    app.state.failing_write_orders = frozenset()
     register_error_handlers(app)
     for router in (health.router, customers.router, orders.router, tickets.router):
         app.include_router(router)
@@ -38,4 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # from the OpenAPI schema.
     if settings.enable_admin_routes:
         app.include_router(admin.router)
+        # Same reasoning: without admin routes the store has no way to fail writes on
+        # purpose, even if the in-memory list were somehow set.
+        app.add_middleware(WriteFaults)
     return app
