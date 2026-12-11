@@ -132,8 +132,8 @@ skips reasoning items, and gives each tool result the name of its call (matched 
 - **Unexpected errors.** Anything that is not a model outage (a database error, a bug) is
   not hidden. With `stream=false` it becomes 500 `internal_error`; with streaming, the
   200 status has already been sent, so the stream ends with an `error` event.
-- **Untrusted text in logs and the terminal.** A tool name the request did not offer is
-  logged and stored in `model_calls` as `unknown`. The terminal chat strips escape
+- **Untrusted text in logs and the terminal.** A tool name that is not one of the three
+  registered tools is logged and stored in `model_calls` as `unknown`. The terminal chat strips escape
   sequences and control characters before printing model text and tool arguments.
 
 ## Running it
