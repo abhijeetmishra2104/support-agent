@@ -345,6 +345,18 @@ def test_stream_true_streams_events(
     assert events == _expected_stream("Two orders.")
 
 
+def test_streamed_reply_is_neither_cached_nor_buffered_by_proxies(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    scripted_model.extend(_list_orders_then("Two orders."))
+    conversation_id = _start(agent_client)
+
+    response, _ = _stream(agent_client, conversation_id, "Orders?")
+
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+
+
 def test_three_model_failures_stream_the_failure_message(
     agent_client: TestClient, scripted_model: ScriptedModel
 ) -> None:

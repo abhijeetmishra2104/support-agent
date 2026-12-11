@@ -117,3 +117,69 @@ def test_customer_argument_must_be_an_integer(argv: list[str]) -> None:
         main(argv)
 
     assert raised.value.code == 2
+
+
+# Model text and tool arguments are printed to a terminal, so they must not be able to
+# drive it: no colour changes, cursor moves, title changes or line rewrites.
+
+
+def _has_control_characters(text: str) -> bool:
+    return any(
+        (ord(char) < 0x20 and char not in "\n\t") or 0x7F <= ord(char) <= 0x9F for char in text
+    )
+
+
+def test_escape_sequence_is_removed_from_reply_text() -> None:
+    event = ReplyEvent(text="Your order \x1b[31mshipped\x1b[0m.", outcome="answered")
+
+    assert render_event(event) == "Your order shipped."
+
+
+def test_escape_sequence_is_removed_from_tool_arguments() -> None:
+    event = ToolCallEvent(call_id="c1", name="get_order", arguments='{"order_id": 1001}\x1b[2J')
+
+    assert render_event(event) == '[tool] get_order {"order_id": 1001}'
+
+
+def test_control_characters_are_removed_but_newlines_and_tabs_are_kept() -> None:
+    event = ReplyEvent(text="a\x00b\x07c\x08d\re\x7ff\n\tg", outcome="answered")
+
+    assert render_event(event) == "abcdef\n\tg"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Order\x9b31m shipped",
+        "Order shipped\x85",
+        "\x1b]0;owned\x07Order shipped",
+        "\x1bcOrder shipped",
+    ],
+    ids=["c1-csi", "c1-nel", "osc-title", "esc-reset"],
+)
+def test_no_control_character_reaches_the_terminal(text: str) -> None:
+    rendered = render_event(ReplyEvent(text=text, outcome="answered"))
+
+    assert rendered is not None
+    assert not _has_control_characters(rendered)
+    assert "shipped" in rendered
+
+
+def test_printable_text_is_left_alone() -> None:
+    text = "Café order #1001: 2 mugs, total $45.00 ✓\nThanks!"
+
+    assert render_event(ReplyEvent(text=text, outcome="answered")) == text
+
+
+def test_chat_never_writes_an_escape_sequence() -> None:
+    service = StubService(
+        [
+            ToolCallEvent(call_id="c1", name="list_orders", arguments="{}\x1b[1A"),
+            ReplyEvent(text="\x1b[2KShipped.", outcome="answered"),
+        ]
+    )
+    written: list[str] = []
+
+    chat(cast(AgentService, service), 1, read_line=_reader("Orders?"), write=written.append)
+
+    assert written[1:] == ["[tool] list_orders {}", "Shipped."]

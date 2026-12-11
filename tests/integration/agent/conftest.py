@@ -49,6 +49,8 @@ AGENT_ALEMBIC_INI = REPO_ROOT / "agent" / "alembic.ini"
 DEFAULT_AGENT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/agent_test"
 AGENT_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls")
 TODAY = date(2026, 12, 11)
+# The agent app only answers requests for its own host names.
+AGENT_BASE_URL = "http://localhost"
 
 
 @pytest.fixture(scope="session")
@@ -164,7 +166,9 @@ def agent_client_factory(
                 agent_sessions, scripted_model, store_transport, model_sleep
             )
             app = create_app(agent_settings, service=service)
-            client = TestClient(app, raise_server_exceptions=raise_server_exceptions)
+            client = TestClient(
+                app, base_url=AGENT_BASE_URL, raise_server_exceptions=raise_server_exceptions
+            )
             return stack.enter_context(client)
 
         yield build

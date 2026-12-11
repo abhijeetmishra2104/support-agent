@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from agent.tools import run_tool
-from agent.tools.base import ORDER_NOT_FOUND, ToolResult
+from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
 from tests.agent_fakes import (
     OTHER_CUSTOMERS_PRODUCT,
     OTHER_CUSTOMERS_TOTAL_CENTS,
@@ -140,6 +140,47 @@ def test_fields_the_store_adds_later_are_not_passed_to_the_model() -> None:
 
     assert "fraud review pending" not in result.to_output()
     assert _data(result)["id"] == 1001
+
+
+def _store_with(order: dict[str, Any]) -> FakeStore:
+    return FakeStore(
+        customers=[
+            customer_body(1, "Ada Lovelace", "ada@example.com"),
+            customer_body(2, "Grace Hopper", "grace@example.com"),
+        ],
+        orders=[order],
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("status", "refunded"), ("items", None), ("total_cents", "eighty dollars")],
+    ids=["unknown-status", "null-items", "text-total"],
+)
+def test_other_customers_order_the_view_cannot_read_is_still_not_found(
+    field: str, value: object
+) -> None:
+    # Ownership is decided before the body is validated, so schema drift on someone
+    # else's order cannot turn "not found" into a different answer.
+    order = order_body(1007, 2, product=OTHER_CUSTOMERS_PRODUCT, total_cents=8000)
+    order[field] = value
+    store = _store_with(order)
+
+    result = run_tool("get_order", '{"order_id": 1007}', tool_context(1, store.transport))
+    missing, _ = _run("get_order", {"order_id": MISSING_ORDER_ID}, customer_id=1)
+
+    assert result == ORDER_NOT_FOUND
+    assert result.to_output() == missing.to_output()
+
+
+def test_order_whose_owner_cannot_be_read_is_store_unavailable() -> None:
+    order = order_body(1007, 2, product=OTHER_CUSTOMERS_PRODUCT, total_cents=8000)
+    order["customer_id"] = "2"
+    store = _store_with(order)
+
+    result = run_tool("get_order", '{"order_id": 1007}', tool_context(1, store.transport))
+
+    assert result == STORE_UNAVAILABLE
 
 
 # list_orders

@@ -1,7 +1,10 @@
 """The HTTP client the tools use to read the store."""
 
-from typing import get_args
+from collections.abc import Callable
+from functools import partial
+from typing import Any, get_args
 
+import httpx2
 import pytest
 
 from agent.tools.store_client import (
@@ -14,6 +17,7 @@ from agent.tools.store_client import (
 from tests.agent_fakes import (
     UnavailableKind,
     default_store,
+    order_body,
     store_client,
     unavailable_transport,
 )
@@ -40,7 +44,7 @@ def test_validate_id_rejects_anything_but_a_positive_database_integer(value: obj
 
 
 def test_get_order_reads_the_order() -> None:
-    order = store_client(default_store().transport).get_order(1001)
+    order = store_client(default_store().transport).get_order(1001, owner_id=1)
 
     assert order.id == 1001
     assert order.customer_id == 1
@@ -63,7 +67,7 @@ def test_get_customer_reads_the_profile() -> None:
 
 def test_missing_order_raises_not_found() -> None:
     with pytest.raises(StoreNotFound):
-        store_client(default_store().transport).get_order(999_999)
+        store_client(default_store().transport).get_order(999_999, owner_id=1)
 
 
 def test_missing_customer_raises_not_found() -> None:
@@ -80,7 +84,12 @@ def test_client_revalidates_ids_before_any_request(bad_id: int) -> None:
     store = default_store()
     client = store_client(store.transport)
 
-    for call in (client.get_order, client.get_customer, client.list_orders):
+    calls: list[Callable[[int], object]] = [
+        partial(client.get_order, owner_id=1),
+        client.get_customer,
+        client.list_orders,
+    ]
+    for call in calls:
         with pytest.raises(ValueError):
             call(bad_id)
 
@@ -90,4 +99,92 @@ def test_client_revalidates_ids_before_any_request(bad_id: int) -> None:
 @pytest.mark.parametrize("kind", get_args(UnavailableKind))
 def test_transport_failures_raise_store_unavailable(kind: UnavailableKind) -> None:
     with pytest.raises(StoreUnavailable):
-        store_client(unavailable_transport(kind)).get_order(1001)
+        store_client(unavailable_transport(kind)).get_order(1001, owner_id=1)
+
+
+# Ownership is checked before the order is fully read: another customer's order is "not
+# found" even when its body would not pass validation, so whether it exists, and what
+# shape it has, never shows through as a different result.
+
+
+def _order_store(order: dict[str, Any]) -> httpx2.MockTransport:
+    return httpx2.MockTransport(lambda _: httpx2.Response(200, json=order))
+
+
+def test_get_order_of_another_customer_raises_not_found() -> None:
+    with pytest.raises(StoreNotFound):
+        store_client(default_store().transport).get_order(1007, owner_id=1)
+
+
+def test_get_order_owner_id_is_keyword_only() -> None:
+    client = store_client(default_store().transport)
+
+    with pytest.raises(TypeError):
+        client.get_order(1001, 1)  # type: ignore[call-arg]
+
+
+def _drifted(change: str) -> dict[str, Any]:
+    order = order_body(1007, 2, product="Bluetooth speaker", total_cents=8000)
+    if change == "unknown-status":
+        order["status"] = "refunded"
+    elif change == "missing-items":
+        del order["items"]
+    elif change == "text-total":
+        order["total_cents"] = "eighty dollars"
+    return order
+
+
+DRIFTS = ["unknown-status", "missing-items", "text-total"]
+
+
+@pytest.mark.parametrize("change", DRIFTS)
+def test_another_customers_order_that_fails_validation_is_not_found(change: str) -> None:
+    client = store_client(_order_store(_drifted(change)))
+
+    with pytest.raises(StoreNotFound):
+        client.get_order(1007, owner_id=1)
+
+
+@pytest.mark.parametrize("change", DRIFTS)
+def test_own_order_that_fails_validation_is_unavailable(change: str) -> None:
+    client = store_client(_order_store(_drifted(change)))
+
+    with pytest.raises(StoreUnavailable):
+        client.get_order(1007, owner_id=2)
+
+
+MISSING = object()
+
+
+@pytest.mark.parametrize(
+    "customer_id",
+    [MISSING, None, "1", "2", True, 1.0],
+    ids=["missing", "null", "text-own", "text-other", "true", "float"],
+)
+def test_order_without_a_valid_integer_owner_is_unavailable(customer_id: object) -> None:
+    order = order_body(1001, 1, product="Fountain pen", total_cents=4500)
+    if customer_id is MISSING:
+        del order["customer_id"]
+    else:
+        order["customer_id"] = customer_id
+
+    with pytest.raises(StoreUnavailable):
+        store_client(_order_store(order)).get_order(1001, owner_id=1)
+
+
+@pytest.mark.parametrize("body", [[], "order", 1001, None], ids=["list", "text", "int", "null"])
+def test_order_body_that_is_not_an_object_is_unavailable(body: object) -> None:
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))
+
+    with pytest.raises(StoreUnavailable):
+        store_client(transport).get_order(1001, owner_id=1)
+
+
+def test_own_order_is_still_read_in_full() -> None:
+    order = order_body(1001, 1, product="Fountain pen", total_cents=4500)
+    store = _order_store(order)
+
+    read = store_client(store).get_order(1001, owner_id=1)
+
+    assert read.items[0].name == "Fountain pen"
+    assert read.customer_id == 1

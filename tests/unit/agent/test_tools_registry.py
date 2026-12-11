@@ -7,6 +7,7 @@ from typing import cast
 import pytest
 
 from agent.tools import MAX_ARGUMENTS_LENGTH, TOOLS, run_tool, tool_definitions
+from agent.tools import base as tools_base
 from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, ToolResult
 from agent.tools.store_client import StoreClient
 from tests.agent_fakes import default_store, tool_context
@@ -89,6 +90,34 @@ def test_store_unavailable_result_says_the_store_cannot_be_reached_right_now() -
     assert STORE_UNAVAILABLE.message.startswith("The store could not be reached right now")
 
 
+def test_store_unavailable_message_states_only_the_fact() -> None:
+    # What to tell the customer belongs in the system prompt, not in data the model reads.
+    assert STORE_UNAVAILABLE.message == "The store could not be reached right now."
+
+
+# Every error a tool can return, found by scanning the module, so a new one is covered too.
+ERROR_RESULTS = {
+    value.error: value
+    for value in vars(tools_base).values()
+    if isinstance(value, ToolResult) and not value.ok
+}
+INSTRUCTION_PHRASES = ("tell", "use only", "you should", "please")
+
+
+def test_the_error_results_are_found() -> None:
+    assert {"order_not_found", "store_unavailable", "invalid_arguments", "unknown_tool"} <= set(
+        ERROR_RESULTS
+    )
+
+
+@pytest.mark.parametrize("error", sorted(str(code) for code in ERROR_RESULTS))
+def test_tool_error_messages_state_facts_not_instructions(error: str) -> None:
+    message = (ERROR_RESULTS[error].message or "").lower()
+
+    assert message
+    assert [phrase for phrase in INSTRUCTION_PHRASES if phrase in message] == []
+
+
 def test_order_not_found_is_an_error_result_with_a_message() -> None:
     assert ORDER_NOT_FOUND.ok is False
     assert ORDER_NOT_FOUND.error
@@ -169,7 +198,7 @@ class BrokenStore:
     def list_orders(self, customer_id: int) -> None:
         raise RuntimeError(INTERNAL_DETAIL)
 
-    def get_order(self, order_id: int) -> None:
+    def get_order(self, order_id: int, *, owner_id: int) -> None:
         raise RuntimeError(INTERNAL_DETAIL)
 
 

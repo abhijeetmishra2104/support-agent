@@ -24,7 +24,7 @@ def test_health_answers_when_the_database_is_unreachable() -> None:
         store=store_client(default_store().transport),
     )
 
-    with TestClient(create_app(settings, service=service)) as client:
+    with TestClient(create_app(settings, service=service), base_url="http://localhost") as client:
         response = client.get("/health")
 
     engine.dispose()
