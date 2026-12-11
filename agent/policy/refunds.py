@@ -133,7 +133,7 @@ def _above_agent_limit(
         code="refund_above_agent_limit",
         reason=f"A refund of {format_usd(amount_cents)} on order {order.order_id} would take "
         f"the agent-approved refunds on that order above the {limit} the agent may approve "
-        f"per order on its own.{already} A larger refund needs a human's approval.",
+        f"per order on its own.{already} This refund needs a human's approval.",
     )
 
 
