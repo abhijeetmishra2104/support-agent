@@ -5,17 +5,12 @@ they come from AGENT_MODEL and JUDGE_MODEL, and whatever needs one checks it is 
 """
 
 import os
-import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 # Local defaults for runs from the host, matching the ports docker compose publishes.
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
 DEFAULT_BACKEND_URL = "http://localhost:8000"
-
-# The request's reasoning effort is a single lower-case word ("none", "low", "high"). The
-# check is only on shape, so a new effort the API adds needs no change here.
-REASONING_EFFORT_PATTERN = re.compile(r"[a-z]+")
 
 
 @dataclass(frozen=True)
@@ -51,10 +46,6 @@ def load_settings() -> EvalSettings:
 def _optional(name: str) -> str | None:
     """The stripped value, or None when the variable is unset, empty or blank."""
     return os.environ.get(name, "").strip() or None
-
-
-def is_valid_reasoning_effort(value: str) -> bool:
-    return REASONING_EFFORT_PATTERN.fullmatch(value) is not None
 
 
 def display_url(url: str) -> str:

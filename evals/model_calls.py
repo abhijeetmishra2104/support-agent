@@ -7,9 +7,9 @@ passes a CallLog as `on_call` to keep each attempt for costing and the results f
 
 import threading
 
-from agent.config import ConfigError
+from agent.config import ConfigError, check_reasoning_effort
 from agent.llm import ModelCallRecord, ModelClient, make_openai_model_client
-from evals.config import EvalSettings, is_valid_reasoning_effort
+from evals.config import EvalSettings
 
 
 def make_judge_model(settings: EvalSettings) -> ModelClient:
@@ -30,13 +30,8 @@ def make_judge_model(settings: EvalSettings) -> ModelClient:
     ]
     if missing:
         raise ConfigError(f"Set {' and '.join(missing)} before running the evals.")
-    effort = settings.reasoning_effort
-    if effort is not None and not is_valid_reasoning_effort(effort):
-        # repr() shows hidden characters, so a stray space or quote is visible in the error.
-        raise ConfigError(
-            f"MODEL_REASONING_EFFORT must be a single lower-case word such as none, low or "
-            f"high, not {effort!r}. Leave it empty to send no reasoning setting."
-        )
+    # The agent's own check, so the agent and the evals accept exactly the same values.
+    effort = check_reasoning_effort(settings.reasoning_effort)
     return make_openai_model_client(
         settings.openai_api_key,
         settings.judge_model,
