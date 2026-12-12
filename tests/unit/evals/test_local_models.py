@@ -16,6 +16,7 @@ model, so nothing here builds a real client or makes a request.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ import pytest
 import evals.model_calls as model_calls
 import evals.run as run
 from agent.config import ConfigError
-from evals.config import load_settings
+from evals.config import display_url, load_settings
 from evals.cost import estimate_run, load_prices
 from tests.eval_fakes import (
     FAKE_API_KEY,
@@ -38,6 +39,7 @@ from tests.eval_fakes import (
 )
 
 LOCAL_MODEL = "qwen3:4b"
+LOCAL_INSTRUCT_MODEL = "qwen3:4b-instruct"
 LOCAL_EMBEDDING_MODEL = "nomic-embed-text"
 OLLAMA_URL = "http://localhost:11434/v1"
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
@@ -210,7 +212,7 @@ def test_invalid_reasoning_effort_stops_the_run_before_any_conversation(
 # Prices: the local models are free
 
 
-@pytest.mark.parametrize("name", [LOCAL_MODEL, LOCAL_EMBEDDING_MODEL])
+@pytest.mark.parametrize("name", [LOCAL_MODEL, LOCAL_INSTRUCT_MODEL, LOCAL_EMBEDDING_MODEL])
 def test_local_models_are_listed_at_zero(name: str) -> None:
     prices = load_prices().prices
 
@@ -251,3 +253,144 @@ def test_dry_run_on_local_models_estimates_zero_and_exits_2(
     assert "$0.00" in output
     assert fakes.agent.started() == []
     assert fakes.model.calls == 0
+
+
+# Review fix: run.json records the local settings, without credentials
+
+
+def _run_json(fakes: Fakes) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(
+        (fakes.results_dir() / "run.json").read_text(encoding="utf-8")
+    )
+    return data
+
+
+def test_run_json_records_the_reasoning_effort_and_the_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    spy: ClientSpy,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fakes = _runner(monkeypatch, tmp_path, spy)
+    _env(monkeypatch, OPENAI_BASE_URL=OLLAMA_URL, MODEL_REASONING_EFFORT="low")
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    data = _run_json(fakes)
+    assert data["reasoning_effort"] == "low"
+    assert data["openai_base_url"] == display_url(OLLAMA_URL)
+
+
+def test_run_json_strips_credentials_from_the_base_url(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    spy: ClientSpy,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    url = "http://ollama-user:ollama-secret@localhost:11434/v1?token=url-token"
+    fakes = _runner(monkeypatch, tmp_path, spy)
+    _env(monkeypatch, OPENAI_BASE_URL=url)
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    text = (fakes.results_dir() / "run.json").read_text(encoding="utf-8")
+    assert _run_json(fakes)["openai_base_url"] == display_url(url)
+    for secret in ("ollama-user", "ollama-secret", "url-token"):
+        assert secret not in text
+        assert secret not in output
+
+
+@pytest.mark.parametrize("value", ["", None], ids=["empty", "unset"])
+def test_run_json_records_null_for_unset_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    spy: ClientSpy,
+    capsys: pytest.CaptureFixture[str],
+    value: str | None,
+) -> None:
+    fakes = _runner(monkeypatch, tmp_path, spy)
+    _env(monkeypatch, OPENAI_BASE_URL=value, MODEL_REASONING_EFFORT=value)
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    data = _run_json(fakes)
+    assert "reasoning_effort" in data and data["reasoning_effort"] is None
+    assert "openai_base_url" in data and data["openai_base_url"] is None
+
+
+# Review fix: the evals refuse a base URL that is neither local nor https, before any
+# conversation, with the agent's own check (agent.config.check_base_url)
+
+ACCEPTED_BASE_URLS = [
+    "http://localhost:11434/v1",
+    "http://127.0.0.1:11434/v1",
+    "http://[::1]:11434/v1",
+    "http://host.docker.internal:11434/v1",
+    "https://api.example.com/v1",
+]
+REFUSED_BASE_URLS = [
+    "http://example.com/v1",
+    "http://10.0.0.5:11434/v1",
+    "http://localhost.example.com:11434/v1",
+    "ftp://localhost/v1",
+]
+
+
+@pytest.mark.parametrize("url", REFUSED_BASE_URLS)
+def test_base_url_neither_local_nor_https_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, spy: ClientSpy, url: str
+) -> None:
+    _env(monkeypatch, OPENAI_BASE_URL=url)
+
+    with pytest.raises(ConfigError, match="OPENAI_BASE_URL") as caught:
+        model_calls.make_judge_model(load_settings())
+
+    assert FAKE_API_KEY not in str(caught.value)
+    assert spy.calls == []
+
+
+@pytest.mark.parametrize("url", ACCEPTED_BASE_URLS)
+def test_local_or_https_base_url_builds_the_client(
+    monkeypatch: pytest.MonkeyPatch, spy: ClientSpy, url: str
+) -> None:
+    _build(monkeypatch, spy, OPENAI_BASE_URL=url)
+
+    assert spy.kwargs.get("base_url") == url
+
+
+def test_refused_base_url_stops_the_run_before_any_load(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    spy: ClientSpy,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fakes = _runner(monkeypatch, tmp_path, spy)
+    _env(monkeypatch, OPENAI_BASE_URL="http://example.com/v1")
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 2, output
+    assert "OPENAI_BASE_URL" in output
+    assert fakes.store.loads == []
+    assert fakes.agent.started() == []
+    assert fakes.model.calls == 0
+    assert spy.calls == []
+
+
+def test_local_base_url_lets_the_run_go_ahead(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    spy: ClientSpy,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fakes = _runner(monkeypatch, tmp_path, spy)
+    _env(monkeypatch, OPENAI_BASE_URL="http://localhost:11434/v1")
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 0, output
+    assert fakes.agent.started()
+    assert spy.kwargs.get("base_url") == "http://localhost:11434/v1"
