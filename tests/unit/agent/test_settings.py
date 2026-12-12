@@ -18,7 +18,15 @@ from agent.config import (
 )
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
-SETTINGS_ENV = ("AGENT_DATABASE_URL", "BACKEND_URL", "AGENT_MODEL", "OPENAI_API_KEY")
+SETTINGS_ENV = (
+    "AGENT_DATABASE_URL",
+    "BACKEND_URL",
+    "AGENT_MODEL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "MODEL_REASONING_EFFORT",
+)
+OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
 
 
@@ -149,3 +157,110 @@ def test_app_built_from_the_environment_refuses_to_start_without_a_model(
 
     with pytest.raises(ConfigError):
         create_app()
+
+
+# Local models (feature 00): an optional base URL and reasoning effort
+
+
+def test_base_url_and_reasoning_effort_default_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    settings = load_settings()
+
+    assert settings.openai_base_url is None
+    assert settings.reasoning_effort is None
+
+
+def test_base_url_and_reasoning_effort_are_read_from_the_environment(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", OLLAMA_URL)
+    clean_env.setenv("MODEL_REASONING_EFFORT", "none")
+
+    settings = load_settings()
+
+    assert settings.openai_base_url == OLLAMA_URL
+    assert settings.reasoning_effort == "none"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"], ids=["empty", "spaces", "whitespace"])
+def test_an_empty_base_url_or_reasoning_effort_counts_as_unset(
+    clean_env: pytest.MonkeyPatch, value: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", value)
+    clean_env.setenv("MODEL_REASONING_EFFORT", value)
+
+    settings = load_settings()
+
+    assert settings.openai_base_url is None
+    assert settings.reasoning_effort is None
+
+
+def test_base_url_and_reasoning_effort_are_stripped(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", f"  {OLLAMA_URL}\n")
+    clean_env.setenv("MODEL_REASONING_EFFORT", " low ")
+
+    settings = load_settings()
+
+    assert settings.openai_base_url == OLLAMA_URL
+    assert settings.reasoning_effort == "low"
+
+
+@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high"])
+def test_a_single_lower_case_word_is_a_valid_reasoning_effort(
+    clean_env: pytest.MonkeyPatch, effort: str
+) -> None:
+    clean_env.setenv("MODEL_REASONING_EFFORT", effort)
+
+    assert load_settings().reasoning_effort == effort
+
+
+@pytest.mark.parametrize(
+    "effort",
+    ["High!", "two words", "LOW", "low;rm", "none\nhigh", "1"],
+    ids=["punctuation", "two-words", "upper-case", "semicolon", "newline", "digit"],
+)
+def test_an_invalid_reasoning_effort_refuses_to_start_with_a_clear_message(
+    clean_env: pytest.MonkeyPatch, effort: str
+) -> None:
+    clean_env.setenv("MODEL_REASONING_EFFORT", effort)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "MODEL_REASONING_EFFORT" in str(raised.value)
+
+
+def test_the_service_builds_its_model_client_with_the_base_url_and_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent.service
+
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def recording_client(*args: object, **kwargs: object) -> object:
+        calls.append((args, kwargs))
+        return object()
+
+    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+    settings = dataclasses.replace(_settings(), openai_base_url=OLLAMA_URL, reasoning_effort="none")
+
+    agent.service.build_service(settings)
+
+    [(args, kwargs)] = calls
+    assert args == (FAKE_KEY, "fake-model")
+    assert kwargs == {"base_url": OLLAMA_URL, "reasoning_effort": "none"}
+
+
+def test_the_service_passes_unset_settings_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent.service
+
+    calls: list[dict[str, object]] = []
+
+    def recording_client(*args: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+
+    agent.service.build_service(_settings())
+
+    assert calls == [{"base_url": None, "reasoning_effort": None}]
