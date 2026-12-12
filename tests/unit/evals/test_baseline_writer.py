@@ -37,6 +37,7 @@ from tests.eval_fakes import (
     FakeAgentServer,
     Fakes,
     FakeStoreServer,
+    RoleModel,
     call_main,
     handoff_body,
     install_fakes,
@@ -253,6 +254,7 @@ def _results(
     argv: list[str],
     *,
     failing_customers: Sequence[int] = (),
+    exit_codes: tuple[int, ...] = (0, 3),
 ) -> Path:
     set_eval_env(monkeypatch)
     events = EventLog()
@@ -261,7 +263,7 @@ def _results(
     fakes = install_fakes(
         monkeypatch, run, tmp_path / "run", store=store, agent=agent, events=events
     )
-    assert call_main(run.main, [*argv, "--yes", "--parallel", "8"]) in (0, 3)
+    assert call_main(run.main, [*argv, "--yes", "--parallel", "8"]) in exit_codes
     return fakes.results_dir()
 
 
@@ -335,6 +337,61 @@ def test_allow_partial_writes_a_baseline_from_a_full_run_with_errors(
     assert code == 0
     data = json.loads(out.read_text(encoding="utf-8"))
     assert any(row["status"] == "error" for row in data["conversations"])
+
+
+# Full-run finding F1: a run with more than 5% errored conversations measured too little to
+# be a baseline, even with --allow-partial.
+
+
+def _first_customers(count: int) -> list[int]:
+    customers = [case.customer_id for case in load_cases()[:count]]
+    assert len(set(customers)) == count
+    return customers
+
+
+def test_allow_partial_refuses_a_run_above_the_error_margin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 6 failing customers: 18 of 300 conversations, 6%.
+    results = _results(
+        monkeypatch,
+        tmp_path,
+        FULL,
+        failing_customers=_first_customers(6),
+        # The run itself refuses to compare (exit 1); what is tested here is the writer.
+        exit_codes=(1, 3),
+    )
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_a_run_where_every_conversation_errored_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    set_eval_env(monkeypatch)
+    fakes = install_fakes(monkeypatch, run, tmp_path / "run", model=RoleModel(silent_customer=True))
+    # The run itself refuses to compare (exit 1); what is tested here is the writer.
+    assert call_main(run.main, [*FULL, "--yes", "--parallel", "8"]) in (1, 3)
+
+    code, out = _write_from(monkeypatch, tmp_path, fakes.results_dir(), "--allow-partial")
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_allow_partial_accepts_a_run_at_the_error_margin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 5 failing customers: 15 of 300 conversations, exactly 5%.
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(5))
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code == 0
+    assert out.exists()
 
 
 def test_allow_partial_writes_a_baseline_from_a_smoke_run(

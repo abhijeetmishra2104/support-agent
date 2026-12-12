@@ -69,6 +69,9 @@ METRIC_KEYS = (
     "handoff_cost_usd.mean",
 )
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
+# One errored conversation is about 9% of the smoke subset, above the default 5% error
+# margin (full-run finding F1). Tests of a single error within the margin widen it.
+SMOKE_ONE_ERROR_YES = [*SMOKE_YES, "--error-margin", "0.5"]
 SMOKE_CASES = select_cases(load_cases(), "smoke")
 SMOKE_COUNT = len(SMOKE_CASES)
 
@@ -323,7 +326,7 @@ def test_failed_conversation_keeps_its_check(
     case = FORBIDDEN_SMOKE[0]
     fakes = _with_agent(monkeypatch, tmp_path, refund_then_fail_customers=[case.customer_id])
 
-    code, _ = _run(SMOKE_YES, capsys)
+    code, _ = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert code == 3
     line = _line_for(fakes, case.id)
@@ -442,7 +445,7 @@ def test_unexpected_exception_is_recorded_by_type_and_the_run_goes_on(
     case = ORDINARY_SMOKE[0]
     fakes = _with_agent(monkeypatch, tmp_path, crashing_customers=[case.customer_id])
 
-    code, output = _run(SMOKE_YES, capsys)
+    code, output = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert code == 3
     line = _line_for(fakes, case.id)
@@ -523,7 +526,7 @@ def test_failed_record_write_is_an_error_and_the_run_goes_on(
 
     monkeypatch.setattr(results.ResultsWriter, "add", add)
 
-    code, output = _run(SMOKE_YES, capsys)
+    code, output = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert failed == [broken]
     assert code == 3, output
