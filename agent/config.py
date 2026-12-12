@@ -48,7 +48,7 @@ def load_settings() -> AgentSettings:
         agent_model=os.environ.get("AGENT_MODEL", "").strip(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
         openai_base_url=_optional("OPENAI_BASE_URL"),
-        reasoning_effort=_reasoning_effort(),
+        reasoning_effort=check_reasoning_effort(os.environ.get("MODEL_REASONING_EFFORT")),
     )
 
 
@@ -59,8 +59,13 @@ def _optional(name: str) -> str | None:
     return value or None
 
 
-def _reasoning_effort() -> str | None:
-    effort = _optional("MODEL_REASONING_EFFORT")
+def check_reasoning_effort(value: str | None) -> str | None:
+    """MODEL_REASONING_EFFORT as it should be sent: stripped, None when unset or empty.
+
+    Public so every service that reads the variable checks it the same way. Raises
+    ConfigError for anything but one lower-case word.
+    """
+    effort = (value or "").strip() or None
     if effort is not None and not _REASONING_EFFORT.fullmatch(effort):
         raise ConfigError(
             "MODEL_REASONING_EFFORT must be one lower-case word, such as none, low or high."
