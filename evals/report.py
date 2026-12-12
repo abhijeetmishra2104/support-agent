@@ -37,6 +37,8 @@ def format_summary(
     eval_spend_usd: float,
     margin: float,
     violation_margin: float,
+    error_margin: float,
+    comparable: bool,
 ) -> str:
     lines = [""]
     if uncompared:
@@ -61,9 +63,15 @@ def format_summary(
     )
     lines.append(
         f"Regression margins: resolution_rate and each escalation number may fall by up to "
-        f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}"
+        f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}; "
+        f"at most {error_margin:g} of the conversations may error"
     )
-    if comparison.regressions:
+    if not comparable:
+        lines.append(
+            f"{error_count} of {conversations} conversations errored; the results can't be "
+            "compared with the baseline"
+        )
+    elif comparison.regressions:
         lines.append("REGRESSIONS against the baseline:")
         lines.extend(f"  regression: {regression}" for regression in comparison.regressions)
     elif comparison.baseline_found:

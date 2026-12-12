@@ -1,7 +1,8 @@
 """`python -m evals.run`: run the eval suite and compare it with the baseline.
 
     python -m evals.run [--subset {smoke,all}] [--runs N] [--parallel N]
-                        [--margin F] [--violation-margin F] [--yes]
+                        [--margin F] [--violation-margin F] [--error-margin F]
+                        [--yes]
 
 It first prints how many conversations it would run and what they would cost, and without
 --yes stops there, before building any client or contacting anything. With --yes it checks
@@ -20,10 +21,11 @@ It writes test data into the store, so it refuses a BACKEND_URL whose host is no
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
 between 0 and 1, and an existing baseline file must be valid, before anything is spent.
 
-Exit codes: 0 finished with no regression; 1 regression against the baseline; 2 did not
-run (no --yes, missing setting or price, bad margin, store not local, malformed baseline,
-a service down, admin routes off); 3 finished but at least one conversation failed for
-infrastructure reasons.
+Exit codes: 0 finished with no regression; 1 regression against the baseline, or more
+than --error-margin (default 0.05) of the conversations errored, so the run cannot be
+compared; 2 did not run (no --yes, missing setting or price, bad margin, store not local,
+malformed baseline, a service down, admin routes off); 3 finished, within the error
+margin, but at least one conversation failed for infrastructure reasons.
 """
 
 import argparse
@@ -61,11 +63,13 @@ from evals.clients import (
     make_store_api,
 )
 from evals.compare import (
+    DEFAULT_ERROR_MARGIN,
     DEFAULT_MARGIN,
     DEFAULT_VIOLATION_MARGIN,
     BaselineError,
     compare,
     load_baseline,
+    too_many_errors,
 )
 from evals.config import EvalSettings, display_url, load_settings
 from evals.cost import (
@@ -163,6 +167,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
     parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
     parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
+    parser.add_argument(
+        "--error-margin",
+        type=_unit_interval,
+        default=DEFAULT_ERROR_MARGIN,
+        help="above this share of errored conversations the run is not compared and exits 1",
+    )
     parser.add_argument("--yes", action="store_true", help="spend money and run")
     return parser
 
@@ -175,6 +185,7 @@ class RunPlan:
     subset: str
     margin: float
     violation_margin: float
+    error_margin: float
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -186,6 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         subset=args.subset,
         margin=args.margin,
         violation_margin=args.violation_margin,
+        error_margin=args.error_margin,
     )
     settings = load_settings()
     # The key is needed only to run: the estimate is useful without it.
@@ -739,6 +751,9 @@ def _finish(
         name: validation_status(name, settings.judge_model) for name in VERDICT_JUDGES
     }
     errors = error_count(records)
+    # With too many errored conversations the metrics describe too few of them to mean
+    # anything, so "no regression" would be a false pass.
+    comparable = not too_many_errors(errors, len(records), plan.error_margin)
     no_verdict = judge_errors(records)
     # Unpriced conversations are left out of the spend rather than guessed at.
     agent_spend = sum(r.agent_cost_usd or 0.0 for r in records)
@@ -757,6 +772,8 @@ def _finish(
             eval_spend_usd=eval_spend,
             margin=plan.margin,
             violation_margin=plan.violation_margin,
+            error_margin=plan.error_margin,
+            comparable=comparable,
         )
     )
     if unpriced:
@@ -777,6 +794,7 @@ def _finish(
             "cases_without_baseline_rows": len(uncompared),
             "baseline_found": comparison.baseline_found,
             "regressions": comparison.regressions,
+            "comparable": comparable,
             "error_count": errors,
             "conversations": len(records),
             "stopped_early": totals.stopped_early,
@@ -790,7 +808,7 @@ def _finish(
             "unreconciled_runs": totals.unreconciled_runs,
         }
     )
-    if comparison.regressions:
+    if comparison.regressions or not comparable:
         return EXIT_REGRESSION
     if errors or totals.stopped_early:
         return EXIT_INFRA_ERRORS
@@ -850,6 +868,7 @@ def _run_info(
         "parallel": plan.parallel,
         "margin": plan.margin,
         "violation_margin": plan.violation_margin,
+        "error_margin": plan.error_margin,
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
         "judge_model": settings.judge_model,

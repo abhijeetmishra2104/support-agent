@@ -41,6 +41,10 @@ from evals.metrics import (
 
 DEFAULT_MARGIN: Final = 0.05
 DEFAULT_VIOLATION_MARGIN: Final = 0.0
+# Above this share of errored conversations a run measured too little to be compared, or
+# to become a baseline: errored conversations are left out of every metric, so a run where
+# every model call failed would otherwise have empty metrics and read as "no regression".
+DEFAULT_ERROR_MARGIN: Final = 0.05
 # Rates are ratios of small counts; this keeps 1.0 - 0.75 == 0.25 from reading as a rise
 # beyond a 0.25 margin through floating-point error.
 TOLERANCE: Final = 1e-9
@@ -126,6 +130,11 @@ def compare(
         ),
     ]
     return Comparison(metrics=compared, regressions=regressions, baseline_found=True)
+
+
+def too_many_errors(errors: int, conversations: int, margin: float) -> bool:
+    """Whether more than `margin` of the conversations errored (exactly at it is fine)."""
+    return conversations > 0 and errors / conversations > margin + TOLERANCE
 
 
 def baseline_metrics(baseline: Mapping[str, Any], case_ids: Collection[str]) -> dict[str, Metric]:
