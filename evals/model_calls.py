@@ -7,7 +7,7 @@ passes a CallLog as `on_call` to keep each attempt for costing and the results f
 
 import threading
 
-from agent.config import ConfigError, check_reasoning_effort
+from agent.config import ConfigError, check_base_url, check_reasoning_effort
 from agent.llm import ModelCallRecord, ModelClient, make_openai_model_client
 from evals.config import EvalSettings
 
@@ -30,12 +30,14 @@ def make_judge_model(settings: EvalSettings) -> ModelClient:
     ]
     if missing:
         raise ConfigError(f"Set {' and '.join(missing)} before running the evals.")
-    # The agent's own check, so the agent and the evals accept exactly the same values.
+    # The agent's own checks, so the agent and the evals accept exactly the same values.
+    # The URL check keeps the key and transcripts off plain http to another machine.
+    base_url = check_base_url(settings.openai_base_url)
     effort = check_reasoning_effort(settings.reasoning_effort)
     return make_openai_model_client(
         settings.openai_api_key,
         settings.judge_model,
-        base_url=settings.openai_base_url,
+        base_url=base_url,
         reasoning_effort=effort,
     )
 
