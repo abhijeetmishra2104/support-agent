@@ -288,6 +288,52 @@ def test_merge_of_one_fixture_has_the_same_rows() -> None:
         assert merged[table] == rows
 
 
+# failing_write_orders (feature 05): a list of order ids, not a table of rows
+
+
+def _failing(customer_id: int, *order_ids: int) -> dict[str, Any]:
+    return {**_small(customer_id), "failing_write_orders": list(order_ids)}
+
+
+def test_merge_joins_failing_write_orders_in_order() -> None:
+    merged = merge_fixtures([_failing(10101, 10105), _small(20101), _failing(30101, 30105, 30106)])
+
+    assert merged["failing_write_orders"] == [10105, 30105, 30106]
+
+
+def test_merge_keeps_the_rows_beside_failing_write_orders() -> None:
+    merged = merge_fixtures([_failing(10101, 10105), _small(20101)])
+
+    assert [c["id"] for c in merged["customers"]] == [10101, 20101]
+    assert [o["id"] for o in merged["orders"]] == [10105, 20105]
+
+
+def test_merge_of_one_fixture_keeps_its_failing_write_orders() -> None:
+    assert merge_fixtures([_failing(10101, 10105)])["failing_write_orders"] == [10105]
+
+
+def test_merge_rejects_an_order_listed_by_two_fixtures() -> None:
+    first = _failing(10101, 10105)
+    second = {**_small(20101), "failing_write_orders": [10105]}
+
+    with pytest.raises(ValueError):
+        merge_fixtures([first, second])
+
+
+def test_merge_rejects_an_order_listed_twice_in_one_fixture() -> None:
+    with pytest.raises(ValueError):
+        merge_fixtures([_failing(10101, 10105, 10105)])
+
+
+def test_merge_does_not_change_failing_write_orders_it_is_given() -> None:
+    first, second = _failing(10101, 10105), _failing(20101, 20105)
+    originals = copy.deepcopy([first, second])
+
+    merge_fixtures([first, second])
+
+    assert [first, second] == originals
+
+
 # customer_ids
 
 

@@ -181,4 +181,5 @@ CHANGE_SHIPPING_ADDRESS = Tool(
         "additionalProperties": False,
     },
     handler=change_shipping_address,
+    writes=True,
 )

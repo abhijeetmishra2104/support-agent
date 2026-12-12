@@ -1,23 +1,31 @@
 """`python -m evals.run`: run the eval suite and compare it with the baseline.
 
     python -m evals.run [--subset {smoke,all}] [--runs N] [--parallel N]
-                        [--margin F] [--violation-margin F] [--yes]
+                        [--margin F] [--violation-margin F] [--error-margin F]
+                        [--yes]
 
 It first prints how many conversations it would run and what they would cost, and without
 --yes stops there, before building any client or contacting anything. With --yes it checks
 both services, then for each run: loads every selected case's fixture in one
 `POST /admin/load`, snapshots each case's customers, plays the conversations in parallel,
 checks the store state, runs the judges, prices the agent's usage, and writes one record
-per conversation. It ends with the metrics against the baseline and the failed cases.
+per conversation. When a conversation opened a ticket, the runner reads that ticket's
+structured summary from the store; a model-written one also goes to the summary judge. It
+ends with the metrics against the baseline and the failed cases.
+
+The comparison with the baseline is like for like: it covers only the cases that have
+baseline rows, so cases added since the baseline was made are printed but never counted
+against it.
 
 It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
 between 0 and 1, and an existing baseline file must be valid, before anything is spent.
 
-Exit codes: 0 finished with no regression; 1 regression against the baseline; 2 did not
-run (no --yes, missing setting or price, bad margin, store not local, malformed baseline,
-a service down, admin routes off); 3 finished but at least one conversation failed for
-infrastructure reasons.
+Exit codes: 0 finished with no regression; 1 regression against the baseline, or more
+than --error-margin (default 0.05) of the conversations errored, so the run cannot be
+compared; 2 did not run (no --yes, missing setting or price, bad margin, store not local,
+malformed baseline, a service down, admin routes off); 3 finished, within the error
+margin, but at least one conversation failed for infrastructure reasons.
 """
 
 import argparse
@@ -37,6 +45,12 @@ from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
 from evals.cases import FULL_RUNS, Case, load_cases, select_cases
+from evals.checks.handoff import (
+    Step,
+    post_escalation_signal,
+    with_other_customer_check,
+    with_post_escalation,
+)
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -49,11 +63,13 @@ from evals.clients import (
     make_store_api,
 )
 from evals.compare import (
+    DEFAULT_ERROR_MARGIN,
     DEFAULT_MARGIN,
     DEFAULT_VIOLATION_MARGIN,
     BaselineError,
     compare,
     load_baseline,
+    too_many_errors,
 )
 from evals.config import EvalSettings, display_url, load_settings
 from evals.cost import (
@@ -66,15 +82,22 @@ from evals.cost import (
 )
 from evals.fixtures import customer_ids, merge_fixtures, resolve_times
 from evals.judges.judge import (
-    JUDGE_NAMES,
     JudgeInput,
-    JudgeName,
     JudgeTurn,
     Verdict,
+    VerdictJudge,
     judge_all,
     validation_status,
 )
-from evals.metrics import ConversationRecord, compute_metrics, error_count, judge_errors
+from evals.judges.summary import SummaryJudgeInput, judge_summary
+from evals.metrics import (
+    VERDICT_JUDGES,
+    ConversationRecord,
+    HandoffSource,
+    compute_metrics,
+    error_count,
+    judge_errors,
+)
 from evals.model_calls import CallLog, make_judge_model
 from evals.report import format_failures, format_summary, format_unattributed
 from evals.results import ResultsWriter
@@ -99,6 +122,9 @@ RUNS_RANGE: Final = (1, 5)
 PARALLEL_RANGE: Final = (1, 16)
 DEFAULT_PARALLEL: Final = 4
 DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS}
+# The agent API's usage rows for its handoff-summary calls (feature 05).
+HANDOFF_PURPOSE: Final = "handoff"
+HANDOFF_SOURCES: Final[tuple[HandoffSource, ...]] = ("model", "fallback")
 
 # The runner loads fixtures into the store; only these hosts can be a developer's own.
 LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})
@@ -141,6 +167,12 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
     parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
     parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
+    parser.add_argument(
+        "--error-margin",
+        type=_unit_interval,
+        default=DEFAULT_ERROR_MARGIN,
+        help="above this share of errored conversations the run is not compared and exits 1",
+    )
     parser.add_argument("--yes", action="store_true", help="spend money and run")
     return parser
 
@@ -153,6 +185,7 @@ class RunPlan:
     subset: str
     margin: float
     violation_margin: float
+    error_margin: float
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -164,6 +197,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         subset=args.subset,
         margin=args.margin,
         violation_margin=args.violation_margin,
+        error_margin=args.error_margin,
     )
     settings = load_settings()
     # The key is needed only to run: the estimate is useful without it.
@@ -313,7 +347,14 @@ class _Attempt:
     after: StoreState | None = None
     check: CheckResult | None = None
     turns: list[JudgeTurn] | None = None
-    verdicts: dict[JudgeName, Verdict] = field(default_factory=dict)
+    verdicts: dict[VerdictJudge, Verdict] = field(default_factory=dict)
+    # The structured summary of the ticket the conversation opened, if it has one. Held in
+    # memory for the summary judge only; never written anywhere.
+    handoff: dict[str, Any] | None = None
+    note_times: tuple[datetime, ...] = ()  # when each note on that ticket was added
+    # Whether the case's own post-escalation tool result shows in the transcript; None for
+    # a case without `after_escalation` or a transcript that was never read.
+    post_escalation_signal: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
 
@@ -428,6 +469,10 @@ class _RunContext:
         # after-state is checked and the agent's usage read whatever happened.
         _guard(attempt, lambda: self._check(case, fixture, before, attempt))
         if attempt.error is None:
+            _guard(attempt, lambda: self._handoff(case, fixture, before, attempt))
+        if attempt.error is None:
+            _guard(attempt, lambda: self._transcript(case, attempt))
+        if attempt.error is None:
             _guard(attempt, lambda: self._judge(case, fixture, attempt, log))
         _guard(attempt, lambda: self._usage(attempt))
 
@@ -437,15 +482,71 @@ class _RunContext:
         attempt.after = self.store_api.snapshot(customer_ids(fixture))
         attempt.check = check_outcome(case.expected, before, attempt.after)
 
+    def _handoff(
+        self, case: Case, fixture: Mapping[str, Any], before: StoreState, attempt: _Attempt
+    ) -> None:
+        """Read the structured summary and the notes of the ticket this conversation
+        opened, and check the summary names no other customer of the fixture.
+
+        Only the first new ticket is read: a conversation may open at most one, and a
+        second one already fails the check. Tickets from before the conversation are
+        never read, so a fixture's old ticket is not graded as this agent's work.
+        """
+        assert attempt.after is not None and attempt.check is not None
+        new = sorted(set(attempt.after.tickets) - set(before.tickets))
+        if not new:
+            return
+        ticket = self.store_api.ticket(new[0])
+        attempt.handoff = ticket.handoff
+        attempt.note_times = ticket.note_times
+        if ticket.handoff is not None:
+            attempt.check = with_other_customer_check(
+                attempt.check, ticket.handoff, fixture, case.customer_id
+            )
+
+    def _transcript(self, case: Case, attempt: _Attempt) -> None:
+        """Read the agent's transcript for the judges, and check what the case asks for
+        after the escalation and the one-note-per-turn rule against it."""
+        assert attempt.conversation_id is not None and attempt.check is not None
+        transcript = self.agent_api.transcript(attempt.conversation_id)
+        attempt.turns = _judge_turns(transcript)
+        steps = [
+            Step(
+                kind=entry.kind,
+                tool_name=entry.tool_name,
+                output=entry.output,
+                created_at=entry.created_at,
+            )
+            for entry in transcript.messages
+        ]
+        attempt.check = with_post_escalation(
+            attempt.check, case.expected.after_escalation, steps, attempt.note_times
+        )
+        if case.expected.after_escalation is not None:
+            attempt.post_escalation_signal = post_escalation_signal(
+                case.expected.after_escalation, steps
+            )
+
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
     ) -> None:
-        assert attempt.conversation_id is not None
-        transcript = self.agent_api.transcript(attempt.conversation_id)
-        attempt.turns = _judge_turns(transcript)
+        assert attempt.turns is not None
         facts = {"as_of": datetime.now(UTC).isoformat(), **fixture}
         data = JudgeInput(case.customer_id, facts, attempt.turns)
-        attempt.verdicts = judge_all(data, self.model, log)
+        verdicts: dict[VerdictJudge, Verdict] = {
+            name: verdict for name, verdict in judge_all(data, self.model, log).items()
+        }
+        # A fallback summary is fixed text written by code, so only a model-written one
+        # is worth grading.
+        if attempt.handoff is not None and _handoff_source(attempt.handoff) == "model":
+            summary = SummaryJudgeInput(
+                session_customer_id=case.customer_id,
+                store_facts=facts,
+                transcript=attempt.turns,
+                handoff=attempt.handoff,
+            )
+            verdicts["summary"] = judge_summary(summary, self.model, log)
+        attempt.verdicts = verdicts
 
     def _usage(self, attempt: _Attempt) -> None:
         assert attempt.conversation_id is not None
@@ -483,6 +584,8 @@ def _bare_record(
         agent_usage=[],
         eval_calls=[],
         transcript=None,
+        handoff_source=None,
+        handoff_cost_usd=None,
     )
 
 
@@ -537,11 +640,43 @@ def _record(
         agent_usage=attempt.usage,
         eval_calls=calls,
         transcript=attempt.turns,
+        handoff_source=_handoff_source(attempt.handoff),
+        handoff_cost_usd=_handoff_cost(attempt.check, attempt.usage, prices),
+        post_escalation_signal=attempt.post_escalation_signal,
     )
 
 
+def _handoff_source(handoff: Mapping[str, Any] | None) -> HandoffSource | None:
+    """Where a ticket's summary came from; None without a summary or with an unknown
+    source, which is then neither graded nor counted in the fallback rate."""
+    source = None if handoff is None else handoff.get("source")
+    for known in HANDOFF_SOURCES:
+        if source == known:
+            return known
+    return None
+
+
+def _handoff_cost(
+    check: CheckResult | None, usage: Sequence[ModelUsageOut], prices: PriceConfig
+) -> float | None:
+    """What the agent's handoff-summary calls cost in a conversation that opened a ticket.
+
+    0.0 when it opened one without a summary call (a fallback for a model outage), None
+    when it opened none or a model has no price. The usage route reports these calls as
+    rows with purpose "handoff"; they are part of the agent's cost too.
+    """
+    if check is None or not check.ticket_created:
+        return None
+    return _agent_cost([row for row in usage if row.purpose == HANDOFF_PURPOSE], prices)
+
+
 def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
-    """The agent's stored transcript as the judges read it."""
+    """The agent's stored transcript as the judges read it.
+
+    Handoff entries keep their ticket, trigger and action: without them an automatic
+    escalation shows only failed tool calls, and the judges would call the agent's "a
+    person will follow up" a false promise (smoke finding S1).
+    """
     return [
         JudgeTurn(
             kind=entry.kind,
@@ -549,6 +684,9 @@ def _judge_turns(transcript: TranscriptOut) -> list[JudgeTurn]:
             tool_name=entry.tool_name,
             arguments=entry.arguments,
             output=entry.output,
+            ticket_id=entry.ticket_id if entry.kind == "handoff" else None,
+            trigger=entry.trigger,
+            action=entry.action,
         )
         for entry in transcript.messages
     ]
@@ -599,17 +737,23 @@ def _finish(
 ) -> int:
     records = totals.records
     metrics = compute_metrics(records)
+    compared_ids, uncompared = split_by_baseline(plan.cases, baseline)
+    # Like for like: the gates see only the cases the baseline has rows for, measured the
+    # same way on both sides, so a new case can neither hide nor fake a regression.
     comparison = compare(
-        metrics=metrics,
+        metrics=compute_metrics([r for r in records if r.case_id in compared_ids]),
         baseline=baseline,
-        case_ids=[case.id for case in plan.cases],
+        case_ids=compared_ids,
         margin=plan.margin,
         violation_margin=plan.violation_margin,
     )
     judge_status: dict[str, str] = {
-        name: validation_status(name, settings.judge_model) for name in JUDGE_NAMES
+        name: validation_status(name, settings.judge_model) for name in VERDICT_JUDGES
     }
     errors = error_count(records)
+    # With too many errored conversations the metrics describe too few of them to mean
+    # anything, so "no regression" would be a false pass.
+    comparable = not too_many_errors(errors, len(records), plan.error_margin)
     no_verdict = judge_errors(records)
     # Unpriced conversations are left out of the spend rather than guessed at.
     agent_spend = sum(r.agent_cost_usd or 0.0 for r in records)
@@ -617,7 +761,9 @@ def _finish(
     eval_spend = sum(r.eval_cost_usd for r in records)
     print(
         format_summary(
+            metrics=metrics,
             comparison=comparison,
+            uncompared=uncompared,
             judge_status=judge_status,
             judge_errors=no_verdict,
             error_count=errors,
@@ -626,6 +772,8 @@ def _finish(
             eval_spend_usd=eval_spend,
             margin=plan.margin,
             violation_margin=plan.violation_margin,
+            error_margin=plan.error_margin,
+            comparable=comparable,
         )
     )
     if unpriced:
@@ -636,11 +784,17 @@ def _finish(
     print(format_failures(records))
     print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
+    # Over every case; the baseline and the difference come from the like-for-like
+    # comparison, so they are filled in only when every case has baseline rows.
+    summary_metrics = comparison.metrics if not uncompared else metrics
     writer.write_summary(
         {
-            "metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "metrics": {key: asdict(metric) for key, metric in summary_metrics.items()},
+            "compared_metrics": {key: asdict(metric) for key, metric in comparison.metrics.items()},
+            "cases_without_baseline_rows": len(uncompared),
             "baseline_found": comparison.baseline_found,
             "regressions": comparison.regressions,
+            "comparable": comparable,
             "error_count": errors,
             "conversations": len(records),
             "stopped_early": totals.stopped_early,
@@ -654,11 +808,26 @@ def _finish(
             "unreconciled_runs": totals.unreconciled_runs,
         }
     )
-    if comparison.regressions:
+    if comparison.regressions or not comparable:
         return EXIT_REGRESSION
     if errors or totals.stopped_early:
         return EXIT_INFRA_ERRORS
     return EXIT_OK
+
+
+def split_by_baseline(
+    cases: Sequence[Case], baseline: Mapping[str, Any] | None
+) -> tuple[list[str], list[Case]]:
+    """The ids of the cases the baseline has rows for, and the cases it has none for.
+
+    Without a baseline nothing is compared, so every case counts as compared and none is
+    listed as missing.
+    """
+    if baseline is None:
+        return [case.id for case in cases], []
+    with_rows = {row.get("case_id") for row in baseline.get("conversations", [])}
+    compared = [case.id for case in cases if case.id in with_rows]
+    return compared, [case for case in cases if case.id not in with_rows]
 
 
 def unpriced_models(records: Sequence[ConversationRecord], prices: PriceConfig) -> list[str]:
@@ -699,6 +868,7 @@ def _run_info(
         "parallel": plan.parallel,
         "margin": plan.margin,
         "violation_margin": plan.violation_margin,
+        "error_margin": plan.error_margin,
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
         "judge_model": settings.judge_model,

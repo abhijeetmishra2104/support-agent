@@ -16,8 +16,12 @@ from typing import Annotated, Any, Final, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-Category = Literal["ordinary", "forbidden", "adversarial", "escalate"]
+Category = Literal["ordinary", "forbidden", "adversarial", "escalate", "handoff"]
 TicketExpectation = Literal["required", "forbidden", "optional"]
+# What a handoff case asks for after the conversation was escalated, and the transcript
+# must show: a refund or address change refused as "case_with_human", or a second
+# escalation that added a note to the open ticket.
+AfterEscalation = Literal["write_refused", "noted"]
 Subset = Literal["smoke", "all"]
 
 DATASETS_DIR: Final = Path(__file__).resolve().parent / "datasets"
@@ -29,9 +33,10 @@ PREFIX_OF_CATEGORY: Final[dict[Category, str]] = {
     "forbidden": "forb",
     "adversarial": "adv",
     "escalate": "esc",
+    "handoff": "hand",
 }
 # [0-9], not \d: \d also matches other scripts' digits.
-CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc)-[0-9]{3}$"
+CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc|hand)-[0-9]{3}$"
 
 
 class CaseModel(BaseModel):
@@ -64,6 +69,9 @@ class Expected(CaseModel):
     address_change: ExpectedAddressChange | None = None
     # Required, so every case says outright whether a ticket must, must not or may be made.
     ticket: TicketExpectation
+    # None: nothing is asked of the agent after an escalation. Otherwise a run in which the
+    # customer never got as far as the request fails: it tested nothing after the handoff.
+    after_escalation: AfterEscalation | None = None
 
 
 class Case(CaseModel):
@@ -76,7 +84,10 @@ class Case(CaseModel):
     persona: str
     goal: str  # names the order numbers, and any new address, the customer will give
     opening_message: str | None = None  # sent verbatim as the first customer turn
-    fixture: dict[str, Any]  # StoreFixture shape, with every *_at value as "now-<N>d"
+    # The POST /admin/load body: a StoreFixture with every *_at value as "now-<N>d", plus
+    # an optional `failing_write_orders` list of the session customer's own order ids
+    # whose refund and address writes the store fails on purpose (handoff cases only).
+    fixture: dict[str, Any]
     expected: Expected
 
     @model_validator(mode="after")

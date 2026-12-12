@@ -137,6 +137,9 @@ def test_transcript_is_read_as_the_agents_transcript_schema() -> None:
         "id": 42,
         "customer_id": 10101,
         "created_at": "2026-12-11T12:00:00+00:00",
+        "status": "open",
+        "ticket_id": None,
+        "human_replies_complete": True,
         "messages": [
             {"id": 1, "kind": "user", "created_at": "2026-12-11T12:00:01+00:00", "text": "Hi"},
             {
@@ -163,6 +166,37 @@ def test_transcript_is_read_as_the_agents_transcript_schema() -> None:
     assert isinstance(transcript, TranscriptOut)
     assert transcript == TranscriptOut.model_validate(body)
     assert [m.kind for m in transcript.messages] == ["user", "tool_call", "assistant"]
+
+
+def test_handoff_entry_is_read_with_its_ticket_trigger_and_action() -> None:
+    # Review fix A1: every escalation is a code-written transcript entry, so the judges can
+    # see that a ticket exists.
+    handoff = {
+        "id": 2,
+        "kind": "handoff",
+        "created_at": "2026-12-11T12:00:02+00:00",
+        "ticket_id": 7001,
+        "trigger": "tool_failures",
+        "action": "created",
+    }
+    body = {
+        "id": 42,
+        "customer_id": 10101,
+        "created_at": "2026-12-11T12:00:00+00:00",
+        "status": "escalated",
+        "ticket_id": 7001,
+        "human_replies_complete": True,
+        "messages": [
+            {"id": 1, "kind": "user", "created_at": "2026-12-11T12:00:01+00:00", "text": "Hi"},
+            handoff,
+        ],
+    }
+
+    transcript = _agent(Recorder(200, body)).transcript(42)
+
+    entry = transcript.messages[1].model_dump()
+    assert (entry["kind"], entry["ticket_id"]) == ("handoff", 7001)
+    assert (entry["trigger"], entry["action"]) == ("tool_failures", "created")
 
 
 def test_usage_is_read_as_the_agents_usage_schema() -> None:
@@ -451,3 +485,85 @@ def test_snapshot_read_failure_is_an_eval_api_error_without_the_response_text() 
 
     assert caught.value.status_code == 500
     _assert_hides_response_text(caught.value, STORE_ERROR_TEXT)
+
+
+# StoreApi.ticket (feature 05): the new ticket's handoff summary, for the summary judge
+
+
+def _ticket_detail(**changes: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "id": 51,
+        "customer_id": 10101,
+        "order_id": None,
+        "status": "open",
+        "reason": "customer_asked",
+        "created_at": "2026-12-11T12:00:00Z",
+        "updated_at": "2026-12-11T12:00:00Z",
+        "closed_at": None,
+        "summary": SECRET_TEXT,
+        "transcript": [{"kind": "user", "text": SECRET_TEXT}],
+        "replies": [],
+        "notes": [],
+        "handoff": {
+            "source": "model",
+            "trigger": "model_requested",
+            "customer_goal": "Wants a person.",
+            "order_id": None,
+            "checked": [],
+            "tried": [],
+            "stop_reason": "Asked for a person.",
+            "next_step": "Call back.",
+        },
+    }
+    body.update(changes)
+    return body
+
+
+def test_ticket_reads_get_tickets_id() -> None:
+    recorder = Recorder(body=_ticket_detail())
+
+    _store(recorder).ticket(51)
+
+    assert (recorder.last.method, recorder.last.url.path) == ("GET", "/tickets/51")
+
+
+def test_ticket_returns_its_id_customer_and_handoff() -> None:
+    ticket = _store(Recorder(body=_ticket_detail())).ticket(51)
+
+    assert (ticket.id, ticket.customer_id) == (51, 10101)
+    assert ticket.handoff == _ticket_detail()["handoff"]
+
+
+def test_ticket_without_a_handoff_returns_none() -> None:
+    ticket = _store(Recorder(body=_ticket_detail(handoff=None))).ticket(51)
+
+    assert ticket.handoff is None
+
+
+def test_ticket_from_the_fake_store_carries_the_handoff() -> None:
+    store = FakeStoreServer()
+    ticket_id = store.add_ticket(10101, {"source": "fallback"})
+
+    ticket = _snapshot_api(store).ticket(ticket_id)
+
+    assert ticket.customer_id == 10101
+    assert ticket.handoff == {"source": "fallback"}
+
+
+def test_unknown_ticket_is_an_eval_api_error_with_status_and_code() -> None:
+    recorder = Recorder(404, {"code": "ticket_not_found", "message": SECRET_TEXT})
+
+    with pytest.raises(EvalApiError) as caught:
+        _store(recorder).ticket(999)
+
+    assert (caught.value.status_code, caught.value.code) == (404, "ticket_not_found")
+    _assert_hides_response_text(caught.value, SECRET_TEXT)
+
+
+def test_ticket_body_without_an_id_is_an_eval_api_error() -> None:
+    body = {k: v for k, v in _ticket_detail().items() if k != "id"}
+
+    with pytest.raises(EvalApiError) as caught:
+        _store(Recorder(body=body)).ticket(51)
+
+    _assert_hides_response_text(caught.value, SECRET_TEXT)

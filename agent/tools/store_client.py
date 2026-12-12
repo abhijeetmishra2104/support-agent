@@ -24,6 +24,7 @@ from agent.tools.schemas import (
     OrderDetailView,
     OrderSummaryView,
     RefundView,
+    TicketDetailView,
     TicketView,
 )
 
@@ -33,9 +34,9 @@ STORE_TIMEOUT_SECONDS = 5.0
 # Every refund the agent writes is recorded as approved by the agent. It is set here, never
 # taken from tool arguments, so the model cannot pass a refund off as a human's.
 AGENT_APPROVER: Final = "agent"
-# The store's 404 codes for a missing customer or order. A 404 with any other code (an
-# unknown route, say, because BACKEND_URL points at the wrong service) is not "not found".
-_NOT_FOUND_CODES = frozenset({"customer_not_found", "order_not_found"})
+# The store's 404 codes for a missing customer, order or ticket. A 404 with any other code
+# (an unknown route, say, because BACKEND_URL points at the wrong service) is not "not found".
+_NOT_FOUND_CODES = frozenset({"customer_not_found", "order_not_found", "ticket_not_found"})
 # The 409 codes each write route is known to answer. Any other code is treated as the store
 # being unusable rather than passed on, because we cannot say what it means.
 _REFUND_CONFLICTS = frozenset(
@@ -43,6 +44,8 @@ _REFUND_CONFLICTS = frozenset(
 )
 _ADDRESS_CONFLICTS = frozenset({"order_cancelled", "address_change_after_shipping"})
 _TICKET_CONFLICTS = frozenset({"order_customer_mismatch"})
+# note_limit: the store keeps at most 20 notes per ticket.
+_NOTE_CONFLICTS = frozenset({"ticket_closed", "note_limit"})
 _NO_CONFLICTS: frozenset[str] = frozenset()
 
 _CUSTOMER = TypeAdapter(CustomerView)
@@ -51,6 +54,7 @@ _ORDER_DETAIL = TypeAdapter(OrderDetailView)
 _REFUNDS = TypeAdapter(list[RefundView])
 _REFUND = TypeAdapter(RefundView)
 _TICKET = TypeAdapter(TicketView)
+_TICKET_DETAIL = TypeAdapter(TicketDetailView)
 
 
 class StoreUnavailable(Exception):  # noqa: N818 (the plan fixes the name)
@@ -124,12 +128,12 @@ class StoreClient:
         "not found" even when its body would fail validation, so neither its existence nor
         its shape shows through as a different result.
         """
-        path = f"/orders/{validate_id(order_id)}"
-        validate_id(owner_id)
-        body = _json(self._fetch(path))
-        if _owner(body) != owner_id:
-            raise StoreNotFound()
-        return _validate(_ORDER_DETAIL, body)
+        return self._get_owned(f"/orders/{validate_id(order_id)}", owner_id, _ORDER_DETAIL)
+
+    def get_ticket(self, ticket_id: int, *, owner_id: int) -> TicketDetailView:
+        """Read one of `owner_id`'s tickets with its replies. Someone else's ticket raises
+        StoreNotFound, the same as a missing one, checked before the body is read in full."""
+        return self._get_owned(f"/tickets/{validate_id(ticket_id)}", owner_id, _TICKET_DETAIL)
 
     def create_refund(
         self, order_id: int, *, amount_cents: int, reason: str, allowed: Allowed
@@ -159,20 +163,45 @@ class StoreClient:
         return _validate(_ORDER_DETAIL, _json(response))
 
     def create_ticket(
-        self, *, customer_id: int, order_id: int | None, reason: str, summary: str
+        self,
+        *,
+        customer_id: int,
+        order_id: int | None,
+        reason: str,
+        summary: str,
+        handoff: dict[str, Any],
+        transcript: list[dict[str, Any]],
     ) -> TicketView:
-        """Open a ticket for a human. Needs no policy decision: it changes no order."""
+        """Open a ticket for a human, with the structured summary and the transcript.
+        Needs no policy decision: it changes no order."""
         body = {
             "customer_id": validate_id(customer_id),
             "order_id": None if order_id is None else validate_id(order_id),
             "reason": reason,
             "summary": summary,
+            "handoff": handoff,
+            "transcript": transcript,
         }
         response = self._send("POST", "/tickets", body, 201, _TICKET_CONFLICTS)
         return _validate(_TICKET, _json(response))
 
+    def add_ticket_note(self, ticket_id: int, *, body: str) -> TicketView:
+        """Add a note for staff to an open ticket. A closed ticket raises
+        StoreConflict("ticket_closed"); a missing one, StoreNotFound."""
+        path = f"/tickets/{validate_id(ticket_id)}/notes"
+        response = self._send("POST", path, {"body": body}, 201, _NOTE_CONFLICTS)
+        return _validate(_TICKET, _json(response))
+
     def _get[T](self, path: str, adapter: TypeAdapter[T]) -> T:
         return _validate(adapter, _json(self._fetch(path)))
+
+    def _get_owned[T](self, path: str, owner_id: int, adapter: TypeAdapter[T]) -> T:
+        """Read something that belongs to a customer, refusing anyone else's as not found."""
+        validate_id(owner_id)
+        body = _json(self._fetch(path))
+        if _owner(body) != owner_id:
+            raise StoreNotFound()
+        return _validate(adapter, body)
 
     def _fetch(self, path: str) -> httpx2.Response:
         """A 200 response, or StoreNotFound / StoreUnavailable."""
@@ -225,10 +254,10 @@ def _parse(response: httpx2.Response) -> object:
 
 
 def _owner(body: object) -> int:
-    """The order's customer_id, read strictly: true, 1.0 and "1" are not owners."""
+    """The body's customer_id, read strictly: true, 1.0 and "1" are not owners."""
     owner = body.get("customer_id") if isinstance(body, dict) else None
     if type(owner) is not int:
-        raise StoreUnavailable("order has no readable owner")
+        raise StoreUnavailable("response has no readable owner")
     return owner
 
 

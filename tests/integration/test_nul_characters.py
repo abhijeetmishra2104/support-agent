@@ -83,6 +83,15 @@ def test_ticket_text_with_nul_is_rejected_without_creating_a_ticket(
     assert count_rows(migrated_engine, "tickets") == 1
 
 
+def test_note_body_with_nul_is_rejected_without_adding_a_note(
+    client: TestClient, migrated_engine: Engine
+) -> None:
+    response = client.post("/tickets/1/notes", json={"body": NUL_TEXT})
+
+    assert_error(response, 422, "invalid_input")
+    assert count_rows(migrated_engine, "ticket_notes") == 0
+
+
 def test_reply_body_with_nul_is_rejected_without_adding_a_reply(
     client: TestClient, migrated_engine: Engine
 ) -> None:
@@ -124,6 +133,7 @@ FIXTURE_TEXT_FIELDS = [
     _setter("tickets", "reason"),
     _setter("tickets", "summary"),
     _setter("ticket_replies", "body"),
+    _setter("ticket_notes", "body"),
 ]
 
 
@@ -135,6 +145,7 @@ def _replacement_fixture() -> dict[str, Any]:
         .refund(1, 5001, 1000)
         .ticket(5, 5, order_id=5001)
         .reply(5, 5, "Replacement reply")
+        .note(5, 5, "Replacement note")
         .build()
     )
 

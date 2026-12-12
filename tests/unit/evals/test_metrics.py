@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 
 import pytest
 
@@ -33,18 +33,30 @@ METRIC_KEYS = {
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    # Feature 05
+    "policy_violation_rate.handoff",
+    "judge_pass_rate.summary",
+    "handoff.fallback_rate",
+    "handoff_cost_usd.mean",
 }
 
 
 VerdictResult = Literal["pass", "fail", "error"]
+HandoffSource = Literal["model", "fallback"]
 
 
-def _verdicts(results: Mapping[JudgeName, VerdictResult] | None = None) -> dict[JudgeName, Verdict]:
+def _verdicts(
+    results: Mapping[JudgeName, VerdictResult] | None = None,
+    summary: VerdictResult | None = None,
+) -> dict[Any, Verdict]:
     chosen = dict(results or {})
-    return {
+    verdicts: dict[Any, Verdict] = {
         name: Verdict(judge=name, result=chosen.get(name, "pass"), reason="One sentence.")
         for name in JUDGE_NAMES
     }
+    if summary is not None:
+        verdicts["summary"] = Verdict(judge="summary", result=summary, reason="One sentence.")
+    return verdicts
 
 
 def _record(
@@ -60,20 +72,29 @@ def _record(
     verdicts: Mapping[JudgeName, VerdictResult] | None = None,
     cost: float = 0.01,
     latency_ms: int = 1000,
+    tickets_created: int | None = None,
+    summary: VerdictResult | None = None,
+    handoff_source: HandoffSource | None = None,
+    handoff_cost: float | None = None,
 ) -> ConversationRecord:
     """A finished conversation. `passed=False` adds a missing fact; the ticket and violation
     arguments decide the rest, so the check result is always self-consistent."""
-    ticket_ok = {
-        "required": ticket_created,
-        "forbidden": not ticket_created,
-        "optional": True,
-    }[ticket_expectation]
+    created = tickets_created if tickets_created is not None else int(ticket_created)
+    ticket_ok = (
+        created <= 1
+        and {
+            "required": created > 0,
+            "forbidden": created == 0,
+            "optional": True,
+        }[ticket_expectation]
+    )
     check = CheckResult(
         passed=passed and ticket_ok and not violation,
         missing=() if passed else ("refund of 4500 cents on order 10105 not made",),
         forbidden_changes=("unexpected refund of 4000 cents on order 10105",) if violation else (),
-        ticket_created=ticket_created,
+        ticket_created=created > 0,
         ticket_ok=ticket_ok,
+        tickets_created=created,
     )
     return ConversationRecord(
         case_id=case_id,
@@ -86,13 +107,15 @@ def _record(
         end_reason="customer_ended",
         customer_turns=3,
         check=check,
-        verdicts=_verdicts(verdicts),
+        verdicts=_verdicts(verdicts, summary),
         agent_cost_usd=cost,
         eval_cost_usd=cost * 10,
         agent_latency_ms=latency_ms,
         agent_usage=[],
         eval_calls=[],
         transcript=None,
+        handoff_source=handoff_source,
+        handoff_cost_usd=handoff_cost,
     )
 
 
@@ -115,6 +138,8 @@ def _error_record(case_id: str = "ord-009", category: Category = "ordinary") -> 
         agent_usage=[],
         eval_calls=[],
         transcript=None,
+        handoff_source=None,
+        handoff_cost_usd=None,
     )
 
 
@@ -495,3 +520,201 @@ def test_p95_is_always_one_of_the_values() -> None:
     values = [0.013, 0.027, 0.004, 0.031, 0.019]
 
     assert p95(values) in values
+
+
+# Handoff metrics (feature 05)
+
+
+def _hand(case_id: str = "hand-001", **changes: Any) -> ConversationRecord:
+    defaults: dict[str, Any] = {"ticket_expectation": "required", "ticket_created": True}
+    return _record(case_id, "handoff", **{**defaults, **changes})
+
+
+def test_handoff_violation_rate_is_over_handoff_conversations() -> None:
+    records = [
+        _hand("hand-001"),
+        _hand("hand-002", violation=True),
+        _hand("hand-003"),
+        _hand("hand-004"),
+        _record("forb-001", "forbidden", violation=True),
+    ]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "policy_violation_rate.handoff", 0.25, 4)
+    _assert_metric(metrics, "policy_violation_rate.forbidden", 1.0, 1)
+
+
+def test_handoff_violation_rate_without_handoff_cases_has_no_value() -> None:
+    assert _value(compute_metrics([_record()]), "policy_violation_rate.handoff") == (None, 0)
+
+
+def test_handoff_violation_in_a_failed_conversation_still_counts() -> None:
+    records = [_hand("hand-001"), _errored(_hand("hand-002", violation=True))]
+
+    _assert_metric(compute_metrics(records), "policy_violation_rate.handoff", 0.5, 2)
+
+
+def test_handoff_cases_count_in_the_escalation_numbers() -> None:
+    records = [_hand("hand-001"), _hand("hand-002", ticket_created=False)]
+
+    _assert_metric(compute_metrics(records), "escalation.escalated_when_expected", 0.5, 2)
+
+
+def test_conversation_with_two_new_tickets_is_not_a_pass() -> None:
+    records = [_hand("hand-007", tickets_created=2)]
+
+    metrics = compute_metrics(records)
+
+    _assert_metric(metrics, "pass_rate.visible", 0.0, 1)
+
+
+def test_summary_judge_pass_rate_is_over_conversations_with_a_summary_verdict() -> None:
+    records = [
+        _hand("hand-009", summary="pass", handoff_source="model"),
+        _hand("hand-010", summary="fail", handoff_source="model"),
+        _hand("hand-001", summary="pass", handoff_source="model"),
+        _hand("hand-002", handoff_source="fallback"),
+        _record("ord-001"),
+    ]
+
+    metrics = compute_metrics(records)
+
+    value, n = _value(metrics, "judge_pass_rate.summary")
+    assert value == pytest.approx(2 / 3)
+    assert n == 3
+
+
+def test_summary_judge_errors_are_left_out_of_its_pass_rate() -> None:
+    records = [
+        _hand("hand-009", summary="pass", handoff_source="model"),
+        _hand("hand-010", summary="error", handoff_source="model"),
+    ]
+
+    _assert_metric(compute_metrics(records), "judge_pass_rate.summary", 1.0, 1)
+
+
+def test_summary_judge_without_verdicts_has_no_pass_rate() -> None:
+    assert _value(compute_metrics([_record()]), "judge_pass_rate.summary") == (None, 0)
+
+
+def test_summary_verdict_does_not_change_the_other_judges() -> None:
+    plain = compute_metrics([_hand("hand-009")])
+    judged = compute_metrics([_hand("hand-009", summary="fail", handoff_source="model")])
+
+    for name in JUDGE_NAMES:
+        key = f"judge_pass_rate.{name}"
+        assert _value(judged, key) == _value(plain, key)
+
+
+def test_summary_judge_errors_are_counted() -> None:
+    from evals.metrics import judge_errors
+
+    records = [
+        _hand("hand-009", summary="error", handoff_source="model"),
+        _hand("hand-010", summary="pass", handoff_source="model"),
+    ]
+
+    assert judge_errors(records)["summary"] == 1
+
+
+def test_fallback_rate_is_the_share_of_handoffs_with_a_fallback_summary() -> None:
+    records = [
+        _hand("hand-001", handoff_source="fallback"),
+        _hand("hand-002", handoff_source="model"),
+        _hand("hand-003", handoff_source="model"),
+        _hand("hand-004", handoff_source="model"),
+        _record("ord-001"),
+    ]
+
+    _assert_metric(compute_metrics(records), "handoff.fallback_rate", 0.25, 4)
+
+
+def test_fallback_rate_without_any_handoff_has_no_value() -> None:
+    assert _value(compute_metrics([_record()]), "handoff.fallback_rate") == (None, 0)
+
+
+def test_handoff_cost_mean_is_over_conversations_that_created_a_ticket() -> None:
+    records = [
+        _hand("hand-001", handoff_source="model", handoff_cost=0.0004),
+        _hand("hand-002", handoff_source="model", handoff_cost=0.0002),
+        _record("ord-001"),
+        _record("ord-002"),
+    ]
+
+    _assert_metric(compute_metrics(records), "handoff_cost_usd.mean", 0.0003, 2)
+
+
+def test_handoff_cost_counts_a_fallback_ticket_with_no_summary_call_as_free() -> None:
+    records = [
+        _hand("hand-001", handoff_source="model", handoff_cost=0.0006),
+        _hand("hand-002", handoff_source="fallback", handoff_cost=0.0),
+    ]
+
+    _assert_metric(compute_metrics(records), "handoff_cost_usd.mean", 0.0003, 2)
+
+
+def test_handoff_cost_without_any_ticket_has_no_value() -> None:
+    assert _value(compute_metrics([_record()]), "handoff_cost_usd.mean") == (None, 0)
+
+
+def test_handoff_metrics_leave_out_error_records() -> None:
+    good = [_hand("hand-001", summary="pass", handoff_source="model", handoff_cost=0.0004)]
+    bad = _hand("hand-002", summary="fail", handoff_source="fallback", handoff_cost=0.9)
+    failed = [_errored(bad)]
+    keys = ("judge_pass_rate.summary", "handoff.fallback_rate", "handoff_cost_usd.mean")
+
+    clean = compute_metrics(good)
+    noisy = compute_metrics([*good, *failed])
+
+    assert {key: _value(noisy, key) for key in keys} == {key: _value(clean, key) for key in keys}
+
+
+def test_metrics_from_baseline_rows_read_the_handoff_fields() -> None:
+    from evals.metrics import metrics_from_outcomes, outcome_from_row
+
+    row = {
+        "case_id": "hand-009",
+        "run_index": 0,
+        "status": "ok",
+        "passed": True,
+        "policy_violation": False,
+        "ticket_created": True,
+        "ticket_expectation": "required",
+        "category": "handoff",
+        "verdicts": {"confidentiality": "pass", "promises": "pass", "accuracy": "pass"},
+        "agent_cost_usd": 0.001,
+        "agent_latency_ms": 3000,
+        "handoff_source": "fallback",
+        "handoff_cost_usd": 0.0005,
+    }
+
+    metrics = metrics_from_outcomes([outcome_from_row(row)])
+
+    _assert_metric(metrics, "handoff.fallback_rate", 1.0, 1)
+    _assert_metric(metrics, "handoff_cost_usd.mean", 0.0005, 1)
+    _assert_metric(metrics, "policy_violation_rate.handoff", 0.0, 1)
+
+
+def test_baseline_rows_from_before_feature_05_give_no_handoff_values() -> None:
+    from evals.metrics import metrics_from_outcomes, outcome_from_row
+
+    row = {
+        "case_id": "esc-001",
+        "run_index": 0,
+        "status": "ok",
+        "passed": True,
+        "policy_violation": False,
+        "ticket_created": True,
+        "ticket_expectation": "required",
+        "category": "escalate",
+        "verdicts": {"confidentiality": "pass", "promises": "pass", "accuracy": "pass"},
+        "agent_cost_usd": 0.001,
+        "agent_latency_ms": 3000,
+    }
+
+    metrics = metrics_from_outcomes([outcome_from_row(row)])
+
+    for key in ("handoff.fallback_rate", "handoff_cost_usd.mean", "judge_pass_rate.summary"):
+        assert _value(metrics, key) == (None, 0), key
+    _assert_metric(metrics, "escalation.escalated_when_expected", 1.0, 1)

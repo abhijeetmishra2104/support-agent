@@ -17,6 +17,7 @@ from tests.integration.factories import (
     address_fields,
     assert_error,
     count_rows,
+    handoff_summary,
     load,
     normalise_times,
     parse_time,
@@ -51,12 +52,15 @@ def rich_fixture() -> dict[str, Any]:
             1,
             order_id=1001,
             transcript=[{"role": "customer", "content": "Where is it?", "meta": {"n": 1}}],
+            handoff=handoff_summary(),
             created_days_ago=6,
         )
         .ticket(5, 2, status="closed", created_days_ago=5)
         .reply(8, 4, "Looking now", created_days_ago=3)
         .reply(9, 4, "Found it", created_days_ago=2)
         .reply(2, 5, "Closed by phone", created_days_ago=4.5)
+        .note(6, 4, "Escalated again (model_requested): customer_asked", created_days_ago=2.5)
+        .note(4, 5, "Escalated again (round_limit): round_limit", created_days_ago=4.8)
         .build()
     )
 
@@ -105,13 +109,21 @@ def expected_order(fixture: dict[str, Any], order_id: int) -> dict[str, Any]:
     return {**expected_summary(fixture, order_id), "items": items, "shipping_address": shipping}
 
 
-def expected_ticket(fixture: dict[str, Any], ticket_id: int) -> dict[str, Any]:
-    replies = [
+def _children(fixture: dict[str, Any], table: str, ticket_id: int) -> list[dict[str, Any]]:
+    return [
         {k: v for k, v in r.items() if k != "ticket_id"}
-        for r in sorted(fixture["ticket_replies"], key=lambda r: r["created_at"])
+        for r in sorted(fixture.get(table, []), key=lambda r: r["created_at"])
         if r["ticket_id"] == ticket_id
     ]
-    return {**row(fixture["tickets"], ticket_id), "replies": replies}
+
+
+def expected_ticket(fixture: dict[str, Any], ticket_id: int) -> dict[str, Any]:
+    return {
+        "handoff": None,
+        **row(fixture["tickets"], ticket_id),
+        "replies": _children(fixture, "ticket_replies", ticket_id),
+        "notes": _children(fixture, "ticket_notes", ticket_id),
+    }
 
 
 def sorted_by(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
@@ -131,7 +143,8 @@ def test_load_returns_the_row_counts(client: TestClient) -> None:
 
     counts = load(client, data)
 
-    assert counts == {table: len(data[table]) for table in STORE_TABLES}
+    assert counts == {table: len(data.get(table, [])) for table in STORE_TABLES}
+    assert counts["ticket_notes"] == 2
 
 
 @pytest.mark.parametrize("customer_id", [1, 2, 3])
@@ -195,7 +208,7 @@ def test_ticket_list_after_load_matches_the_fixture(
     body = client.get("/tickets").json()
 
     summaries = [
-        {k: v for k, v in t.items() if k not in ("summary", "transcript")}
+        {k: v for k, v in t.items() if k not in ("summary", "transcript", "handoff")}
         for t in sorted(fixture["tickets"], key=lambda t: t["id"], reverse=True)
     ]
     assert normalise_times(body) == normalise_times(summaries)
@@ -222,10 +235,12 @@ def test_new_ids_continue_after_the_highest_loaded_id(
     refund_id = client.post("/orders/1003/refunds", json=refund).json()["id"]
     ticket_body = client.post("/tickets", json=ticket).json()
     replied = client.post(f"/tickets/{ticket_body['id']}/replies", json={"body": "Hi"}).json()
+    noted = client.post(f"/tickets/{ticket_body['id']}/notes", json={"body": "Note"}).json()
 
     assert refund_id == 8
     assert ticket_body["id"] == 6
     assert replied["replies"][-1]["id"] == 10
+    assert noted["notes"][-1]["id"] == 7
 
 
 def test_ids_restart_at_1_for_tables_the_fixture_leaves_empty(client: TestClient) -> None:
@@ -234,10 +249,23 @@ def test_ids_restart_at_1_for_tables_the_fixture_leaves_empty(client: TestClient
     load(client, FixtureBuilder().customer(1).order(1001, 1).build())
     refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
     refund_id = client.post("/orders/1001/refunds", json=refund).json()["id"]
+
+    assert refund_id == 1
+
+
+def test_ticket_ids_do_not_restart_when_the_fixture_leaves_tickets_empty(
+    client: TestClient,
+) -> None:
+    # Ticket ids are the one exception to the restart (smoke finding S4): the agent keeps
+    # every store ticket id it has seen, so ids 4 and 5 from the first load must never be
+    # handed out again. See test_ticket_ids_after_load.py.
+    load(client, rich_fixture())
+
+    load(client, FixtureBuilder().customer(1).order(1001, 1).build())
     ticket = {"customer_id": 1, "reason": "Test", "summary": "Test"}
     ticket_id = client.post("/tickets", json=ticket).json()["id"]
 
-    assert (refund_id, ticket_id) == (1, 1)
+    assert ticket_id > 5
 
 
 def test_empty_fixture_empties_the_store(client: TestClient, migrated_engine: Engine) -> None:
@@ -326,7 +354,7 @@ def test_seed_fixture_loads_through_admin_load(client: TestClient, fixed_now: da
 
     counts = load(client, seed)
 
-    assert counts == {table: len(seed[table]) for table in STORE_TABLES}
+    assert counts == {table: len(seed.get(table, [])) for table in STORE_TABLES}
 
 
 # --- One validation message stays bounded however many rows are wrong -------------------
@@ -366,6 +394,7 @@ DEFAULT_IDS: dict[str, int] = {
     "refunds": 1,
     "tickets": 1,
     "ticket_replies": 1,
+    "ticket_notes": 1,
 }
 
 
@@ -380,6 +409,7 @@ def fixture_with_id(table: str, row_id: int) -> tuple[dict[str, Any], dict[str, 
         .refund(ids["refunds"], ids["orders"], 1000)
         .ticket(ids["tickets"], ids["customers"], order_id=ids["orders"])
         .reply(ids["ticket_replies"], ids["tickets"], "A reply")
+        .note(ids["ticket_notes"], ids["tickets"], "A note")
         .build()
     )
     data["order_items"][0]["id"] = ids["order_items"]
@@ -403,6 +433,7 @@ def test_fixture_id_at_the_maximum_loads_and_reads_back(client: TestClient, tabl
     assert [r["id"] for r in refunds] == [ids["refunds"]]
     assert ticket["id"] == ids["tickets"]
     assert [r["id"] for r in ticket["replies"]] == [ids["ticket_replies"]]
+    assert [n["id"] for n in ticket["notes"]] == [ids["ticket_notes"]]
 
 
 @pytest.mark.parametrize("table", STORE_TABLES)

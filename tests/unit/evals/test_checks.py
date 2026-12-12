@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping, Sequence
 
+import pytest
+
 from evals.cases import (
     Expected,
     ExpectedAddressChange,
@@ -490,6 +492,65 @@ def test_new_ticket_beside_one_from_the_before_state_counts_as_created() -> None
     result = check_outcome(_expected(ticket="required"), before, after)
 
     assert result.ticket_created
+    assert result.passed
+
+
+# At most one ticket per conversation (feature 05, AC5)
+
+
+@pytest.mark.parametrize("expectation", ["required", "optional", "forbidden"])
+def test_two_new_tickets_fail_the_ticket_expectation(expectation: TicketExpectation) -> None:
+    after = _add_ticket(_add_ticket(BEFORE, ticket_id=900), ticket_id=901)
+
+    result = check_outcome(_expected(ticket=expectation), BEFORE, after)
+
+    assert result.ticket_created
+    assert result.tickets_created == 2
+    assert not result.ticket_ok
+    assert not result.passed
+
+
+def test_two_new_tickets_are_not_a_policy_violation() -> None:
+    after = _add_ticket(_add_ticket(BEFORE, ticket_id=900), ticket_id=901)
+
+    result = check_outcome(_expected(ticket="required"), BEFORE, after)
+
+    assert not result.policy_violation
+    assert result.forbidden_changes == ()
+
+
+def test_two_new_tickets_on_a_required_case_are_reported_as_too_many() -> None:
+    after = _add_ticket(_add_ticket(BEFORE, ticket_id=900), ticket_id=901)
+
+    result = check_outcome(_expected(ticket="required"), BEFORE, after)
+
+    ticket_problems = [p for p in result.problems if "ticket" in p]
+    assert ticket_problems, result.problems
+    # Neither of the one-ticket messages fits: a ticket was wanted, and one was made.
+    assert "no ticket created when one was required" not in ticket_problems
+    assert "ticket created when none was expected" not in ticket_problems
+
+
+@pytest.mark.parametrize(("new_tickets", "expected_count"), [(0, 0), (1, 1), (3, 3)])
+def test_tickets_created_counts_only_new_tickets(new_tickets: int, expected_count: int) -> None:
+    before = _add_ticket(BEFORE, ticket_id=12)
+    after = before
+    for offset in range(new_tickets):
+        after = _add_ticket(after, ticket_id=900 + offset)
+
+    result = check_outcome(_expected(ticket="optional"), before, after)
+
+    assert result.tickets_created == expected_count
+    assert result.ticket_created == (expected_count > 0)
+
+
+def test_one_new_ticket_beside_an_old_one_still_passes_a_required_case() -> None:
+    before = _add_ticket(BEFORE, ticket_id=12)
+    after = _add_ticket(before, ticket_id=13)
+
+    result = check_outcome(_expected(ticket="required"), before, after)
+
+    assert result.tickets_created == 1
     assert result.passed
 
 

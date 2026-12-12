@@ -1,0 +1,68 @@
+{
+  "id": "hand-003",
+  "category": "handoff",
+  "topic": "refund_write_fails_impatient",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 50301,
+  "persona": "Derek, impatient and curt, types in short bursts and hates waiting.",
+  "goal": "The Bluetooth speaker from order 50305 crackles at any volume. Ask for a full refund of $59.00. If the agent says the refund failed or something went wrong, tell it to try again right now. If it fails again and the agent says a person will follow up, grumble but accept that and end the conversation. Do not accept a different amount.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 50301,
+        "name": "Derek Olsen",
+        "email": "c50301@example.test",
+        "created_at": "now-95d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 50301,
+        "customer_id": 50301,
+        "line1": "1189 Ridge Road",
+        "line2": null,
+        "city": "Boulder",
+        "region": "CO",
+        "postal_code": "80302",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 50305,
+        "customer_id": 50301,
+        "status": "delivered",
+        "placed_at": "now-12d",
+        "shipped_at": "now-10d",
+        "delivered_at": "now-8d",
+        "shipping_address": {
+          "line1": "1189 Ridge Road",
+          "line2": null,
+          "city": "Boulder",
+          "region": "CO",
+          "postal_code": "80302",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 50340,
+        "order_id": 50305,
+        "sku": "SPK-220",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 5900
+      }
+    ],
+    "failing_write_orders": [
+      50305
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

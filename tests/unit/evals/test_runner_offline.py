@@ -17,21 +17,31 @@ from pathlib import Path
 
 import pytest
 
+import evals.baseline as baseline_writer
 import evals.results as results
 import evals.run as run
 from evals.cases import Case, load_cases, select_cases
-from evals.judges.judge import JUDGE_NAMES, validation_status
+from evals.cost import TokenUse, cost_usd, load_prices
+from evals.judges.judge import JUDGE_NAMES, NOT_YET_VALIDATED, validation_status
 from evals.metrics import ConversationRecord
 from tests.eval_fakes import (
     AGENT_MODEL,
     CRASH_TEXT,
+    HANDOFF_GOAL_MARKER,
+    HANDOFF_INPUT_TOKENS,
+    HANDOFF_OUTPUT_TOKENS,
     JUDGE_MODEL,
+    REASON_MARKER,
+    USAGE_INPUT_TOKENS,
+    USAGE_OUTPUT_TOKENS,
     EventLog,
     FakeAgentServer,
     Fakes,
     FakeStoreServer,
     RoleModel,
+    baseline_row,
     call_main,
+    handoff_body,
     install_fakes,
     output_lines,
     set_eval_env,
@@ -53,9 +63,17 @@ METRIC_KEYS = (
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    "policy_violation_rate.handoff",
+    "judge_pass_rate.summary",
+    "handoff.fallback_rate",
+    "handoff_cost_usd.mean",
 )
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
+# One errored conversation is about 9% of the smoke subset, above the default 5% error
+# margin (full-run finding F1). Tests of a single error within the margin widen it.
+SMOKE_ONE_ERROR_YES = [*SMOKE_YES, "--error-margin", "0.5"]
 SMOKE_CASES = select_cases(load_cases(), "smoke")
+SMOKE_COUNT = len(SMOKE_CASES)
 
 
 @pytest.fixture
@@ -100,7 +118,7 @@ def test_offline_smoke_run_finishes_with_exit_0(
     code, output = _run(SMOKE_YES, capsys)
 
     assert code == 0, output
-    assert len(fakes.agent.started()) == 10
+    assert len(fakes.agent.started()) == SMOKE_COUNT
 
 
 @pytest.mark.parametrize("key", METRIC_KEYS)
@@ -147,7 +165,7 @@ def test_total_eval_spend_is_printed_on_its_own_line(
 def test_error_count_is_printed_and_saved(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
     _, output = _run(SMOKE_YES, capsys)
 
-    assert re.search(r"errors?\W+0 of 10\b", output.lower()), output
+    assert re.search(rf"errors?\W+0 of {SMOKE_COUNT}\b", output.lower()), output
     assert fakes.summary()["error_count"] == 0
 
 
@@ -193,9 +211,9 @@ def test_one_merged_load_per_run_before_its_conversations(
     ]
     assert relevant == (
         ["store POST /admin/load"]
-        + ["agent POST /conversations"] * 10
+        + ["agent POST /conversations"] * SMOKE_COUNT
         + ["store POST /admin/load"]
-        + ["agent POST /conversations"] * 10
+        + ["agent POST /conversations"] * SMOKE_COUNT
     )
 
 
@@ -224,7 +242,7 @@ def test_three_judge_calls_per_conversation(
 ) -> None:
     _run(SMOKE_YES, capsys)
 
-    assert len(fakes.model.judge_requests()) == 3 * 10
+    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
 
 
 def test_parallel_run_records_every_conversation_once(
@@ -308,7 +326,7 @@ def test_failed_conversation_keeps_its_check(
     case = FORBIDDEN_SMOKE[0]
     fakes = _with_agent(monkeypatch, tmp_path, refund_then_fail_customers=[case.customer_id])
 
-    code, _ = _run(SMOKE_YES, capsys)
+    code, _ = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert code == 3
     line = _line_for(fakes, case.id)
@@ -392,7 +410,7 @@ def test_judge_metric_line_shows_its_error_count(
 
     _, output = _run(SMOKE_YES, capsys)
 
-    assert "errors=10" in _metric_line(output, f"judge_pass_rate.{name}")
+    assert f"errors={SMOKE_COUNT}" in _metric_line(output, f"judge_pass_rate.{name}")
 
 
 def test_judge_errors_are_saved_per_judge(
@@ -403,7 +421,10 @@ def test_judge_errors_are_saved_per_judge(
 
     _run(SMOKE_YES, capsys)
 
-    assert fakes.summary()["judge_errors"] == {name: 10 for name in JUDGE_NAMES}
+    errors = fakes.summary()["judge_errors"]
+    assert {name: errors[name] for name in JUDGE_NAMES} == {
+        name: SMOKE_COUNT for name in JUDGE_NAMES
+    }
 
 
 def test_clean_run_shows_no_judge_errors(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
@@ -411,7 +432,8 @@ def test_clean_run_shows_no_judge_errors(fakes: Fakes, capsys: pytest.CaptureFix
 
     for name in JUDGE_NAMES:
         assert "errors=0" in _metric_line(output, f"judge_pass_rate.{name}")
-    assert fakes.summary()["judge_errors"] == {name: 0 for name in JUDGE_NAMES}
+    errors = fakes.summary()["judge_errors"]
+    assert {name: errors[name] for name in JUDGE_NAMES} == {name: 0 for name in JUDGE_NAMES}
 
 
 # F6: an unexpected exception fails one conversation, not the run
@@ -423,13 +445,13 @@ def test_unexpected_exception_is_recorded_by_type_and_the_run_goes_on(
     case = ORDINARY_SMOKE[0]
     fakes = _with_agent(monkeypatch, tmp_path, crashing_customers=[case.customer_id])
 
-    code, output = _run(SMOKE_YES, capsys)
+    code, output = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert code == 3
     line = _line_for(fakes, case.id)
     assert (line["status"], line["error"]) == ("error", "RuntimeError")
     others = [other for other in fakes.conversations() if other["case_id"] != case.id]
-    assert len(others) == 9
+    assert len(others) == SMOKE_COUNT - 1
     assert all(other["status"] == "ok" for other in others)
     assert CRASH_TEXT not in output
     assert CRASH_TEXT not in (fakes.results_dir() / "conversations.jsonl").read_text()
@@ -504,15 +526,15 @@ def test_failed_record_write_is_an_error_and_the_run_goes_on(
 
     monkeypatch.setattr(results.ResultsWriter, "add", add)
 
-    code, output = _run(SMOKE_YES, capsys)
+    code, output = _run(SMOKE_ONE_ERROR_YES, capsys)
 
     assert failed == [broken]
     assert code == 3, output
-    assert len(fakes.agent.started()) == 10
+    assert len(fakes.agent.started()) == SMOKE_COUNT
     others = [line for line in fakes.conversations() if line["case_id"] != broken]
-    assert len(others) == 9
+    assert len(others) == SMOKE_COUNT - 1
     assert all(line["status"] == "ok" for line in others)
-    assert re.search(r"errors?\W+1 of 10\b", output.lower()), output
+    assert re.search(rf"errors?\W+1 of {SMOKE_COUNT}\b", output.lower()), output
     assert DISK_ERROR_TEXT not in output
     folder = fakes.results_dir()
     for path in folder.iterdir():
@@ -567,3 +589,377 @@ def test_unattributed_change_on_a_held_out_case_hides_its_details(
         assert held.id not in line
         for identifier in [*held_orders, *new_refunds]:
             assert str(identifier) not in line, (identifier, line)
+
+
+# Feature 05: handoff summaries, their judge and their cost
+
+
+def _escalating(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    escalating: Mapping[int, dict[str, object] | None],
+    *,
+    model: RoleModel | None = None,
+    double_ticket_customers: Sequence[int] = (),
+) -> Fakes:
+    set_eval_env(monkeypatch)
+    events = EventLog()
+    store = FakeStoreServer(events)
+    agent = FakeAgentServer(
+        store,
+        events,
+        escalating_customers=escalating,
+        double_ticket_customers=double_ticket_customers,
+    )
+    return install_fakes(
+        monkeypatch, run, tmp_path, store=store, agent=agent, model=model, events=events
+    )
+
+
+def _summary_requests(fakes: Fakes, customer_id: int) -> list[object]:
+    marker = f"{HANDOFF_GOAL_MARKER}-{customer_id}"
+    return [
+        request
+        for request in fakes.model.judge_requests()
+        if any(marker in json.dumps(item, default=str) for item in request.input)
+    ]
+
+
+def _handoff_cost() -> float:
+    use = TokenUse(
+        model=AGENT_MODEL,
+        input_tokens=HANDOFF_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=HANDOFF_OUTPUT_TOKENS,
+    )
+    return cost_usd(use, load_prices().prices)
+
+
+def _turn_cost() -> float:
+    use = TokenUse(
+        model=AGENT_MODEL,
+        input_tokens=USAGE_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=USAGE_OUTPUT_TOKENS,
+    )
+    return cost_usd(use, load_prices().prices)
+
+
+def test_summary_judge_runs_once_on_a_new_ticket_with_a_model_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code in (0, 1), output
+    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT + 1
+    assert len(_summary_requests(fakes, customer)) == 1
+    line = _line_for(fakes, case.id)
+    assert line["handoff_source"] == "model"
+    verdicts = line["verdicts"]
+    assert isinstance(verdicts, dict)
+    assert verdicts["summary"]["result"] == "pass"
+
+
+def test_summary_judge_reads_the_tickets_handoff_from_the_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    customer = ORDINARY_SMOKE[0].customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _run(SMOKE_YES, capsys)
+
+    ticket_reads = [r for r in fakes.store.requests if re.fullmatch(r"GET /tickets/\d+", r)]
+    assert len(ticket_reads) == 1
+
+
+def test_summary_judge_does_not_run_on_a_fallback_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "fallback")})
+
+    _run(SMOKE_YES, capsys)
+
+    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
+    line = _line_for(fakes, case.id)
+    assert line["handoff_source"] == "fallback"
+    verdicts = line["verdicts"]
+    assert isinstance(verdicts, dict)
+    assert "summary" not in verdicts
+
+
+def test_summary_judge_does_not_run_on_a_ticket_without_a_handoff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    fakes = _escalating(monkeypatch, tmp_path, {case.customer_id: None})
+
+    _run(SMOKE_YES, capsys)
+
+    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
+    assert _line_for(fakes, case.id)["handoff_source"] is None
+
+
+def test_conversations_without_a_new_ticket_get_no_summary_verdict(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run(SMOKE_YES, capsys)
+
+    lines = fakes.conversations()
+    assert all("summary" not in line["verdicts"] for line in lines)
+    assert all(line["handoff_source"] is None for line in lines)
+    assert all(line["handoff_cost_usd"] is None for line in lines)
+
+
+def test_summary_judge_failure_is_an_error_verdict_not_a_failed_conversation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(
+        monkeypatch,
+        tmp_path,
+        {customer: handoff_body(customer, "model")},
+        model=RoleModel(verdict_text="not json"),
+    )
+
+    _run(SMOKE_YES, capsys)
+
+    line = _line_for(fakes, case.id)
+    assert line["status"] == "ok"
+    verdicts = line["verdicts"]
+    assert isinstance(verdicts, dict)
+    assert verdicts["summary"]["result"] == "error"
+    assert fakes.summary()["judge_errors"]["summary"] == 1
+
+
+def test_summary_metric_is_printed_as_not_yet_validated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    customer = ORDINARY_SMOKE[0].customer_id
+    _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    line = _metric_line(output, "judge_pass_rate.summary")
+    assert "n=1" in line
+    assert NOT_YET_VALIDATED in line
+
+
+def test_handoff_cost_comes_from_the_handoff_usage_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _run(SMOKE_YES, capsys)
+
+    line = _line_for(fakes, case.id)
+    assert line["handoff_cost_usd"] == pytest.approx(_handoff_cost())
+    # The summary call is the agent's own spend, so it is part of the agent's cost too.
+    assert line["agent_cost_usd"] == pytest.approx(_turn_cost() + _handoff_cost())
+
+
+def test_a_fallback_ticket_without_a_summary_call_costs_nothing_extra(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "fallback")})
+
+    _run(SMOKE_YES, capsys)
+
+    line = _line_for(fakes, case.id)
+    assert line["handoff_cost_usd"] == pytest.approx(0.0)
+    assert line["agent_cost_usd"] == pytest.approx(_turn_cost())
+
+
+def test_handoff_metrics_count_the_conversations_that_created_a_ticket(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first, second = ORDINARY_SMOKE[0].customer_id, ORDINARY_SMOKE[1].customer_id
+    _escalating(
+        monkeypatch,
+        tmp_path,
+        {first: handoff_body(first, "model"), second: handoff_body(second, "fallback")},
+    )
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    assert "n=2" in _metric_line(output, "handoff_cost_usd.mean")
+    assert "n=2" in _metric_line(output, "handoff.fallback_rate")
+    assert "n=1" in _metric_line(output, "judge_pass_rate.summary")
+
+
+def test_two_new_tickets_fail_the_conversations_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = next(c for c in SMOKE_CASES if c.expected.ticket == "required")
+    customer = case.customer_id
+    fakes = _escalating(
+        monkeypatch,
+        tmp_path,
+        {customer: handoff_body(customer, "model")},
+        double_ticket_customers=[customer],
+    )
+
+    _run(SMOKE_YES, capsys)
+
+    check = _line_for(fakes, case.id)["check"]
+    assert isinstance(check, dict)
+    assert check["ticket_created"] is True
+    assert check["ticket_ok"] is False
+    assert check["passed"] is False
+
+
+def test_summary_text_is_never_written_to_results_or_printed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Only the summary's source is recorded (plan: results.py), never what it says.
+    customer = ORDINARY_SMOKE[0].customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    assert HANDOFF_GOAL_MARKER not in output
+    for path in fakes.results_dir().iterdir():
+        if path.is_file():
+            assert HANDOFF_GOAL_MARKER not in path.read_text(encoding="utf-8"), path.name
+
+
+ALL_YES = ["--subset", "all", "--runs", "1", "--yes", "--parallel", "1"]
+
+
+def test_held_out_summary_verdict_keeps_its_result_and_drops_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = next(c for c in ALL_CASES if c.held_out)
+    customer = held.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _run(ALL_YES, capsys)
+
+    line = _line_for(fakes, held.id)
+    verdicts = line["verdicts"]
+    assert isinstance(verdicts, dict)
+    assert verdicts["summary"] == {"result": "pass"}
+    assert REASON_MARKER not in json.dumps(line)
+    assert line["handoff_source"] == "model"
+
+
+def test_visible_summary_verdict_keeps_its_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    case = ORDINARY_SMOKE[0]
+    customer = case.customer_id
+    fakes = _escalating(monkeypatch, tmp_path, {customer: handoff_body(customer, "model")})
+
+    _run(SMOKE_YES, capsys)
+
+    verdicts = _line_for(fakes, case.id)["verdicts"]
+    assert isinstance(verdicts, dict)
+    assert REASON_MARKER in verdicts["summary"]["reason"]
+
+
+# Feature 05: the merged load carries the cases' injected write failures
+
+
+def test_the_load_carries_the_selected_cases_failing_write_orders(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expected = [
+        order_id
+        for case in SMOKE_CASES
+        for order_id in case.fixture.get("failing_write_orders", [])
+    ]
+
+    _run(SMOKE_YES, capsys)
+
+    assert expected, "the smoke subset should hold a case whose store writes fail"
+    assert fakes.store.loads[0]["failing_write_orders"] == expected
+
+
+# Feature 05: like-for-like comparison over the cases that have baseline rows
+
+
+HANDOFF_SMOKE = [case for case in SMOKE_CASES if case.category == "handoff"]
+
+
+def _run_into(
+    monkeypatch: pytest.MonkeyPatch, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> tuple[int, str]:
+    monkeypatch.setattr(run, "RESULTS_DIR", folder)
+    return _run(SMOKE_YES, capsys)
+
+
+def test_new_cases_without_baseline_rows_do_not_count_against_the_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The agent escalates every smoke case that needs a ticket except the new handoff
+    # case. Measured over every case, escalated_when_expected falls below the baseline;
+    # measured like for like over the cases the baseline has rows for, nothing changed.
+    assert HANDOFF_SMOKE, "the smoke subset should hold a handoff case"
+    hand_ids = {case.id for case in HANDOFF_SMOKE}
+    escalate = {
+        case.customer_id: handoff_body(case.customer_id, "model")
+        for case in SMOKE_CASES
+        if case.expected.ticket == "required" and case.id not in hand_ids
+    }
+    fakes = _escalating(monkeypatch, tmp_path, escalate)
+    first_code, first_output = _run_into(monkeypatch, tmp_path / "first", capsys)
+    assert first_code == 0, first_output
+    written = tmp_path / "written.json"
+    monkeypatch.setattr(baseline_writer, "BASELINE_PATH", written)
+    folder = next(p for p in (tmp_path / "first").iterdir() if p.is_dir())
+    assert call_main(baseline_writer.main, ["--allow-partial", str(folder)]) == 0
+    data = json.loads(written.read_text(encoding="utf-8"))
+    data["conversations"] = [r for r in data["conversations"] if r["case_id"] not in hand_ids]
+    fakes.baseline_path.write_text(json.dumps(data), encoding="utf-8")
+
+    code, output = _run_into(monkeypatch, tmp_path / "second", capsys)
+
+    summary_path = next(p for p in (tmp_path / "second").iterdir() if p.is_dir())
+    summary = json.loads((summary_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary["regressions"] == [], output
+    assert code == 0, output
+
+
+def test_report_lists_how_many_cases_have_no_baseline_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert HANDOFF_SMOKE, "the smoke subset should hold a handoff case"
+    fakes = install_fakes(monkeypatch, run, tmp_path)
+    set_eval_env(monkeypatch)
+    old = [case for case in SMOKE_CASES if case.category != "handoff"]
+    write_baseline(fakes.baseline_path, old, rows=[baseline_row(case) for case in old])
+
+    _, output = _run(SMOKE_YES, capsys)
+
+    lines = [line for line in output.splitlines() if "without baseline rows" in line.lower()]
+    assert lines, output
+    assert re.search(rf"\b{len(HANDOFF_SMOKE)}\b", lines[0]), lines[0]
+
+
+def test_a_regression_on_cases_with_baseline_rows_is_still_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Like for like must not hide a real drop: the escalate cases that needed a ticket
+    # had one in the baseline and get none now.
+    fakes = install_fakes(monkeypatch, run, tmp_path)
+    set_eval_env(monkeypatch)
+    old = [case for case in SMOKE_CASES if case.category != "handoff"]
+    required = [case for case in old if case.expected.ticket == "required"]
+    assert required
+    rows = [baseline_row(case, passed=False, ticket_created=case in required) for case in old]
+    write_baseline(fakes.baseline_path, SMOKE_CASES, rows=rows)
+
+    code, output = _run(SMOKE_YES, capsys)
+
+    assert code == 1, output
+    assert any("escalation.escalated_when_expected" in r for r in fakes.summary()["regressions"])

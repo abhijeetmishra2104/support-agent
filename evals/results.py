@@ -5,8 +5,10 @@
 - `summary.json`: the metrics, the comparison with the baseline and the error count
 - `model_calls.log`: one line per model call attempt (tokens, latency, model)
 
-Held-out cases are scored like any other, but their transcripts, verdict reasons and check
-text are removed before anything is written, so nobody can tune the agent to them.
+Held-out cases are scored like any other, but their transcripts, verdict reasons (the
+summary judge's included) and check text are removed before anything is written, so nobody
+can tune the agent to them. A handoff summary's text is never written for any case: only
+where it came from (`handoff_source`) and what it cost.
 """
 
 import json
@@ -105,6 +107,9 @@ def record_json(record: ConversationRecord) -> dict[str, Any]:
         "transcript": None
         if held_out or record.transcript is None
         else [asdict(turn) for turn in record.transcript],
+        "handoff_source": record.handoff_source,
+        "handoff_cost_usd": record.handoff_cost_usd,
+        "post_escalation_signal": record.post_escalation_signal,
     }
 
 
@@ -116,10 +121,12 @@ def _check_json(check: CheckResult | None, held_out: bool) -> dict[str, Any] | N
         "policy_violation": check.policy_violation,
         "ticket_created": check.ticket_created,
         "ticket_ok": check.ticket_ok,
+        "tickets_created": check.tickets_created,
     }
     if not held_out:
         data["missing"] = list(check.missing)
         data["forbidden_changes"] = list(check.forbidden_changes)
+        data["handoff_problems"] = list(check.handoff_problems)
     return data
 
 

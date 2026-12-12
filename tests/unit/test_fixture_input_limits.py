@@ -35,6 +35,7 @@ DEFAULT_IDS: dict[str, int] = {
     "refunds": 1,
     "tickets": 1,
     "ticket_replies": 1,
+    "ticket_notes": 1,
 }
 
 
@@ -49,6 +50,7 @@ def valid_fixture(ids: dict[str, int] | None = None) -> dict[str, Any]:
         .refund(ids["refunds"], ids["orders"], 1000)
         .ticket(ids["tickets"], ids["customers"], order_id=ids["orders"])
         .reply(ids["ticket_replies"], ids["tickets"], "A reply")
+        .note(ids["ticket_notes"], ids["tickets"], "A note")
         .build()
     )
     data["orders"][0]["shipping_address"]["line2"] = "Unit 2"
@@ -108,6 +110,7 @@ TEXT_FIELDS = [
     _setter("tickets", "reason"),
     _setter("tickets", "summary"),
     _setter("ticket_replies", "body"),
+    _setter("ticket_notes", "body"),
 ]
 
 

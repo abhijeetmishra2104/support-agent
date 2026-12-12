@@ -8,7 +8,17 @@ from typing import Any
 from sqlalchemy import insert, text
 from sqlalchemy.orm import Session
 
-from backend.models import Address, Base, Customer, Order, OrderItem, Refund, Ticket, TicketReply
+from backend.models import (
+    Address,
+    Base,
+    Customer,
+    Order,
+    OrderItem,
+    Refund,
+    Ticket,
+    TicketNote,
+    TicketReply,
+)
 from backend.schemas.admin import LoadResult
 from backend.schemas.fixtures import FixtureOrder, StoreFixture
 
@@ -21,6 +31,7 @@ STORE_TABLES: tuple[str, ...] = (
     "refunds",
     "tickets",
     "ticket_replies",
+    "ticket_notes",
 )
 
 MODELS: dict[str, type[Base]] = {
@@ -31,35 +42,75 @@ MODELS: dict[str, type[Base]] = {
     "refunds": Refund,
     "tickets": Ticket,
     "ticket_replies": TicketReply,
+    "ticket_notes": TicketNote,
 }
 
 
+# Ticket ids are references the agent keeps (unique in its own database), so a load never
+# hands one out again. Every other table restarts deterministically after a load.
+NEVER_REUSED_IDS: tuple[str, ...] = ("tickets",)
+
+
 def load_fixture(session: Session, fixture: StoreFixture) -> LoadResult:
+    used = _ids_used_so_far(session)
     _truncate_all(session)
     rows = _rows_by_table(fixture)
     for table in STORE_TABLES:
         if rows[table]:
             session.execute(insert(MODELS[table]), rows[table])
-    _reset_id_sequences(session)
+    _reset_id_sequences(session, used)
     return LoadResult(**{table: len(rows[table]) for table in STORE_TABLES})
+
+
+def _ids_used_so_far(session: Session) -> dict[str, int]:
+    """The highest id each never-reused table's sequence has handed out or been moved past.
+
+    Every store table is locked first: a concurrent insert takes its id from the sequence
+    only after getting its own lock on the table, so no id can be handed out between this
+    read and the TRUNCATE.
+    """
+    _lock_all(session)
+    used: dict[str, int] = {}
+    for table in NEVER_REUSED_IDS:
+        sequence = session.execute(
+            text(f"SELECT pg_get_serial_sequence('{table}', 'id')")
+        ).scalar_one()
+        # Postgres quotes the name it returns, so it is safe to place in the query.
+        last_value, is_called = session.execute(
+            text(f"SELECT last_value, is_called FROM {sequence}")
+        ).one()
+        # is_called false means last_value is the next id, not one already used: true
+        # both for a sequence that never handed out an id and after setval(..., false).
+        used[table] = last_value if is_called else last_value - 1
+    return used
+
+
+def _lock_all(session: Session) -> None:
+    # One statement, in the TRUNCATE's order (parents first), the order a ticket creation
+    # takes its locks in too. Locking tickets alone first would hold it while waiting for
+    # customers, which a ticket creation holding customers and waiting for tickets would
+    # turn into a deadlock.
+    session.execute(text(f"LOCK TABLE {', '.join(STORE_TABLES)} IN ACCESS EXCLUSIVE MODE"))
 
 
 def _truncate_all(session: Session) -> None:
     # RESTART IDENTITY puts every id sequence back to 1, so ids after a load never depend
-    # on what was in the store before.
+    # on what was in the store before. _reset_id_sequences moves the never-reused ones on.
     session.execute(text(f"TRUNCATE {', '.join(STORE_TABLES)} RESTART IDENTITY CASCADE"))
 
 
-def _reset_id_sequences(session: Session) -> None:
+def _reset_id_sequences(session: Session, used: dict[str, int]) -> None:
     # Rows were inserted with explicit ids, which do not advance the sequences. Point each
-    # sequence just past the highest id so new rows continue from there. Table names come
-    # from the constant above, never from input.
+    # sequence just past the highest id so new rows continue from there, and for tables
+    # whose ids are never reused, past every id handed out before the load too. Table names
+    # come from the constants above, never from input.
     for table in STORE_TABLES:
         session.execute(
             text(
                 f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
-                f"COALESCE(MAX(id), 0) + 1, false) FROM {table}"
-            )
+                f"GREATEST(COALESCE(MAX(id), 0), :used) + 1, false) FROM {table}"
+            ),
+            {"used": used.get(table, 0)},
         )
 
 

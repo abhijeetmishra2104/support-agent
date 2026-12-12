@@ -20,11 +20,14 @@ import pytest
 
 import evals.baseline as baseline
 import evals.run as run
-from evals.cases import load_cases, select_cases
+from evals.cases import FULL_RUNS, load_cases, select_cases
 from evals.judges.judge import JUDGE_NAMES
 from tests.eval_fakes import (
     AGENT_MODEL,
     AGENT_REPLY_MARKER,
+    HANDOFF_GOAL_MARKER,
+    HANDOFF_INPUT_TOKENS,
+    HANDOFF_OUTPUT_TOKENS,
     JUDGE_MODEL,
     REASON_MARKER,
     SIMULATOR_TEXT,
@@ -34,7 +37,9 @@ from tests.eval_fakes import (
     FakeAgentServer,
     Fakes,
     FakeStoreServer,
+    RoleModel,
     call_main,
+    handoff_body,
     install_fakes,
     set_eval_env,
 )
@@ -54,6 +59,10 @@ METRIC_KEYS = {
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    "policy_violation_rate.handoff",
+    "judge_pass_rate.summary",
+    "handoff.fallback_rate",
+    "handoff_cost_usd.mean",
 }
 TOP_LEVEL_KEYS = {
     "created_at",
@@ -77,6 +86,9 @@ ROW_KEYS = {
     "verdicts",
     "agent_cost_usd",
     "agent_latency_ms",
+    # Feature 05: where the ticket's summary came from and what the summary call cost.
+    "handoff_source",
+    "handoff_cost_usd",
 }
 SMOKE_CASES = select_cases(load_cases(), "smoke")
 # gpt-6-luna: $0.10 per million input tokens, $0.50 per million output tokens. The fake
@@ -242,6 +254,7 @@ def _results(
     argv: list[str],
     *,
     failing_customers: Sequence[int] = (),
+    exit_codes: tuple[int, ...] = (0, 3),
 ) -> Path:
     set_eval_env(monkeypatch)
     events = EventLog()
@@ -250,7 +263,7 @@ def _results(
     fakes = install_fakes(
         monkeypatch, run, tmp_path / "run", store=store, agent=agent, events=events
     )
-    assert call_main(run.main, [*argv, "--yes", "--parallel", "8"]) in (0, 3)
+    assert call_main(run.main, [*argv, "--yes", "--parallel", "8"]) in exit_codes
     return fakes.results_dir()
 
 
@@ -275,8 +288,8 @@ def test_full_run_of_three_runs_without_errors_makes_a_baseline(
 
     assert code == 0
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["runs"] == 3
-    assert len(data["conversations"]) == 270
+    assert data["runs"] == FULL_RUNS
+    assert len(data["conversations"]) == FULL_RUNS * len(load_cases())
 
 
 def test_smoke_run_is_refused_without_allow_partial(
@@ -326,6 +339,61 @@ def test_allow_partial_writes_a_baseline_from_a_full_run_with_errors(
     assert any(row["status"] == "error" for row in data["conversations"])
 
 
+# Full-run finding F1: a run with more than 5% errored conversations measured too little to
+# be a baseline, even with --allow-partial.
+
+
+def _first_customers(count: int) -> list[int]:
+    customers = [case.customer_id for case in load_cases()[:count]]
+    assert len(set(customers)) == count
+    return customers
+
+
+def test_allow_partial_refuses_a_run_above_the_error_margin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 6 failing customers: 18 of 300 conversations, 6%.
+    results = _results(
+        monkeypatch,
+        tmp_path,
+        FULL,
+        failing_customers=_first_customers(6),
+        # The run itself refuses to compare (exit 1); what is tested here is the writer.
+        exit_codes=(1, 3),
+    )
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_a_run_where_every_conversation_errored_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    set_eval_env(monkeypatch)
+    fakes = install_fakes(monkeypatch, run, tmp_path / "run", model=RoleModel(silent_customer=True))
+    # The run itself refuses to compare (exit 1); what is tested here is the writer.
+    assert call_main(run.main, [*FULL, "--yes", "--parallel", "8"]) in (1, 3)
+
+    code, out = _write_from(monkeypatch, tmp_path, fakes.results_dir(), "--allow-partial")
+
+    assert code != 0
+    assert not out.exists()
+
+
+def test_allow_partial_accepts_a_run_at_the_error_margin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 5 failing customers: 15 of 300 conversations, exactly 5%.
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(5))
+
+    code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
+
+    assert code == 0
+    assert out.exists()
+
+
 def test_allow_partial_writes_a_baseline_from_a_smoke_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -362,3 +430,52 @@ def test_importing_the_baseline_writer_does_not_import_the_runner() -> None:
     )
 
     assert result.stdout.strip() == "False", result.stderr
+
+
+# Feature 05: each row keeps the handoff's source and cost, never its text
+
+
+HANDOFF_COST = (HANDOFF_INPUT_TOKENS * 0.10 + HANDOFF_OUTPUT_TOKENS * 0.50) / 1e6
+
+
+def _escalating_baseline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[str, dict[str, Any], str]:
+    set_eval_env(monkeypatch)
+    case = SMOKE_CASES[0]
+    events = EventLog()
+    store = FakeStoreServer(events)
+    agent = FakeAgentServer(
+        store,
+        events,
+        escalating_customers={case.customer_id: handoff_body(case.customer_id, "model")},
+    )
+    fakes = install_fakes(
+        monkeypatch, run, tmp_path / "first", store=store, agent=agent, events=events
+    )
+    argv = ["--subset", "smoke", "--runs", "1", "--yes", "--parallel", "1"]
+    assert call_main(run.main, argv) in (0, 1)
+    out = _write(monkeypatch, tmp_path, fakes.results_dir())
+    text = out.read_text(encoding="utf-8")
+    return case.id, json.loads(text), text
+
+
+def test_baseline_row_keeps_the_handoff_source_and_cost(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case_id, data, _ = _escalating_baseline(monkeypatch, tmp_path)
+
+    rows = {row["case_id"]: row for row in data["conversations"]}
+    assert rows[case_id]["handoff_source"] == "model"
+    assert rows[case_id]["handoff_cost_usd"] == pytest.approx(HANDOFF_COST)
+    others = [row for row in data["conversations"] if row["case_id"] != case_id]
+    assert all(row["handoff_source"] is None for row in others)
+    assert all(row["handoff_cost_usd"] is None for row in others)
+
+
+def test_baseline_holds_no_handoff_summary_text(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, _, text = _escalating_baseline(monkeypatch, tmp_path)
+
+    assert HANDOFF_GOAL_MARKER not in text

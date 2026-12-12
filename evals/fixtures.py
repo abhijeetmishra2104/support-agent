@@ -17,6 +17,8 @@ from typing import Any, Final
 # [0-9], not \d, which also matches other scripts' digits; four digits is over 27 years.
 RELATIVE_TIME: Final = re.compile(r"now-([0-9]{1,4})d")
 TIME_KEY_SUFFIX: Final = "_at"
+# Order ids whose refund and address writes the store fails on purpose (AdminLoad).
+FAILING_WRITE_ORDERS: Final = "failing_write_orders"
 
 
 def resolve_times(fixture: Mapping[str, Any], now: datetime) -> dict[str, Any]:
@@ -54,12 +56,21 @@ def merge_fixtures(fixtures: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     Each case draws its ids from its own block, so a repeated id within a table, or a
     repeated customer email, means two cases collide; that is a ValueError rather than a
     load the store would reject with a less specific message.
+
+    `failing_write_orders` is a list of order ids, not a table of rows: the lists are
+    joined in order, and an order listed twice is a ValueError, as the store's AdminLoad
+    would reject it.
     """
     merged: dict[str, list[Any]] = {}
     for fixture in fixtures:
         for table, rows in fixture.items():
             merged.setdefault(table, []).extend(copy.deepcopy(rows))
+    failing = merged.get(FAILING_WRITE_ORDERS, [])
+    if _repeated(failing):
+        raise ValueError(f"{FAILING_WRITE_ORDERS} lists an order more than once")
     for table, rows in merged.items():
+        if table == FAILING_WRITE_ORDERS:
+            continue
         repeated = _repeated(row.get("id") for row in rows)
         if repeated:
             raise ValueError(f"{table} ids used by more than one fixture: {repeated}")

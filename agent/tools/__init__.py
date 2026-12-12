@@ -3,6 +3,10 @@
 run_tool is where model output meets our code, so it trusts nothing: the tool name must be
 registered, the arguments must be one JSON object of bounded size, and each handler
 validates its own fields. Every outcome, including a crash, becomes a ToolResult.
+
+While a person has the case, tools that change an order are refused here, in code, before
+anything else about the call is looked at. A write that is allowed runs holding the lock
+escalations take, so the conversation cannot be escalated halfway through it.
 """
 
 import json
@@ -11,6 +15,7 @@ from typing import Any
 
 from agent.tools.addresses import CHANGE_SHIPPING_ADDRESS
 from agent.tools.base import (
+    CASE_WITH_HUMAN,
     INVALID_ARGUMENTS,
     TOOL_FAILED,
     UNKNOWN_TOOL,
@@ -48,15 +53,28 @@ def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
     tool = _BY_NAME.get(name)
     if tool is None:
         return UNKNOWN_TOOL
-    parsed = _parse_arguments(arguments)
-    if parsed is None:
-        return INVALID_ARGUMENTS
     try:
-        return tool.handler(parsed, context)
+        if not tool.writes:
+            return _call(tool, arguments, context)
+        # Before the arguments are even parsed: an escalated conversation gets the same
+        # answer for every write, and the store is never asked. If the state cannot be
+        # read, or the escalator has no guard, the exception below makes it TOOL_FAILED, so
+        # the write fails closed.
+        with context.escalator.write_guard() as escalated:
+            if escalated:
+                return CASE_WITH_HUMAN
+            return _call(tool, arguments, context)
     except Exception:
         # The model gets a fixed message; the traceback goes to the log for us.
         logger.warning("Tool %s failed unexpectedly", tool.name, exc_info=True)
         return TOOL_FAILED
+
+
+def _call(tool: Tool, arguments: str, context: ToolContext) -> ToolResult:
+    parsed = _parse_arguments(arguments)
+    if parsed is None:
+        return INVALID_ARGUMENTS
+    return tool.handler(parsed, context)
 
 
 def _parse_arguments(arguments: str) -> dict[str, Any] | None:

@@ -27,6 +27,7 @@ SPEC_ROUTES: list[tuple[str, str, int, str, bool]] = [
     ("get", "/tickets", 200, "TicketSummary", True),
     ("get", "/tickets/{ticket_id}", 200, "TicketOut", False),
     ("post", "/tickets/{ticket_id}/replies", 201, "TicketOut", False),
+    ("post", "/tickets/{ticket_id}/notes", 201, "TicketOut", False),
     ("post", "/tickets/{ticket_id}/close", 200, "TicketOut", False),
     ("post", "/admin/reset", 200, "LoadResult", False),
     ("post", "/admin/load", 200, "LoadResult", False),
@@ -44,6 +45,7 @@ DOCUMENTED_ERRORS: list[tuple[str, str, set[str]]] = [
     ("get", "/tickets", {"422"}),
     ("get", "/tickets/{ticket_id}", {"404", "422"}),
     ("post", "/tickets/{ticket_id}/replies", {"404", "409", "422"}),
+    ("post", "/tickets/{ticket_id}/notes", {"404", "409", "422"}),
     ("post", "/tickets/{ticket_id}/close", {"404", "422"}),
     ("post", "/admin/load", {"422"}),
 ]
@@ -53,8 +55,21 @@ REQUEST_BODIES: list[tuple[str, str, str]] = [
     ("patch", "/orders/{order_id}/shipping-address", "AddressIn"),
     ("post", "/tickets", "TicketCreate"),
     ("post", "/tickets/{ticket_id}/replies", "ReplyCreate"),
-    ("post", "/admin/load", "StoreFixture"),
+    ("post", "/tickets/{ticket_id}/notes", "NoteCreate"),
+    # AdminLoad is StoreFixture plus failing_write_orders (feature 05).
+    ("post", "/admin/load", "AdminLoad"),
 ]
+
+STORE_FIXTURE_TABLES = {
+    "customers",
+    "addresses",
+    "orders",
+    "order_items",
+    "refunds",
+    "tickets",
+    "ticket_replies",
+    "ticket_notes",
+}
 
 MODEL_FIELDS: list[tuple[str, set[str]]] = [
     ("ErrorBody", {"code", "message"}),
@@ -117,17 +132,34 @@ MODEL_FIELDS: list[tuple[str, set[str]]] = [
             "summary",
             "transcript",
             "replies",
+            "handoff",
+            "notes",
         },
     ),
     ("TicketReplyOut", {"id", "body", "created_at"}),
-    (
-        "LoadResult",
-        {"customers", "addresses", "orders", "order_items", "refunds", "tickets", "ticket_replies"},
-    ),
+    ("TicketNoteOut", {"id", "body", "created_at"}),
+    ("LoadResult", STORE_FIXTURE_TABLES),
     ("RefundCreate", {"amount_cents", "reason", "approved_by"}),
     ("AddressIn", {"line1", "line2", "city", "region", "postal_code", "country"}),
-    ("TicketCreate", {"customer_id", "order_id", "reason", "summary", "transcript"}),
+    ("TicketCreate", {"customer_id", "order_id", "reason", "summary", "transcript", "handoff"}),
     ("ReplyCreate", {"body"}),
+    ("NoteCreate", {"body"}),
+    (
+        "HandoffSummaryIn",
+        {
+            "source",
+            "trigger",
+            "customer_goal",
+            "order_id",
+            "checked",
+            "tried",
+            "stop_reason",
+            "next_step",
+        },
+    ),
+    ("CheckedFactIn", {"what", "found"}),
+    ("AttemptIn", {"action", "result", "decision", "decision_reason"}),
+    ("AdminLoad", STORE_FIXTURE_TABLES | {"failing_write_orders"}),
 ]
 
 

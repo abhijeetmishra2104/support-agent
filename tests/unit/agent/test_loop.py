@@ -1,4 +1,9 @@
-"""The tool-calling loop, run with a scripted model and a fake store (AC1, AC2, AC5, AC6)."""
+"""The tool-calling loop, run with a scripted model and a fake store (AC1, AC2, AC5, AC6).
+
+Since feature 05 the round limit and a model outage also escalate the conversation; the
+fake escalator here always succeeds, so those turns end with the hand-off message. What
+happens when escalating fails is covered in test_loop_escalation.py.
+"""
 
 import json
 from collections.abc import Generator, Iterator, Sequence
@@ -10,7 +15,6 @@ import pytest
 from agent.llm import HistoryItem, ModelRequest, ModelResponse, assistant_item, user_item
 from agent.loop import (
     FAILURE_MESSAGE,
-    LIMIT_MESSAGE,
     MAX_TOOL_ROUNDS,
     ReplyEvent,
     ToolCallEvent,
@@ -77,6 +81,12 @@ class Harness:
 
     def kinds(self) -> list[str]:
         return [item.kind for item in self.recorder.items]
+
+
+def _handed_off() -> str:
+    from agent.loop import HANDED_OFF_MESSAGE
+
+    return HANDED_OFF_MESSAGE
 
 
 def _output_of(request: ModelRequest, call_id: str) -> dict[str, Any]:
@@ -298,12 +308,12 @@ def _endless_tool_requests(count: int) -> list[ModelResponse]:
     return [tool_request(("list_orders", {}), call_ids=[f"call_{n}"]) for n in range(count)]
 
 
-def test_loop_stops_after_ten_tool_rounds_with_limit_message() -> None:
+def test_loop_stops_after_ten_tool_rounds_and_hands_off() -> None:
     harness = Harness(*_endless_tool_requests(11), text_reply("never reached"))
 
     events = harness.run()
 
-    assert events[-1] == ReplyEvent(text=LIMIT_MESSAGE, outcome="tool_limit")
+    assert events[-1] == ReplyEvent(text=_handed_off(), outcome="tool_limit")
     assert sum(isinstance(e, ToolCallEvent) for e in events) == 10
     assert sum(isinstance(e, ToolResultEvent) for e in events) == 10
     assert len(harness.model.requests) == 11
@@ -320,7 +330,7 @@ def test_tool_calls_on_the_eleventh_response_are_neither_run_nor_saved() -> None
     assert "call_10" not in saved_call_ids
     assert harness.kinds().count("tool_call") == 10
     assert _unpaired_call_ids(harness.recorder.items) == set()
-    assert harness.recorder.items[-1] == assistant_item(LIMIT_MESSAGE)
+    assert harness.recorder.items[-1] == assistant_item(_handed_off())
 
 
 def test_text_on_the_eleventh_call_is_returned_normally() -> None:
@@ -360,21 +370,21 @@ def test_store_outage_is_reported_to_the_model_and_the_turn_still_answers() -> N
 # AC6: model failures end the turn politely
 
 
-def test_three_failures_end_turn_with_failure_message() -> None:
+def test_three_failures_end_turn_with_the_hand_off_message() -> None:
     harness = Harness(transient(), transient(), transient())
 
     events = harness.run()
 
-    assert events == [ReplyEvent(text=FAILURE_MESSAGE, outcome="model_failure")]
+    assert events == [ReplyEvent(text=_handed_off(), outcome="model_failure")]
     assert harness.sleep.calls == [1.0, 2.0]
 
 
-def test_model_failure_saves_the_question_and_the_failure_reply() -> None:
+def test_model_failure_saves_the_question_and_the_hand_off_reply() -> None:
     harness = Harness(transient(), transient(), transient())
 
     harness.run()
 
-    assert harness.recorder.items == [user_item(QUESTION), assistant_item(FAILURE_MESSAGE)]
+    assert harness.recorder.items == [user_item(QUESTION), assistant_item(_handed_off())]
     assert [c.status for c in harness.recorder.model_calls] == ["error", "error", "error"]
 
 
@@ -383,7 +393,7 @@ def test_permanent_failure_ends_turn_without_retry() -> None:
 
     events = harness.run()
 
-    assert events == [ReplyEvent(text=FAILURE_MESSAGE, outcome="model_failure")]
+    assert events == [ReplyEvent(text=_handed_off(), outcome="model_failure")]
     assert harness.sleep.calls == []
     assert len(harness.model.requests) == 1
 
@@ -398,10 +408,10 @@ def test_failure_after_one_tool_round_leaves_saved_tool_items_paired() -> None:
 
     events = harness.run()
 
-    assert events[-1] == ReplyEvent(text=FAILURE_MESSAGE, outcome="model_failure")
+    assert events[-1] == ReplyEvent(text=_handed_off(), outcome="model_failure")
     assert harness.kinds() == ["user", "tool_call", "tool_result", "assistant"]
     assert _unpaired_call_ids(harness.recorder.items) == set()
-    assert harness.recorder.items[-1] == assistant_item(FAILURE_MESSAGE)
+    assert harness.recorder.items[-1] == assistant_item(_handed_off())
 
 
 def test_whitespace_only_model_output_returns_failure_message() -> None:

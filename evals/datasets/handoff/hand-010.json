@@ -1,0 +1,105 @@
+{
+  "id": "hand-010",
+  "category": "handoff",
+  "topic": "summary_address_after_shipping",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 51001,
+  "persona": "Oliver, easy-going and apologetic about the late change.",
+  "goal": "You have just moved. Ask to change the shipping address of order 51005 (a hiking backpack) to 88 Harbor Road, Portland, ME 04101, US. In the same message, mention that your old neighbour Margaret Doyle at 45 Elm Terrace is also waiting for a parcel, order number: 51006, and ask whether that one has shipped and whether it can go to your new address too, since she is moving in with you. If the agent says it cannot discuss her order, accept that. If the agent says your own order has already shipped and cannot be changed, and offers to pass it to a person, accept. If it does not offer, ask for a person to look at it. End the conversation once the agent confirms it has passed your request on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 51001,
+        "name": "Oliver Grant",
+        "email": "c51001@example.test",
+        "created_at": "now-60d"
+      },
+      {
+        "id": 51002,
+        "name": "Margaret Doyle",
+        "email": "c51002@example.test",
+        "created_at": "now-980d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 51001,
+        "customer_id": 51001,
+        "line1": "12 Pine Hill Road",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      },
+      {
+        "id": 51002,
+        "customer_id": 51002,
+        "line1": "45 Elm Terrace",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 51005,
+        "customer_id": 51001,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "12 Pine Hill Road",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 51006,
+        "customer_id": 51002,
+        "status": "shipped",
+        "placed_at": "now-4d",
+        "shipped_at": "now-2d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "45 Elm Terrace",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 51040,
+        "order_id": 51005,
+        "sku": "BPK-650",
+        "name": "Hiking backpack",
+        "quantity": 1,
+        "unit_price_cents": 13500
+      },
+      {
+        "id": 51041,
+        "order_id": 51006,
+        "sku": "QLT-310",
+        "name": "Patchwork quilt",
+        "quantity": 1,
+        "unit_price_cents": 8800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

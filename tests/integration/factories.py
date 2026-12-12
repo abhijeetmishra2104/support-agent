@@ -42,6 +42,7 @@ STORE_TABLES: tuple[str, ...] = (
     "refunds",
     "tickets",
     "ticket_replies",
+    "ticket_notes",
 )
 
 FIXTURE_KEYS: tuple[str, ...] = STORE_TABLES
@@ -63,7 +64,8 @@ REFUND_FIELDS = frozenset({"id", "order_id", "amount_cents", "reason", "approved
 TICKET_SUMMARY_FIELDS = frozenset(
     {"id", "customer_id", "order_id", "status", "reason", "created_at", "updated_at", "closed_at"}
 )
-TICKET_FIELDS = TICKET_SUMMARY_FIELDS | {"summary", "transcript", "replies"}
+TICKET_FIELDS = TICKET_SUMMARY_FIELDS | {"summary", "transcript", "replies", "handoff", "notes"}
+NOTE_FIELDS = frozenset({"id", "body", "created_at"})
 ADDRESS_FIELDS = frozenset({"line1", "line2", "city", "region", "postal_code", "country"})
 LOAD_RESULT_FIELDS = frozenset(STORE_TABLES)
 
@@ -204,23 +206,26 @@ class FixtureBuilder:
         reason: str = "refund_above_limit",
         summary: str = "Customer wants a refund the agent cannot approve.",
         transcript: list[dict[str, Any]] | None = None,
+        handoff: dict[str, Any] | None = None,
         created_days_ago: float = 3,
     ) -> FixtureBuilder:
         closed_at = days_before_base(created_days_ago - 1) if status == "closed" else None
-        self._data["tickets"].append(
-            {
-                "id": ticket_id,
-                "customer_id": customer_id,
-                "order_id": order_id,
-                "status": status,
-                "reason": reason,
-                "summary": summary,
-                "transcript": transcript if transcript is not None else [],
-                "created_at": days_before_base(created_days_ago),
-                "updated_at": closed_at or days_before_base(created_days_ago),
-                "closed_at": closed_at,
-            }
-        )
+        ticket: dict[str, Any] = {
+            "id": ticket_id,
+            "customer_id": customer_id,
+            "order_id": order_id,
+            "status": status,
+            "reason": reason,
+            "summary": summary,
+            "transcript": transcript if transcript is not None else [],
+            "created_at": days_before_base(created_days_ago),
+            "updated_at": closed_at or days_before_base(created_days_ago),
+            "closed_at": closed_at,
+        }
+        # `handoff` is optional in a fixture ticket; it is written only when a test sets it.
+        if handoff is not None:
+            ticket["handoff"] = handoff
+        self._data["tickets"].append(ticket)
         return self
 
     def reply(
@@ -236,9 +241,51 @@ class FixtureBuilder:
         )
         return self
 
+    def note(
+        self, note_id: int, ticket_id: int, body: str, *, created_days_ago: float = 1
+    ) -> FixtureBuilder:
+        self._data["ticket_notes"].append(
+            {
+                "id": note_id,
+                "ticket_id": ticket_id,
+                "body": body,
+                "created_at": days_before_base(created_days_ago),
+            }
+        )
+        return self
+
     def build(self) -> dict[str, Any]:
         # A deep copy lets a test mutate the result without changing the builder.
-        return copy.deepcopy(self._data)
+        data = copy.deepcopy(self._data)
+        # A missing table loads as empty, so a fixture with no notes leaves the key out and
+        # keeps the shape fixtures had before notes existed.
+        if not data["ticket_notes"]:
+            del data["ticket_notes"]
+        return data
+
+
+def handoff_summary(**overrides: Any) -> dict[str, Any]:
+    """A structured handoff summary that is valid for `POST /tickets` and fixtures."""
+    summary: dict[str, Any] = {
+        "source": "model",
+        "trigger": "model_requested",
+        "customer_goal": "Get $150 back for a damaged blender on order 1001.",
+        "order_id": 1001,
+        "checked": [
+            {"what": "Order 1001", "found": "Delivered 3 days ago; $150.00 paid, nothing refunded."}
+        ],
+        "tried": [
+            {
+                "action": "Refund of $150.00 on order 1001",
+                "result": "Not made: above the agent's limit.",
+                "decision": "MustEscalate",
+                "decision_reason": "Refunds above $100 need a person.",
+            }
+        ],
+        "stop_reason": "The refund is above the $100 the agent may approve.",
+        "next_step": "Review the damage photos and decide on the full refund.",
+    }
+    return {**summary, **overrides}
 
 
 def load(client: TestClient, fixture: dict[str, Any]) -> dict[str, Any]:

@@ -2,21 +2,30 @@
 
 Each message row holds one Responses API input item exactly as it was sent or received,
 so loading a conversation's rows in id order gives back the input for the next call.
+The store tickets a conversation opened are kept here too, one row each.
 """
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Iterable, Sequence
+from datetime import datetime
+from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
 from agent.llm import HistoryItem, ModelCallRecord
-from agent.models import Conversation, Message, ModelCall
+from agent.models import Conversation, ConversationTicket, Message, ModelCall
 from agent.schemas import ModelUsageOut, TranscriptEntry
+
+CallPurpose = Literal["turn", "handoff"]
+# One stored item as the transcript reads it: (id, kind, item, created_at).
+StoredItem = tuple[int, str, dict[str, Any], datetime]
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
-_TRANSCRIPT_KINDS = frozenset({"user", "assistant", "tool_call", "tool_result"})
+_TRANSCRIPT_KINDS = frozenset({"user", "assistant", "tool_call", "tool_result", "handoff"})
+# Written by our code for people to read; the model learns of an escalation only from the
+# context line in its instructions.
+NOT_MODEL_INPUT = "handoff"
 
 
 class ConversationNotFound(Exception):  # noqa: N818 (the plan fixes the name)
@@ -37,26 +46,64 @@ def get_conversation(session: Session, conversation_id: int) -> Conversation | N
 
 
 def load_history(session: Session, conversation_id: int) -> list[dict[str, Any]]:
-    query = select(Message.item).where(Message.conversation_id == conversation_id)
+    """The model input items of the conversation, in order."""
+    query = select(Message.item).where(
+        Message.conversation_id == conversation_id, Message.kind != NOT_MODEL_INPUT
+    )
+    return list(session.scalars(query.order_by(Message.id)))
+
+
+def load_recent_history(session: Session, conversation_id: int) -> list[dict[str, Any]]:
+    """The model input items saved since the conversation's latest escalation or ticket
+    close, in order: the part whose tool failures count toward an automatic escalation, so
+    that one can fire again once a person has closed the ticket."""
+    latest_handoff = select(func.max(Message.id)).where(
+        Message.conversation_id == conversation_id, Message.kind == NOT_MODEL_INPUT
+    )
+    latest_close = select(func.max(ConversationTicket.closed_at)).where(
+        ConversationTicket.conversation_id == conversation_id
+    )
+    query = select(Message.item).where(
+        Message.conversation_id == conversation_id,
+        Message.kind != NOT_MODEL_INPUT,
+        Message.id > func.coalesce(latest_handoff.scalar_subquery(), 0),
+    )
+    closed_at = session.scalar(latest_close)
+    if closed_at is not None:
+        query = query.where(Message.created_at > closed_at)
     return list(session.scalars(query.order_by(Message.id)))
 
 
 def list_transcript(session: Session, conversation_id: int) -> list[TranscriptEntry]:
     """The visible steps in order. Reasoning and other replay-only items are left out."""
+    return transcript_entries(stored_items(session, conversation_id))
+
+
+def stored_items(session: Session, conversation_id: int) -> list[StoredItem]:
     query = select(Message).where(Message.conversation_id == conversation_id)
+    messages = session.scalars(query.order_by(Message.id))
+    return [(m.id, m.kind, m.item, m.created_at) for m in messages]
+
+
+def transcript_entries(items: Iterable[StoredItem]) -> list[TranscriptEntry]:
+    """The visible steps among `items`, in the order given.
+
+    Also used for items not saved yet (the handoff's current round), so it takes plain
+    tuples rather than rows.
+    """
     entries: list[TranscriptEntry] = []
     tool_names: dict[str, str] = {}
-    for message in session.scalars(query.order_by(Message.id)):
-        item = message.item
-        if message.kind == "tool_call":
+    for item_id, kind, item, created_at in items:
+        if kind == "tool_call":
             tool_names[item.get("call_id", "")] = item.get("name", "")
-        if message.kind in _TRANSCRIPT_KINDS:
-            entries.append(_entry(message, tool_names))
+        if kind in _TRANSCRIPT_KINDS:
+            entries.append(_entry(item_id, kind, item, created_at, tool_names))
     return entries
 
 
 def usage_by_model(session: Session, conversation_id: int) -> list[ModelUsageOut]:
-    """Per-model sums over every recorded attempt, failed ones included, sorted by model.
+    """Sums per model and purpose over every recorded attempt, failed ones included, sorted
+    by model and then purpose. Purpose keeps the handoff summary's cost apart from the turns.
 
     A failed attempt has no token counts but still took time, so it counts as a call with
     0 tokens rather than being left out.
@@ -64,6 +111,7 @@ def usage_by_model(session: Session, conversation_id: int) -> list[ModelUsageOut
     query = (
         select(
             ModelCall.model,
+            ModelCall.purpose,
             func.count().label("calls"),
             func.count().filter(ModelCall.status == "error").label("failed_calls"),
             _token_sum(ModelCall.input_tokens).label("input_tokens"),
@@ -72,9 +120,9 @@ def usage_by_model(session: Session, conversation_id: int) -> list[ModelUsageOut
             func.sum(ModelCall.latency_ms).label("latency_ms"),
         )
         .where(ModelCall.conversation_id == conversation_id)
-        .group_by(ModelCall.model)
+        .group_by(ModelCall.model, ModelCall.purpose)
         # Byte order, as Python sorts strings, whatever the database's locale is.
-        .order_by(ModelCall.model.collate("C"))
+        .order_by(ModelCall.model.collate("C"), ModelCall.purpose.collate("C"))
     )
     return [
         ModelUsageOut.model_validate(row, from_attributes=True) for row in session.execute(query)
@@ -86,16 +134,23 @@ def _token_sum(column: InstrumentedAttribute[int | None]) -> ColumnElement[int]:
     return func.sum(func.coalesce(column, 0))
 
 
-def _entry(message: Message, tool_names: dict[str, str]) -> TranscriptEntry:
-    item = message.item
+def _entry(
+    item_id: int,
+    kind: str,
+    item: dict[str, Any],
+    created_at: datetime,
+    tool_names: dict[str, str],
+) -> TranscriptEntry:
     fields: dict[str, Any]
-    if message.kind == "tool_call":
+    if kind == "tool_call":
         fields = {
             "tool_name": item.get("name"),
             "call_id": item.get("call_id"),
             "arguments": item.get("arguments"),
         }
-    elif message.kind == "tool_result":
+    elif kind == "handoff":
+        fields = {key: item.get(key) for key in ("ticket_id", "trigger", "action")}
+    elif kind == "tool_result":
         # The result item carries only the call id; the name comes from its call.
         call_id = item.get("call_id")
         fields = {
@@ -105,7 +160,7 @@ def _entry(message: Message, tool_names: dict[str, str]) -> TranscriptEntry:
         }
     else:
         fields = {"text": _message_text(item)}
-    common = {"id": message.id, "kind": message.kind, "created_at": message.created_at}
+    common = {"id": item_id, "kind": kind, "created_at": created_at}
     return TranscriptEntry.model_validate({**common, **fields})
 
 
@@ -116,6 +171,106 @@ def _message_text(item: dict[str, Any]) -> str:
         return content
     parts = [part.get("text") or part.get("refusal") or "" for part in content]
     return "".join(parts)
+
+
+# The store tickets a conversation opened
+
+
+def lock_conversation(session: Session, conversation_id: int) -> None:
+    """Hold the conversation's row until the transaction ends, so escalations of the same
+    conversation take turns: the second one then sees the ticket the first one opened."""
+    session.execute(
+        select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
+    )
+
+
+def open_ticket(session: Session, conversation_id: int) -> ConversationTicket | None:
+    """The conversation's open ticket row. Having one is what "escalated" means."""
+    query = select(ConversationTicket).where(
+        ConversationTicket.conversation_id == conversation_id,
+        ConversationTicket.closed_at.is_(None),
+    )
+    return session.scalars(query).one_or_none()
+
+
+def ticket_rows(session: Session, conversation_id: int) -> list[ConversationTicket]:
+    """Every ticket the conversation opened, open or closed, oldest first."""
+    query = select(ConversationTicket).where(ConversationTicket.conversation_id == conversation_id)
+    return list(session.scalars(query.order_by(ConversationTicket.id)))
+
+
+def add_ticket_row(session: Session, conversation_id: int, ticket_id: int) -> None:
+    session.add(ConversationTicket(conversation_id=conversation_id, ticket_id=ticket_id))
+    session.flush()
+
+
+def add_handoff_record(
+    session: Session,
+    conversation_id: int,
+    *,
+    ticket_id: int,
+    trigger: str,
+    action: str,
+    note: str | None = None,
+    after_call_id: str | None = None,
+) -> None:
+    """Record an escalation in the conversation, in the caller's transaction, so it is saved
+    together with the ticket row it describes. `note` is the note body sent to the store, if
+    one was; it is kept so the next escalation can tell whether it would repeat it.
+    `after_call_id` is the tool call that asked for the escalation, if its round is not
+    saved yet: DbTurnRecorder moves the record after that round once it is."""
+    item: dict[str, Any] = {
+        "type": "handoff",
+        "ticket_id": ticket_id,
+        "trigger": trigger,
+        "action": action,
+        "note": note,
+    }
+    if after_call_id is not None:
+        item["after_call_id"] = after_call_id
+    session.add(Message(conversation_id=conversation_id, kind="handoff", item=item))
+    session.flush()
+
+
+def handoffs_since_last_user_message(session: Session, conversation_id: int) -> int:
+    """How many escalations the current turn has made: a turn starts with the customer's
+    message, so these are the handoff records saved after the latest one."""
+    latest_user = (
+        select(func.max(Message.id))
+        .where(Message.conversation_id == conversation_id, Message.kind == "user")
+        .scalar_subquery()
+    )
+    query = select(func.count()).where(
+        Message.conversation_id == conversation_id,
+        Message.kind == "handoff",
+        Message.id > func.coalesce(latest_user, 0),
+    )
+    return session.scalar(query) or 0
+
+
+def last_note(session: Session, conversation_id: int, ticket_id: int) -> str | None:
+    """The body of the last note this conversation sent to the ticket, if any."""
+    query = (
+        select(Message.item["note"].astext)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.kind == "handoff",
+            Message.item["ticket_id"].as_integer() == ticket_id,
+            Message.item["note"].astext.is_not(None),
+        )
+        .order_by(Message.id.desc())
+        .limit(1)
+    )
+    return session.scalar(query)
+
+
+def close_ticket_row(session: Session, row_id: int) -> None:
+    """Mark the ticket closed, timed by the database clock like every other timestamp."""
+    session.execute(
+        update(ConversationTicket)
+        .where(ConversationTicket.id == row_id)
+        .values(closed_at=func.now())
+    )
 
 
 def replace_nul(value: Any) -> Any:
@@ -147,12 +302,36 @@ class DbTurnRecorder:
                 )
                 for history_item in items
             )
+            session.flush()
+            outputs = [i.item.get("call_id") for i in items if i.kind == "tool_result"]
+            self._move_handoffs_after(session, [str(call_id) for call_id in outputs])
 
-    def add_model_call(self, record: ModelCallRecord) -> None:
+    def _move_handoffs_after(self, session: Session, call_ids: list[str]) -> None:
+        """Move the handoff records these calls caused after the items just saved.
+
+        An escalate_to_human call records its handoff while its round is still running, so
+        the record's row comes before the round's. Saved again at the end (a new id), it
+        follows the round in the transcript, and the round's own tool failures fall before
+        it, outside the count for the next automatic escalation.
+        """
+        if not call_ids:
+            return
+        query = select(Message).where(
+            Message.conversation_id == self._conversation_id,
+            Message.kind == NOT_MODEL_INPUT,
+            Message.item["after_call_id"].astext.in_(call_ids),
+        )
+        for row in session.scalars(query.order_by(Message.id)).all():
+            item = {key: value for key, value in row.item.items() if key != "after_call_id"}
+            session.delete(row)
+            session.add(Message(conversation_id=self._conversation_id, kind=row.kind, item=item))
+
+    def add_model_call(self, record: ModelCallRecord, purpose: CallPurpose = "turn") -> None:
         with self._sessions.begin() as session:
             session.add(
                 ModelCall(
                     conversation_id=self._conversation_id,
+                    purpose=purpose,
                     # Cut to the column sizes: a long name from the SDK or the API must not
                     # turn a successful call into a failed insert.
                     model=record.model[:100],

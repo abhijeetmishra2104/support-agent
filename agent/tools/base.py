@@ -6,10 +6,11 @@ never exception text or a stack trace, and they never quote the arguments the mo
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from pydantic import AfterValidator, Field, StrictInt
 
@@ -23,19 +24,76 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# What started an escalation: the model asking for it, or one of the automatic triggers.
+EscalationTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+# Why the model asked for a person: a fixed list, so no model-written text reaches a ticket.
+ReasonCode = Literal[
+    "customer_requested_human",
+    "fraud",
+    "safety",
+    "legal_threat",
+    "policy_requires_escalation",
+    "unresolved",
+    "other",
+]
+REASON_CODES: tuple[str, ...] = get_args(ReasonCode)
+
+
+@dataclass(frozen=True, kw_only=True)
+class EscalationRequest:
+    trigger: EscalationTrigger
+    # A ReasonCode for model_requested; the trigger itself for the automatic triggers.
+    reason: str
+    # Already checked as the session customer's order, or None.
+    order_id: int | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class EscalationResult:
+    ticket_id: int
+    action: Literal["created", "noted"]
+
+
+class Escalator(Protocol):
+    """The conversation's handoff to a person: agent/handoff.py, or a fake in tests."""
+
+    def is_escalated(self) -> bool:
+        """Whether a ticket is open for the conversation, read fresh on every call."""
+        ...
+
+    def escalate(
+        self, request: EscalationRequest, pending: Sequence[dict[str, Any]] = ()
+    ) -> EscalationResult:
+        """Open a ticket, or note the open one. Raises the store client's exceptions."""
+        ...
+
+    def write_guard(self) -> AbstractContextManager[bool]:
+        """What a write tool runs inside, from its escalated check to the end of its store
+        write: hold the lock escalations take until the context exits, and give whether the
+        conversation is escalated, read under that lock. Required, so no write can run
+        unlocked by accident; a test fake with no lock to take only checks."""
+        ...
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler may trust. The customer comes from the conversation, never the model.
 
     `now` is the clock the policy reads, passed in so tests and evals can fix the date.
+    `escalator` has no default, so no context can be built that skips the escalated-state
+    check. `pending` holds the current round's items that are not saved yet, so a ticket
+    opened mid-round still shows the call that opened it.
     """
 
     customer_id: int
     store: StoreClient
     now: Callable[[], datetime] = field(default=utc_now)
+    escalator: Escalator = field(kw_only=True)
+    pending: tuple[dict[str, Any], ...] = field(default=(), kw_only=True)
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]
+POLICY_ALLOWED_KEY = "policy_allowed_cents"
 
 
 @dataclass(frozen=True)
@@ -47,6 +105,10 @@ class ToolResult:
     # The policy's decision, for results of a policy check. A separate key rather than a
     # kind of error, so "Allowed" can sit on a successful result too.
     decision: DecisionName | None = None
+    # The amount the policy allowed when the store then failed the write. Not a decision,
+    # since nothing was done; the handoff summary may still name the amount. Left out of
+    # equality: the result means the same failure to the model either way.
+    policy_allowed_cents: int | None = field(default=None, compare=False)
 
     def to_output(self) -> str:
         """The JSON string sent back to the model as the function call's output."""
@@ -56,6 +118,8 @@ class ToolResult:
             payload = {"ok": False, "error": self.error, "message": self.message}
         if self.decision is not None:
             payload["decision"] = self.decision
+        if self.policy_allowed_cents is not None:
+            payload[POLICY_ALLOWED_KEY] = self.policy_allowed_cents
         return json.dumps(payload, sort_keys=True)
 
 
@@ -74,6 +138,8 @@ class Tool:
     description: str
     parameters: dict[str, Any]
     handler: Handler
+    # True for tools that change an order. run_tool refuses them while a person has the case.
+    writes: bool = False
 
     def definition(self) -> dict[str, Any]:
         """The Responses API function tool. Strict mode makes the model's arguments follow
@@ -143,6 +209,10 @@ INVALID_AMOUNT = error_result(
     "invalid_amount", "The refund amount was not a whole number of US cents greater than zero."
 )
 UNKNOWN_TOOL = error_result("unknown_tool", "There is no tool with that name.")
+CASE_WITH_HUMAN = error_result(
+    "case_with_human",
+    "This conversation has been passed to a person who is reviewing the case. Nothing was changed.",
+)
 TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
 # Results the loop gives calls it does not run, so every saved call still has an output.
 TOOL_NOT_RUN = error_result("not_run", "The tool call was not run.")

@@ -203,3 +203,41 @@ def test_instructions_carry_the_date_they_are_built_for() -> None:
 
     assert "2027-01-02" in instructions
     assert "2026-12-11" not in instructions
+
+
+# Feature 05: escalation without a summary argument, and the escalated state
+
+
+def test_prompt_explains_case_with_human(prompt: str) -> None:
+    assert "case_with_human" in prompt
+
+
+def test_prompt_no_longer_asks_the_model_to_write_a_summary_argument(prompt: str) -> None:
+    # A separate, schema-checked call writes the summary now; the tool has no such field.
+    assert "under 1000 characters" not in prompt
+    assert not re.search(r"escalate_to_human`? with [^.]*\bsummary\b", prompt)
+
+
+def test_instructions_are_unchanged_when_the_conversation_is_not_escalated() -> None:
+    today = date(2026, 12, 11)
+
+    assert build_instructions(today, escalated=False) == build_instructions(today)
+
+
+def test_escalated_instructions_add_a_context_line_after_the_date() -> None:
+    today = date(2026, 12, 11)
+    plain = build_instructions(today)
+
+    escalated = build_instructions(today, escalated=True)
+
+    assert escalated.startswith(plain)
+    added = escalated[len(plain) :].lower()
+    assert "escalated" in added
+    assert "2026-12-11" not in added
+
+
+def test_escalated_instructions_still_start_with_the_prompt_and_carry_the_date() -> None:
+    instructions = build_instructions(date(2027, 1, 2), escalated=True)
+
+    assert instructions.startswith(system_prompt())
+    assert "2027-01-02" in instructions

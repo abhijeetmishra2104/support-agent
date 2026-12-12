@@ -7,6 +7,7 @@ from fastapi import Path
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
 
 from agent.loop import Outcome
+from agent.tools.base import EscalationTrigger
 from agent.tools.store_client import MAX_DB_INT
 
 MAX_MESSAGE_LENGTH = 4000
@@ -66,33 +67,49 @@ class TurnOut(BaseModel):
     tool_calls: list[ToolCallOut]
 
 
-TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result"]
+# "human" is a reply a person posted on the conversation's ticket in the store. "handoff"
+# records an escalation: the ticket it opened or noted, and what started it.
+TranscriptKind = Literal["user", "assistant", "tool_call", "tool_result", "human", "handoff"]
+ConversationStatus = Literal["open", "escalated"]
 
 
 class TranscriptEntry(BaseModel):
-    """One visible step of a conversation. Fields that do not apply to a kind are null."""
+    """One visible step of a conversation. Fields that do not apply to a kind are null.
+
+    For a human reply, `id` is the store's reply id, so it can repeat an agent message's id.
+    """
 
     id: int
     kind: TranscriptKind
     created_at: datetime
-    text: str | None = None  # user and assistant
+    text: str | None = None  # user, assistant and human
     tool_name: str | None = None  # tool_call and tool_result
     call_id: str | None = None  # tool_call and tool_result
     arguments: str | None = None  # tool_call
     output: str | None = None  # tool_result: the JSON string the model received
+    ticket_id: int | None = None  # human: the reply's ticket; handoff: the escalation's
+    trigger: EscalationTrigger | None = None  # handoff
+    action: Literal["created", "noted"] | None = None  # handoff
 
 
 class TranscriptOut(BaseModel):
     id: int
     customer_id: int
     created_at: datetime
-    messages: list[TranscriptEntry]
+    # "escalated" while a ticket is open; ticket_id is that ticket, else null.
+    status: ConversationStatus
+    ticket_id: int | None
+    # False when the store could not be read, so human replies may be missing.
+    human_replies_complete: bool
+    messages: list[TranscriptEntry]  # agent steps and human replies, oldest first
 
 
 class ModelUsageOut(BaseModel):
-    """One model's share of a conversation. Counts only: no message content."""
+    """One model's share of a conversation, for one purpose. Counts only: no message content."""
 
     model: str
+    # "turn": the agent loop; "handoff": the summary written when the conversation escalates.
+    purpose: Literal["turn", "handoff"] = "turn"
     calls: int  # every attempt, failed ones included
     failed_calls: int
     # Sums, with tokens the API did not report counted as 0. Input includes the cached part,
@@ -105,7 +122,7 @@ class ModelUsageOut(BaseModel):
 
 class UsageOut(BaseModel):
     conversation_id: int
-    models: list[ModelUsageOut]  # sorted by model name
+    models: list[ModelUsageOut]  # sorted by model name, then purpose
 
 
 class ErrorBody(BaseModel):

@@ -10,7 +10,7 @@ from agent.tools import MAX_ARGUMENTS_LENGTH, TOOLS, run_tool, tool_definitions
 from agent.tools import base as tools_base
 from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, ToolResult
 from agent.tools.store_client import StoreClient
-from tests.agent_fakes import default_store, tool_context
+from tests.agent_fakes import FakeEscalator, default_store, tool_context
 
 TOOL_NAMES = (
     "get_customer",
@@ -108,14 +108,16 @@ def test_change_shipping_address_takes_an_order_and_the_address_fields() -> None
     }
 
 
-def test_escalate_to_human_takes_a_reason_a_summary_and_an_optional_order() -> None:
+def test_escalate_to_human_takes_a_reason_code_and_an_optional_order() -> None:
+    # No summary and no free text: since feature 05 a separate, schema-checked call writes
+    # the summary, and the reason is one of a fixed list of codes.
     properties = _properties("escalate_to_human")
 
     assert {name: p["type"] for name, p in properties.items()} == {
-        "reason": "string",
-        "summary": "string",
+        "reason_code": "string",
         "order_id": ["integer", "null"],
     }
+    assert "enum" in properties["reason_code"]
 
 
 # Results
@@ -273,7 +275,9 @@ class BrokenStore:
 
 
 def _broken_context() -> ToolContext:
-    return ToolContext(customer_id=1, store=cast(StoreClient, BrokenStore()))
+    # The escalator breaks the same way, so escalate_to_human fails inside its handler too.
+    escalator = FakeEscalator(escalate_error=RuntimeError(INTERNAL_DETAIL))
+    return ToolContext(customer_id=1, store=cast(StoreClient, BrokenStore()), escalator=escalator)
 
 
 @pytest.mark.parametrize(
@@ -290,7 +294,7 @@ def _broken_context() -> ToolContext:
         ),
         (
             "escalate_to_human",
-            '{"reason": "asked", "summary": "Wants a person.", "order_id": null}',
+            '{"reason_code": "customer_requested_human", "order_id": null}',
         ),
     ],
 )

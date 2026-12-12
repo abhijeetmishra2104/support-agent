@@ -148,6 +148,23 @@ def test_instructions_carry_the_persona_and_the_goal() -> None:
     assert GOAL in model.requests[0].instructions
 
 
+def _rule_about_being_handed_over(instructions: str) -> str:
+    rules = [rule for rule in instructions.split("\n- ") if "handed you over" in rule]
+    assert len(rules) == 1, instructions
+    return rules[0]
+
+
+def test_ending_on_a_handover_gives_way_to_a_goal_that_carries_on() -> None:
+    # Review fix E5: handoff cases ask for more after the handoff, so the rule to end the
+    # chat once handed to a person must yield to a goal that says to carry on.
+    model = ScriptedModel([text_reply("Hi, my pen arrived broken.")])
+
+    _next(model)
+
+    rule = " ".join(_rule_about_being_handed_over(model.requests[0].instructions).split())
+    assert "unless your goal says to carry on after the handoff" in rule
+
+
 def test_end_conversation_is_the_only_tool_offered() -> None:
     model = ScriptedModel([text_reply("Hi.")])
 

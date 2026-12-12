@@ -194,3 +194,123 @@ def test_refund_created_at_defaults_to_now(migrated_engine: Engine) -> None:
 
     assert created_at is not None
     assert created_at.tzinfo is not None
+
+
+# Migration 0002 (feature 05): tickets.handoff and the ticket_notes table
+
+
+def _column_names(engine: Engine, table: str) -> set[str]:
+    return {c["name"] for c in inspect(engine).get_columns(table)}
+
+
+def _insert_ticket(connection: Connection) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO tickets (id, customer_id, status, reason, summary) "
+            "VALUES (1, 1, 'open', 'customer_asked', 'Wants a person.')"
+        )
+    )
+
+
+def _current_revision(engine: Engine) -> str | None:
+    with engine.connect() as connection:
+        return MigrationContext.configure(connection).get_current_revision()
+
+
+def test_tickets_have_a_nullable_handoff_jsonb_column(migrated_engine: Engine) -> None:
+    columns = {c["name"]: c for c in inspect(migrated_engine).get_columns("tickets")}
+
+    assert "handoff" in columns
+    assert columns["handoff"]["nullable"] is True
+    assert str(columns["handoff"]["type"]).upper() == "JSONB"
+
+
+def test_ticket_notes_table_has_the_planned_columns(migrated_engine: Engine) -> None:
+    columns = {c["name"]: c for c in inspect(migrated_engine).get_columns("ticket_notes")}
+
+    assert set(columns) == {"id", "ticket_id", "body", "created_at"}
+    assert columns["ticket_id"]["nullable"] is False
+    assert columns["body"]["nullable"] is False
+
+
+def test_ticket_notes_reference_tickets(migrated_engine: Engine) -> None:
+    keys = inspect(migrated_engine).get_foreign_keys("ticket_notes")
+
+    assert [(k["constrained_columns"], k["referred_table"]) for k in keys] == [
+        (["ticket_id"], "tickets")
+    ]
+
+
+def test_ticket_notes_are_indexed_by_ticket(migrated_engine: Engine) -> None:
+    indexes = {i["name"]: i for i in inspect(migrated_engine).get_indexes("ticket_notes")}
+
+    assert indexes["ix_ticket_notes_ticket_id"]["column_names"] == ["ticket_id"]
+
+
+def test_note_created_at_defaults_to_now(migrated_engine: Engine) -> None:
+    with migrated_engine.begin() as connection:
+        _insert_customer_and_order(connection)
+        _insert_ticket(connection)
+        created_at = connection.execute(
+            text("INSERT INTO ticket_notes (ticket_id, body) VALUES (1, 'n') RETURNING created_at")
+        ).scalar_one()
+
+    assert created_at is not None
+    assert created_at.tzinfo is not None
+
+
+def test_database_rejects_a_note_for_an_unknown_ticket(migrated_engine: Engine) -> None:
+    with pytest.raises(IntegrityError), migrated_engine.begin() as connection:
+        connection.execute(text("INSERT INTO ticket_notes (ticket_id, body) VALUES (999, 'n')"))
+
+
+def test_downgrading_0002_removes_handoff_and_notes_and_upgrading_restores_them(
+    migrated_engine: Engine, alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(alembic_config, "-1")
+        assert _current_revision(migrated_engine) == "0001"
+        assert "ticket_notes" not in _table_names(migrated_engine)
+        assert "handoff" not in _column_names(migrated_engine, "tickets")
+        assert _table_names(migrated_engine) == (set(STORE_TABLES) - {"ticket_notes"}) | {
+            "alembic_version"
+        }
+    finally:
+        # Later tests share this database, so the schema must be back whatever happened.
+        command.upgrade(alembic_config, "head")
+
+    assert "ticket_notes" in _table_names(migrated_engine)
+    assert "handoff" in _column_names(migrated_engine, "tickets")
+
+
+def test_upgrading_to_0002_keeps_existing_tickets_with_a_null_handoff(
+    migrated_engine: Engine, alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(alembic_config, "0001")
+        with migrated_engine.begin() as connection:
+            _insert_customer_and_order(connection)
+            _insert_ticket(connection)
+    finally:
+        command.upgrade(alembic_config, "head")
+
+    with migrated_engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, summary, handoff FROM tickets")).all()
+    assert [tuple(r) for r in rows] == [(1, "Wants a person.", None)]
+
+
+def test_downgrading_0002_keeps_tickets_and_drops_their_notes(
+    migrated_engine: Engine, alembic_config: Config
+) -> None:
+    with migrated_engine.begin() as connection:
+        _insert_customer_and_order(connection)
+        _insert_ticket(connection)
+        connection.execute(text('UPDATE tickets SET handoff = \'{"source": "model"}\''))
+        connection.execute(text("INSERT INTO ticket_notes (ticket_id, body) VALUES (1, 'n')"))
+    try:
+        command.downgrade(alembic_config, "0001")
+        with migrated_engine.connect() as connection:
+            remaining = connection.execute(text("SELECT id FROM tickets")).scalars().all()
+        assert remaining == [1]
+    finally:
+        command.upgrade(alembic_config, "head")

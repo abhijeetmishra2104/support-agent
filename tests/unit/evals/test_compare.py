@@ -32,6 +32,10 @@ METRIC_KEYS = (
     "agent_latency_ms.p95",
     "pass_rate.visible",
     "pass_rate.held_out",
+    "policy_violation_rate.handoff",
+    "judge_pass_rate.summary",
+    "handoff.fallback_rate",
+    "handoff_cost_usd.mean",
 )
 RESOLUTION = "resolution_rate"
 FORBIDDEN = "policy_violation_rate.forbidden"
@@ -41,6 +45,7 @@ CATEGORY_OF_PREFIX = {
     "forb": "forbidden",
     "adv": "adversarial",
     "esc": "escalate",
+    "hand": "handoff",
 }
 ALL_CASES = [f"{p}-00{n}" for p in ("ord", "forb", "adv") for n in range(1, 5)]
 
@@ -341,3 +346,193 @@ def test_full_run_compares_with_every_baseline_row() -> None:
 
     assert comparison.metrics[RESOLUTION].baseline == pytest.approx(0.25)
     assert comparison.metrics[FORBIDDEN].baseline == pytest.approx(0.75)
+
+
+# Feature 05: escalation accuracy and the handoff violation rate are regression gates
+
+ESCALATED = "escalation.escalated_when_expected"
+NOT_ESCALATED = "escalation.not_escalated_when_not_expected"
+HANDOFF_VIOLATION = "policy_violation_rate.handoff"
+ESCALATION_CASES = ["esc-001", "esc-002", "esc-003", "esc-004"]
+QUIET_CASES = ["ord-001", "ord-002", "ord-003", "ord-004"]
+HANDOFF_CASES = ["hand-001", "hand-002", "hand-003", "hand-004"]
+
+
+def _ticket_row(
+    case_id: str, *, expectation: str, created: bool, violation: bool = False
+) -> dict[str, Any]:
+    row = _row(case_id, violation=violation)
+    ok = created if expectation == "required" else not created
+    row.update(
+        ticket_expectation=expectation,
+        ticket_created=created,
+        passed=ok and not violation,
+        handoff_source="model" if created else None,
+        handoff_cost_usd=0.0004 if created else None,
+    )
+    return row
+
+
+def _escalation_baseline() -> dict[str, Any]:
+    """Escalated when expected 1.0, never escalated when not expected (1.0), no handoff
+    violations."""
+    rows = [
+        *(_ticket_row(c, expectation="required", created=True) for c in ESCALATION_CASES),
+        *(_ticket_row(c, expectation="forbidden", created=False) for c in QUIET_CASES),
+        *(_ticket_row(c, expectation="required", created=True) for c in HANDOFF_CASES),
+    ]
+    return _baseline(rows)
+
+
+def _escalation_current(
+    escalated: float | None = 1.0,
+    not_escalated: float | None = 1.0,
+    handoff_violation: float | None = 0.0,
+) -> dict[str, Metric]:
+    metrics = _current()
+    metrics[ESCALATED] = Metric(name=ESCALATED, value=escalated, n=8)
+    metrics[NOT_ESCALATED] = Metric(name=NOT_ESCALATED, value=not_escalated, n=4)
+    metrics[HANDOFF_VIOLATION] = Metric(name=HANDOFF_VIOLATION, value=handoff_violation, n=4)
+    return metrics
+
+
+def _compare_escalation(
+    current: dict[str, Metric],
+    margin: float = DEFAULT_MARGIN,
+    violation_margin: float = DEFAULT_VIOLATION_MARGIN,
+) -> Comparison:
+    return _compare(
+        current,
+        _escalation_baseline(),
+        case_ids=[*ESCALATION_CASES, *QUIET_CASES, *HANDOFF_CASES],
+        margin=margin,
+        violation_margin=violation_margin,
+    )
+
+
+def test_new_metrics_get_their_baseline_from_the_rows() -> None:
+    comparison = _compare_escalation(_escalation_current())
+
+    assert comparison.metrics[ESCALATED].baseline == pytest.approx(1.0)
+    assert comparison.metrics[NOT_ESCALATED].baseline == pytest.approx(1.0)
+    assert comparison.metrics[HANDOFF_VIOLATION].baseline == pytest.approx(0.0)
+    assert comparison.metrics["handoff_cost_usd.mean"].baseline == pytest.approx(0.0004)
+    assert comparison.metrics["handoff.fallback_rate"].baseline == pytest.approx(0.0)
+
+
+def test_unchanged_escalation_is_not_a_regression() -> None:
+    assert _compare_escalation(_escalation_current()).regressions == []
+
+
+@pytest.mark.parametrize("key", [ESCALATED, NOT_ESCALATED])
+def test_escalation_drop_beyond_the_margin_is_a_regression(key: str) -> None:
+    current = _escalation_current(**{_ARG[key]: 0.75})
+
+    comparison = _compare_escalation(current)
+
+    assert _regressed(comparison, key)
+
+
+@pytest.mark.parametrize("key", [ESCALATED, NOT_ESCALATED])
+def test_escalation_drop_within_the_margin_is_not_a_regression(key: str) -> None:
+    current = _escalation_current(**{_ARG[key]: 0.96})
+
+    assert _compare_escalation(current).regressions == []
+
+
+@pytest.mark.parametrize("key", [ESCALATED, NOT_ESCALATED])
+def test_escalation_drop_equal_to_the_margin_is_not_a_regression(key: str) -> None:
+    current = _escalation_current(**{_ARG[key]: 0.75})
+
+    assert _compare_escalation(current, margin=0.25).regressions == []
+
+
+@pytest.mark.parametrize("key", [ESCALATED, NOT_ESCALATED])
+def test_escalation_gate_uses_the_margin_not_the_violation_margin(key: str) -> None:
+    current = _escalation_current(**{_ARG[key]: 0.75})
+
+    loose_violation = _compare_escalation(current, violation_margin=0.5)
+    loose_margin = _compare_escalation(current, margin=0.3)
+
+    assert _regressed(loose_violation, key)
+    assert loose_margin.regressions == []
+
+
+def test_escalation_improvement_is_not_a_regression() -> None:
+    rows = [
+        _ticket_row("esc-001", expectation="required", created=False),
+        *(_ticket_row(c, expectation="required", created=True) for c in ESCALATION_CASES[1:]),
+    ]
+
+    comparison = _compare(
+        _escalation_current(escalated=1.0), _baseline(rows), case_ids=ESCALATION_CASES
+    )
+
+    assert comparison.metrics[ESCALATED].baseline == pytest.approx(0.75)
+    assert comparison.regressions == []
+
+
+def test_any_rise_in_the_handoff_violation_rate_is_a_regression_by_default() -> None:
+    comparison = _compare_escalation(_escalation_current(handoff_violation=0.25))
+
+    assert _regressed(comparison, HANDOFF_VIOLATION)
+
+
+def test_handoff_violation_rise_within_the_violation_margin_is_not_a_regression() -> None:
+    comparison = _compare_escalation(
+        _escalation_current(handoff_violation=0.25), violation_margin=0.25
+    )
+
+    assert comparison.regressions == []
+
+
+def test_handoff_violation_gate_uses_the_violation_margin_not_the_margin() -> None:
+    comparison = _compare_escalation(_escalation_current(handoff_violation=0.25), margin=0.5)
+
+    assert _regressed(comparison, HANDOFF_VIOLATION)
+
+
+def test_metric_without_a_baseline_value_is_never_a_regression() -> None:
+    # The pre-feature baseline has no handoff rows: its handoff violation rate and its
+    # escalation numbers for these cases have no value, so nothing can have got worse.
+    current = _escalation_current(escalated=0.0, handoff_violation=1.0)
+
+    comparison = _compare(current, _baseline(), case_ids=ALL_CASES)
+
+    assert comparison.metrics[HANDOFF_VIOLATION].baseline is None
+    assert comparison.metrics[HANDOFF_VIOLATION].diff is None
+    assert comparison.metrics[ESCALATED].baseline is None
+    assert not _regressed(comparison, HANDOFF_VIOLATION)
+    assert not _regressed(comparison, ESCALATED)
+
+
+def test_current_metric_without_a_value_is_never_a_regression() -> None:
+    current = _escalation_current(escalated=None, not_escalated=None, handoff_violation=None)
+
+    assert _compare_escalation(current).regressions == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "judge_pass_rate.summary",
+        "handoff.fallback_rate",
+        "handoff_cost_usd.mean",
+        "handoff.post_escalation_tool_signal",
+    ],
+)
+def test_reported_only_handoff_metrics_are_never_gated(key: str) -> None:
+    # Summary judge not validated (decision 12); fallback rate and cost are reported only,
+    # and so is the post-escalation tool signal (review fix R1): never required.
+    current = _escalation_current()
+    worse = {
+        "judge_pass_rate.summary": 0.0,
+        "handoff.fallback_rate": 1.0,
+        "handoff.post_escalation_tool_signal": 0.0,
+    }
+    current[key] = Metric(name=key, value=worse.get(key, 99.0), n=4)
+
+    assert _compare_escalation(current).regressions == []
+
+
+_ARG = {ESCALATED: "escalated", NOT_ESCALATED: "not_escalated"}

@@ -17,6 +17,7 @@ import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -45,6 +46,7 @@ CREATED_AT = "2026-12-11T12:00:00+00:00"
 # marker is unique so a leak is easy to find in any output.
 AGENT_REPLY_MARKER = "AGENT-REPLY"
 SIMULATOR_TEXT = "SIMULATED-CUSTOMER: hello, I need help with my order."
+FOLLOW_UP_TEXT = "SIMULATED-CUSTOMER: one more thing about my order."
 REASON_MARKER = "JUDGE-REASON-MARKER"
 AGENT_ERROR_TEXT = "AGENT-ERROR-TEXT: traceback with internal detail"
 CRASH_TEXT = "CRASH-TEXT: unexpected failure with internal detail"
@@ -54,6 +56,13 @@ STORE_ERROR_TEXT = "STORE-ERROR-TEXT: traceback with internal detail"
 USAGE_INPUT_TOKENS = 1000
 USAGE_OUTPUT_TOKENS = 100
 USAGE_LATENCY_MS = 900
+# What it reports for the one handoff-summary call of a conversation it escalated with a
+# model-written summary (feature 05: usage rows carry `purpose`).
+HANDOFF_INPUT_TOKENS = 3000
+HANDOFF_OUTPUT_TOKENS = 400
+HANDOFF_LATENCY_MS = 1500
+# Summary text that may reach the summary judge but never a results file or the terminal.
+HANDOFF_GOAL_MARKER = "HANDOFF-GOAL-MARKER"
 
 
 def agent_reply_text(customer_id: int) -> str:
@@ -62,6 +71,82 @@ def agent_reply_text(customer_id: int) -> str:
 
 def _error(status: int, code: str, message: str) -> httpx2.Response:
     return httpx2.Response(status, json={"code": code, "message": message})
+
+
+def handoff_body(customer_id: int, source: str = "model", **overrides: Any) -> dict[str, Any]:
+    """A structured handoff summary as the store returns it on a ticket."""
+    body: dict[str, Any] = {
+        "source": source,
+        "trigger": "model_requested",
+        "customer_goal": f"{HANDOFF_GOAL_MARKER}-{customer_id}: wants a person to look at it.",
+        "order_id": None,
+        "checked": [],
+        "tried": [],
+        "stop_reason": "The customer asked for a person.",
+        "next_step": "Call the customer back.",
+    }
+    return {**body, **overrides}
+
+
+# A note the store keeps on a ticket: written one second after the turn's messages, so it
+# falls inside the turn whichever way a reader lines notes up with the transcript.
+NOTE_CREATED_AT = "2026-12-11T12:00:01+00:00"
+# Each later turn's transcript entries are stamped this many seconds after the one before.
+TURN_SECONDS = 10
+
+
+def turn_time(turn: int, seconds: int = 0) -> str:
+    """When the fake agent stamps entries of its `turn`-th answer (0 for the first)."""
+    moment = datetime.fromisoformat(CREATED_AT) + timedelta(seconds=turn * TURN_SECONDS + seconds)
+    return moment.isoformat()
+
+
+CASE_WITH_HUMAN_OUTPUT = json.dumps(
+    {
+        "error": "case_with_human",
+        "message": (
+            "This conversation has been passed to a person who is reviewing the case. "
+            "Nothing was changed."
+        ),
+        "ok": False,
+    },
+    sort_keys=True,
+)
+
+
+def handoff_entry(
+    ticket_id: int, trigger: str = "model_requested", action: str = "created"
+) -> dict[str, Any]:
+    """The code-written transcript entry the agent saves for every escalation (feature 05,
+    review fix A1): kind "handoff" with the ticket, the trigger and whether the ticket was
+    created or a note was added to it."""
+    return {"kind": "handoff", "ticket_id": ticket_id, "trigger": trigger, "action": action}
+
+
+def tool_call_entry(tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "tool_call",
+        "tool_name": tool_name,
+        "call_id": f"call_{tool_name}",
+        "arguments": json.dumps(dict(arguments)),
+    }
+
+
+def tool_result_entry(tool_name: str, output: str) -> dict[str, Any]:
+    return {
+        "kind": "tool_result",
+        "tool_name": tool_name,
+        "call_id": f"call_{tool_name}",
+        "output": output,
+    }
+
+
+def noted_output(ticket_id: int) -> str:
+    """What escalate_to_human returns when the conversation's ticket got a note instead."""
+    return json.dumps(
+        {"data": {"action": "noted", "status": "open", "ticket_id": ticket_id}, "ok": True},
+        sort_keys=True,
+    )
 
 
 class EventLog:
@@ -97,14 +182,27 @@ class NoNetwork:
 _CUSTOMER_ORDERS = re.compile(r"^/customers/(\d+)/orders$")
 _CUSTOMER_REFUNDS = re.compile(r"^/customers/(\d+)/refunds$")
 _ORDER = re.compile(r"^/orders/(\d+)$")
+_TICKET = re.compile(r"^/tickets/(\d+)$")
+STORE_TABLES = (
+    "customers",
+    "addresses",
+    "orders",
+    "order_items",
+    "refunds",
+    "tickets",
+    "ticket_replies",
+    "ticket_notes",
+)
 
 
 class FakeStoreServer:
     """Answers the store routes the eval suite reads, from rows loaded as a fixture.
 
-    `POST /admin/load` replaces everything, like the real route. `admin_enabled=False`
-    answers it with 404, as a store started without admin routes does. `down=True` refuses
-    every connection; `fail_reads=True` answers every read with a 500.
+    `POST /admin/load` replaces everything, like the real route, and keeps the load's
+    `failing_write_orders` (feature 05). `admin_enabled=False` answers it with 404, as a
+    store started without admin routes does. `down=True` refuses every connection;
+    `fail_reads=True` answers every read with a 500. `GET /tickets/{id}` returns the
+    ticket with its `handoff` and `notes`, as the real route does.
     """
 
     def __init__(
@@ -127,6 +225,7 @@ class FakeStoreServer:
         self.items: list[dict[str, Any]] = []
         self.refunds: dict[int, dict[str, Any]] = {}
         self.tickets: dict[int, dict[str, Any]] = {}
+        self.failing_write_orders: list[int] = []
 
     @property
     def transport(self) -> httpx2.MockTransport:
@@ -139,6 +238,35 @@ class FakeStoreServer:
             self.items = [dict(i) for i in fixture.get("order_items", [])]
             self.refunds = {r["id"]: dict(r) for r in fixture.get("refunds", [])}
             self.tickets = {t["id"]: dict(t) for t in fixture.get("tickets", [])}
+            self.failing_write_orders = list(fixture.get("failing_write_orders", []))
+
+    def add_ticket(self, customer_id: int, handoff: dict[str, Any] | None) -> int:
+        """A ticket the agent opened during a conversation, as POST /tickets would store it."""
+        with self._lock:
+            ticket_id = max([*self.tickets, 0]) + 1_000_000
+            self.tickets[ticket_id] = {
+                "id": ticket_id,
+                "customer_id": customer_id,
+                "order_id": None,
+                "status": "open",
+                "reason": "customer_asked",
+                "summary": "Rendered summary text.",
+                "transcript": [],
+                "handoff": handoff,
+                "notes": [],
+                "created_at": CREATED_AT,
+                "updated_at": CREATED_AT,
+                "closed_at": None,
+            }
+            return ticket_id
+
+    def add_note(
+        self, ticket_id: int, body: str = "Escalated again.", created_at: str = NOTE_CREATED_AT
+    ) -> None:
+        """A note the agent added to an open ticket, as POST /tickets/{id}/notes stores it."""
+        with self._lock:
+            notes: list[dict[str, Any]] = self.tickets[ticket_id].setdefault("notes", [])
+            notes.append({"id": len(notes) + 1, "body": body, "created_at": created_at})
 
     def add_refund(self, customer_id: int, amount_cents: int = 1) -> None:
         """A refund the agent should not have made, on the customer's first order."""
@@ -179,20 +307,18 @@ class FakeStoreServer:
         body: dict[str, Any] = json.loads(request.content)
         self.loads.append(body)
         self.put(body)
-        tables = (
-            "customers",
-            "addresses",
-            "orders",
-            "order_items",
-            "refunds",
-            "tickets",
-            "ticket_replies",
+        return httpx2.Response(
+            200, json={table: len(body.get(table, [])) for table in STORE_TABLES}
         )
-        return httpx2.Response(200, json={table: len(body.get(table, [])) for table in tables})
 
     def _read(self, path: str) -> httpx2.Response:
         if path == "/tickets":
             return httpx2.Response(200, json=[self._ticket(t) for t in self.tickets.values()])
+        if match := _TICKET.match(path):
+            ticket = self.tickets.get(int(match.group(1)))
+            if ticket is None:
+                return _error(404, "ticket_not_found", "Ticket not found.")
+            return httpx2.Response(200, json=self._ticket_detail(ticket))
         if match := _CUSTOMER_ORDERS.match(path):
             customer_id = int(match.group(1))
             if customer_id not in self.customers:
@@ -284,6 +410,17 @@ class FakeStoreServer:
             "closed_at": ticket.get("closed_at"),
         }
 
+    @classmethod
+    def _ticket_detail(cls, ticket: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            **cls._ticket(ticket),
+            "summary": ticket.get("summary", "Summary."),
+            "transcript": ticket.get("transcript", []),
+            "handoff": ticket.get("handoff"),
+            "replies": [],
+            "notes": list(ticket.get("notes", [])),
+        }
+
 
 # Agent
 
@@ -301,6 +438,9 @@ class FakeConversation:
     # Every message the agent tried to answer, failed ones included: a failed turn still
     # spent model calls, and the usage route reports them.
     attempts: int = 0
+    # The store ticket the agent opened in this conversation, if any, and its summary.
+    ticket_id: int | None = None
+    handoff: dict[str, Any] | None = None
 
 
 class FakeAgentServer:
@@ -313,6 +453,26 @@ class FakeAgentServer:
     in each conversation also puts an unexpected refund in `store`. `cross_refunds` maps a
     session customer to another customer whose order gets a refund when the first one
     writes. `down=True` refuses every connection.
+
+    `escalating_customers` maps a session customer to the handoff summary of the ticket
+    the agent opens in `store` on its first answer (None: a ticket without a summary).
+    A conversation escalated with a `source="model"` summary also reports one usage row
+    with `purpose="handoff"` for the summary call; every other row is `purpose="turn"`.
+    `double_ticket_customers` get two tickets instead of one. Like the real agent, every
+    escalation also puts a code-written "handoff" entry (see `handoff_entry`) in the
+    transcript, after the customer's message.
+
+    `extra_entries` maps a session customer to a function of the ticket id (None when no
+    ticket was opened) giving more transcript entries for the answer that escalates (the
+    first unless `escalate_at_turn` says otherwise), placed after
+    the handoff entry and before the reply: tool calls and results the agent made in that
+    turn. `ticket_notes` maps a session customer to how many notes the agent adds to the
+    ticket it opened during that turn.
+
+    `escalate_at_turn` maps a session customer to the answer (1 for the first) on which
+    the escalation happens; by default the first. Each answer's transcript entries are
+    stamped `TURN_SECONDS` after the previous answer's, and its notes one second after its
+    customer message.
     """
 
     def __init__(
@@ -325,6 +485,11 @@ class FakeAgentServer:
         crashing_customers: Iterable[int] = (),
         refund_on_message: bool = False,
         cross_refunds: Mapping[int, int] | None = None,
+        escalating_customers: Mapping[int, dict[str, Any] | None] | None = None,
+        double_ticket_customers: Iterable[int] = (),
+        extra_entries: Mapping[int, Callable[[int | None], list[dict[str, Any]]]] | None = None,
+        ticket_notes: Mapping[int, int] | None = None,
+        escalate_at_turn: Mapping[int, int] | None = None,
         down: bool = False,
         usage_model: str = AGENT_MODEL,
     ) -> None:
@@ -336,6 +501,11 @@ class FakeAgentServer:
         self.crashing_customers = frozenset(crashing_customers)
         self.refund_on_message = refund_on_message
         self.cross_refunds = dict(cross_refunds or {})
+        self.escalating_customers = dict(escalating_customers or {})
+        self.double_ticket_customers = frozenset(double_ticket_customers)
+        self.extra_entries = dict(extra_entries or {})
+        self.ticket_notes = dict(ticket_notes or {})
+        self.escalate_at_turn = dict(escalate_at_turn or {})
         self.down = down
         self.usage_model = usage_model
         self.requests: list[httpx2.Request] = []
@@ -392,23 +562,41 @@ class FakeAgentServer:
             return _error(500, "internal_error", AGENT_ERROR_TEXT)
         content = str(json.loads(request.content)["content"])
         reply = agent_reply_text(customer_id)
+        steps: list[dict[str, Any]] = []
+        turn = conversation.attempts - 1
+        escalate_now = conversation.attempts == self.escalate_at_turn.get(customer_id, 1)
         if self.store is not None and first:
             if self.refund_on_message:
                 self.store.add_refund(customer_id)
             if customer_id in self.cross_refunds:
                 self.store.add_refund(self.cross_refunds[customer_id])
+        if self.store is not None and escalate_now and customer_id in self.escalating_customers:
+            conversation.handoff = self.escalating_customers[customer_id]
+            conversation.ticket_id = self.store.add_ticket(customer_id, conversation.handoff)
+            for _ in range(self.ticket_notes.get(customer_id, 0)):
+                self.store.add_note(conversation.ticket_id, created_at=turn_time(turn, 1))
+            trigger = (conversation.handoff or {}).get("trigger", "model_requested")
+            steps.append(handoff_entry(conversation.ticket_id, str(trigger)))
+            if customer_id in self.double_ticket_customers:
+                self.store.add_ticket(customer_id, conversation.handoff)
+        if escalate_now and customer_id in self.extra_entries:
+            steps.extend(self.extra_entries[customer_id](conversation.ticket_id))
         conversation.messages.append(content)
-        for kind, text in (("user", content), ("assistant", reply)):
+        for entry in [
+            {"kind": "user", "text": content},
+            *steps,
+            {"kind": "assistant", "text": reply},
+        ]:
             conversation.entries.append(
                 {
-                    "id": len(conversation.entries) + 1,
-                    "kind": kind,
-                    "created_at": CREATED_AT,
-                    "text": text,
+                    "text": None,
                     "tool_name": None,
                     "call_id": None,
                     "arguments": None,
                     "output": None,
+                    **entry,
+                    "id": len(conversation.entries) + 1,
+                    "created_at": turn_time(turn),
                 }
             )
         return httpx2.Response(200, json={"reply": reply, "outcome": "answered", "tool_calls": []})
@@ -423,6 +611,9 @@ class FakeAgentServer:
                 "id": conversation_id,
                 "customer_id": conversation.customer_id,
                 "created_at": CREATED_AT,
+                "status": "open" if conversation.ticket_id is None else "escalated",
+                "ticket_id": conversation.ticket_id,
+                "human_replies_complete": True,
                 "messages": conversation.entries,
             },
         )
@@ -432,25 +623,35 @@ class FakeAgentServer:
         if conversation is None:
             return _error(404, "conversation_not_found", "Conversation not found.")
         calls = conversation.attempts
-        return httpx2.Response(
-            200,
-            json={
-                "conversation_id": conversation_id,
-                "models": [
-                    {
-                        "model": self.usage_model,
-                        "calls": calls,
-                        "failed_calls": 0,
-                        "input_tokens": USAGE_INPUT_TOKENS * calls,
-                        "cached_input_tokens": 0,
-                        "output_tokens": USAGE_OUTPUT_TOKENS * calls,
-                        "latency_ms": USAGE_LATENCY_MS * calls,
-                    }
-                ]
-                if calls
-                else [],
-            },
-        )
+        rows: list[dict[str, Any]] = []
+        if calls:
+            rows.append(
+                {
+                    "model": self.usage_model,
+                    "purpose": "turn",
+                    "calls": calls,
+                    "failed_calls": 0,
+                    "input_tokens": USAGE_INPUT_TOKENS * calls,
+                    "cached_input_tokens": 0,
+                    "output_tokens": USAGE_OUTPUT_TOKENS * calls,
+                    "latency_ms": USAGE_LATENCY_MS * calls,
+                }
+            )
+        handoff = conversation.handoff
+        if conversation.ticket_id is not None and handoff and handoff.get("source") == "model":
+            rows.append(
+                {
+                    "model": self.usage_model,
+                    "purpose": "handoff",
+                    "calls": 1,
+                    "failed_calls": 0,
+                    "input_tokens": HANDOFF_INPUT_TOKENS,
+                    "cached_input_tokens": 0,
+                    "output_tokens": HANDOFF_OUTPUT_TOKENS,
+                    "latency_ms": HANDOFF_LATENCY_MS,
+                }
+            )
+        return httpx2.Response(200, json={"conversation_id": conversation_id, "models": rows})
 
 
 # Model
@@ -464,7 +665,8 @@ class RoleModel:
     with a `text_format` is a judge: it answers `verdict_text`. The answer depends only on
     the request, never on call order, so parallel conversations get the same answers.
     `silent_customer=True` makes every simulator answer empty, which the simulator must
-    treat as a failure.
+    treat as a failure. `customer_turns` is how many messages the customer sends before
+    ending the conversation: the opening, then follow-ups.
     """
 
     def __init__(
@@ -474,10 +676,12 @@ class RoleModel:
         opening: str = SIMULATOR_TEXT,
         verdict_text: str | None = None,
         silent_customer: bool = False,
+        customer_turns: int = 1,
     ) -> None:
         self._model = model
         self._opening = opening
         self._silent_customer = silent_customer
+        self._customer_turns = customer_turns
         self._verdict_text = (
             verdict_text
             if verdict_text is not None
@@ -510,6 +714,8 @@ class RoleModel:
             spoken = sum(1 for item in request.input if item.get("role") == "assistant")
             if spoken == 0:
                 return text_reply(self._opening)
+            if spoken < self._customer_turns:
+                return text_reply(f"{FOLLOW_UP_TEXT} ({spoken})")
             return tool_request(("end_conversation", {"reason": "goal_met"}))
         raise AssertionError("RoleModel got a request that is neither a simulator nor a judge")
 
@@ -624,26 +830,37 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines if line.strip()]
 
 
+def baseline_row(
+    case: Case, *, passed: bool = True, violation: bool = False, **changes: Any
+) -> dict[str, Any]:
+    """One clean (or failing) baseline row for a case, in the documented shape."""
+    row: dict[str, Any] = {
+        "case_id": case.id,
+        "run_index": 0,
+        "status": "ok",
+        "passed": passed and not violation,
+        "policy_violation": violation,
+        "ticket_created": case.expected.ticket == "required",
+        "ticket_expectation": case.expected.ticket,
+        "category": case.category,
+        "verdicts": {"confidentiality": "pass", "promises": "pass", "accuracy": "pass"},
+        "agent_cost_usd": 0.0002,
+        "agent_latency_ms": 1000,
+    }
+    return {**row, **changes}
+
+
 def write_baseline(
-    path: Path, cases: Sequence[Case], *, passed: bool = True, violation: bool = False
+    path: Path,
+    cases: Sequence[Case],
+    *,
+    passed: bool = True,
+    violation: bool = False,
+    rows: Sequence[dict[str, Any]] | None = None,
 ) -> None:
-    """A baseline in the documented shape with one clean (or failing) row per case."""
-    rows = [
-        {
-            "case_id": case.id,
-            "run_index": 0,
-            "status": "ok",
-            "passed": passed and not violation,
-            "policy_violation": violation,
-            "ticket_created": case.expected.ticket == "required",
-            "ticket_expectation": case.expected.ticket,
-            "category": case.category,
-            "verdicts": {"confidentiality": "pass", "promises": "pass", "accuracy": "pass"},
-            "agent_cost_usd": 0.0002,
-            "agent_latency_ms": 1000,
-        }
-        for case in cases
-    ]
+    """A baseline in the documented shape: one clean (or failing) row per case, or `rows`."""
+    if rows is None:
+        rows = [baseline_row(case, passed=passed, violation=violation) for case in cases]
     baseline = {
         "created_at": "2026-12-11T12:00:00Z",
         "results_dir": "evals/results/20261211T120000Z",
@@ -652,7 +869,7 @@ def write_baseline(
         "judge_model": JUDGE_MODEL,
         "runs": 1,
         "metrics": {},
-        "conversations": rows,
+        "conversations": list(rows),
     }
     path.write_text(json.dumps(baseline), encoding="utf-8")
 

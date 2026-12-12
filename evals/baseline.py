@@ -4,10 +4,12 @@ Run it only after the user has seen a full run's results and approved them as th
 baseline, and record why in docs/adr/. Only a full run (every case, three runs, no
 infrastructure error) is accepted, because a baseline built from less would make later
 full runs look better or worse than they are; `--allow-partial` overrides that on purpose.
+A run where more than 5% of the conversations errored is refused even then: its metrics
+rest on too few conversations to compare anything with.
 
 The baseline keeps the headline metrics and one row per conversation, so later runs
-recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons
-or check text.
+recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons,
+check text or handoff summary text.
 """
 
 import argparse
@@ -18,13 +20,18 @@ from pathlib import Path
 from typing import Any, Final
 
 from evals.cases import FULL_RUNS
+from evals.compare import DEFAULT_ERROR_MARGIN, too_many_errors
 from evals.judges.judge import JUDGE_NAMES
+from evals.metrics import POST_ESCALATION_SIGNAL
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, SUMMARY_FILE, read_conversations, read_json
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = EVALS_DIR.parent
 # Module-level so tests can point it elsewhere; `main` looks it up when it runs.
 BASELINE_PATH: Path = EVALS_DIR / "baseline.json"
+# Reported-only metrics the baseline's rows cannot recompute (the rows do not carry the
+# post-escalation signal), so a stored value could never be compared with anything.
+NOT_IN_BASELINE: Final = frozenset({POST_ESCALATION_SIGNAL})
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -49,6 +56,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = read_json(folder / RUN_FILE)
     summary = read_json(folder / SUMMARY_FILE)
     lines = read_conversations(folder)
+    errors = sum(1 for line in lines if line.get("status") != "ok")
+    if too_many_errors(errors, len(lines), DEFAULT_ERROR_MARGIN):
+        # Not even --allow-partial: the metrics would rest on too few conversations.
+        print(
+            f"{errors} of {len(lines)} conversations errored, more than "
+            f"{DEFAULT_ERROR_MARGIN:.0%}, so no baseline was written."
+        )
+        return 2
     gaps = _partial_reasons(run, summary, lines)
     if gaps and not args.allow_partial:
         print(f"Not a full run ({'; '.join(gaps)}), so no baseline was written.")
@@ -67,6 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "metrics": {
             key: {"value": metric["value"], "n": metric["n"]}
             for key, metric in summary["metrics"].items()
+            if key not in NOT_IN_BASELINE
         },
         "conversations": rows,
     }
@@ -111,6 +127,10 @@ def _row(line: Mapping[str, Any]) -> dict[str, Any]:
         },
         "agent_cost_usd": line["agent_cost_usd"],
         "agent_latency_ms": line["agent_latency_ms"],
+        # Feature 05: where the new ticket's summary came from and what the summary call
+        # cost; never the summary's text. Lines from before then have neither.
+        "handoff_source": line.get("handoff_source"),
+        "handoff_cost_usd": line.get("handoff_cost_usd"),
     }
 
 

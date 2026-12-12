@@ -5,6 +5,7 @@ the policy, and writes only on Allowed. Denied and MustEscalate go back to the m
 they are; the store is never asked.
 """
 
+import dataclasses
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
@@ -81,12 +82,15 @@ def create_refund(arguments: dict[str, Any], context: ToolContext) -> ToolResult
 
 
 def _parse(arguments: dict[str, Any]) -> RefundArgs | ToolResult:
-    """The arguments, or the error to return. A bad amount is reported as such, before the
-    store or the policy sees anything."""
+    """The arguments, or the error to return, before the store or the policy sees anything.
+
+    A bad amount on its own gets its own code, so the model works the amount out again.
+    When other fields are wrong too, the call as a whole is malformed: invalid_arguments.
+    """
     try:
         return RefundArgs.model_validate(arguments)
     except ValidationError as error:
-        if any(detail["loc"][:1] == ("amount_cents",) for detail in error.errors()):
+        if all(detail["loc"][:1] == ("amount_cents",) for detail in error.errors()):
             return INVALID_AMOUNT
         return INVALID_ARGUMENTS
 
@@ -127,7 +131,9 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
         reason = _STORE_REFUSALS[conflict.code]
         return decision_result(Denied(code=conflict.code, reason=reason))
     except StoreUnavailable:
-        return STORE_UNAVAILABLE
+        # Still a failure to the model, but the amount the policy allowed is kept, so the
+        # handoff summary written after repeated failures can name it.
+        return dataclasses.replace(STORE_UNAVAILABLE, policy_allowed_cents=args.amount_cents)
     return ToolResult(ok=True, data=refund.model_dump(mode="json"), decision="Allowed")
 
 
@@ -158,4 +164,5 @@ CREATE_REFUND = Tool(
         "additionalProperties": False,
     },
     handler=create_refund,
+    writes=True,
 )

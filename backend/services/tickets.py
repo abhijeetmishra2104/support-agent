@@ -1,13 +1,16 @@
-"""Tickets: the agent opens them on handoff; humans reply and close them."""
+"""Tickets: the agent opens and notes them on handoff; humans reply and close them."""
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.errors import Conflict, NotFound
-from backend.models import Ticket, TicketReply
-from backend.schemas.tickets import ReplyCreate, TicketCreate, TicketStatus
+from backend.models import Ticket, TicketNote, TicketReply
+from backend.schemas.tickets import NoteCreate, ReplyCreate, TicketCreate, TicketStatus
 from backend.services.customers import require_customer
 from backend.services.orders import get_order
+
+# Each repeated escalation adds a note, so without a cap one ticket could grow forever.
+MAX_NOTES_PER_TICKET = 20
 
 
 def ticket_not_found(ticket_id: int) -> NotFound:
@@ -25,7 +28,9 @@ def create_ticket(session: Session, data: TicketCreate) -> Ticket:
         reason=data.reason,
         summary=data.summary,
         transcript=data.transcript,
+        handoff=data.handoff.model_dump() if data.handoff is not None else None,
         replies=[],
+        notes=[],
     )
     session.add(ticket)
     session.flush()
@@ -70,12 +75,16 @@ def _lock_ticket(session: Session, ticket_id: int) -> Ticket:
     return ticket
 
 
-def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
-    ticket = _lock_ticket(session, ticket_id)
+def _require_open(ticket: Ticket, what: str) -> None:
     if ticket.status == "closed":
         raise Conflict(
-            "ticket_closed", f"Ticket {ticket_id} is closed, so no more replies can be added."
+            "ticket_closed", f"Ticket {ticket.id} is closed, so no more {what} can be added."
         )
+
+
+def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
+    ticket = _lock_ticket(session, ticket_id)
+    _require_open(ticket, "replies")
     ticket.replies.append(TicketReply(body=data.body))
     ticket.updated_at = func.now()
     session.flush()
@@ -83,6 +92,35 @@ def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
     # loaded reply can be dated later than now. Reloading applies the relationship's
     # order_by, so this response matches what a GET returns.
     session.refresh(ticket, ["replies"])
+    return ticket
+
+
+def _require_note_room(session: Session, ticket: Ticket) -> None:
+    # Counted in SQL after the ticket lock is taken, so two concurrent notes cannot both
+    # see 19 and make 21.
+    count = session.scalar(
+        select(func.count()).select_from(TicketNote).where(TicketNote.ticket_id == ticket.id)
+    )
+    if (count or 0) >= MAX_NOTES_PER_TICKET:
+        raise Conflict(
+            "note_limit",
+            f"Ticket {ticket.id} already has the maximum of {MAX_NOTES_PER_TICKET} notes, so "
+            "no more can be added. The ticket is open and a person already has the case.",
+        )
+
+
+def add_note(session: Session, ticket_id: int, data: NoteCreate) -> Ticket:
+    """Add a staff-only note, such as a second escalation in the same conversation."""
+    # The lock stops a note and a close from interleaving, so a note never lands on a
+    # ticket that was closed after the status check.
+    ticket = _lock_ticket(session, ticket_id)
+    _require_open(ticket, "notes")
+    _require_note_room(session, ticket)
+    ticket.notes.append(TicketNote(body=data.body))
+    ticket.updated_at = func.now()
+    session.flush()
+    # Same reason as in add_reply: reload so the notes come back in created_at order.
+    session.refresh(ticket, ["notes"])
     return ticket
 
 
