@@ -118,6 +118,21 @@ def test_a_base_url_of_none_means_the_openai_api() -> None:
     assert str(request.url) == DEFAULT_URL
 
 
+@pytest.mark.parametrize(
+    "environment_url", ["", "http://elsewhere.test:9999/v1"], ids=["empty", "other-url"]
+)
+def test_a_base_url_of_none_ignores_the_sdks_own_environment_variable(
+    monkeypatch: pytest.MonkeyPatch, environment_url: str
+) -> None:
+    # The SDK falls back to OPENAI_BASE_URL on its own; the agent's settings decide the
+    # URL, so None must mean the OpenAI API whatever that variable holds.
+    monkeypatch.setenv("OPENAI_BASE_URL", environment_url)
+
+    request = _send(base_url=None)
+
+    assert str(request.url) == DEFAULT_URL
+
+
 # The reasoning effort
 
 

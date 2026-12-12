@@ -264,3 +264,79 @@ def test_the_service_passes_unset_settings_as_none(monkeypatch: pytest.MonkeyPat
     agent.service.build_service(_settings())
 
     assert calls == [{"base_url": None, "reasoning_effort": None}]
+
+
+# The base URL check: plain http only to this machine or the Docker host
+
+
+ACCEPTED_BASE_URLS = {
+    "localhost": "http://localhost:11434/v1",
+    "loopback-v4": "http://127.0.0.1:11434/v1",
+    "loopback-v6": "http://[::1]:11434/v1",
+    "docker-host": "http://host.docker.internal:11434/v1",
+    "https": "https://example.com/v1",
+}
+REFUSED_BASE_URLS = {
+    "remote-http": "http://example.com/v1",
+    "private-ip-http": "http://10.0.0.5:11434/v1",
+    "ftp": "ftp://localhost/v1",
+    "no-scheme": "localhost:11434",
+}
+# A refused URL carrying a token that must not be echoed in the error.
+SECRET_URL = "http://user:pass-7731@private-host-7731.example.com/v1"
+
+
+@pytest.mark.parametrize("url", ACCEPTED_BASE_URLS.values(), ids=ACCEPTED_BASE_URLS.keys())
+def test_check_base_url_accepts_loopback_docker_host_and_https(url: str) -> None:
+    from agent.config import check_base_url
+
+    assert check_base_url(url) == url
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["none", "empty"])
+def test_check_base_url_treats_empty_as_unset(value: str | None) -> None:
+    from agent.config import check_base_url
+
+    assert check_base_url(value) is None
+
+
+@pytest.mark.parametrize("url", REFUSED_BASE_URLS.values(), ids=REFUSED_BASE_URLS.keys())
+def test_check_base_url_refuses_remote_http_other_schemes_and_no_scheme(url: str) -> None:
+    from agent.config import check_base_url
+
+    with pytest.raises(ConfigError) as raised:
+        check_base_url(url)
+
+    assert "OPENAI_BASE_URL" in str(raised.value)
+
+
+def test_check_base_url_never_echoes_the_refused_value() -> None:
+    from agent.config import check_base_url
+
+    with pytest.raises(ConfigError) as raised:
+        check_base_url(SECRET_URL)
+
+    assert "7731" not in str(raised.value)
+    assert "private-host" not in str(raised.value)
+
+
+@pytest.mark.parametrize("url", REFUSED_BASE_URLS.values(), ids=REFUSED_BASE_URLS.keys())
+def test_load_settings_refuses_a_remote_http_base_url(
+    clean_env: pytest.MonkeyPatch, url: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", url)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "OPENAI_BASE_URL" in str(raised.value)
+    assert url not in str(raised.value)
+
+
+@pytest.mark.parametrize("url", ACCEPTED_BASE_URLS.values(), ids=ACCEPTED_BASE_URLS.keys())
+def test_load_settings_accepts_a_local_or_https_base_url(
+    clean_env: pytest.MonkeyPatch, url: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", url)
+
+    assert load_settings().openai_base_url == url
