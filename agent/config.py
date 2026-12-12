@@ -8,6 +8,7 @@ environment.
 import os
 import re
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 # Local development defaults for commands run on the host; docker-compose sets both for the
 # container. The database URL connects as the least-privilege `agent` role, which owns the
@@ -18,6 +19,10 @@ DEFAULT_BACKEND_URL = "http://localhost:8000"
 # OpenAI and local servers, so only the shape is checked here. That still stops a stray
 # value (two words, a newline) from reaching every request.
 _REASONING_EFFORT = re.compile(r"[a-z]+")
+# Plain http is accepted only to this machine or, from a container, to the Docker host,
+# where Ollama runs. Anywhere else the API key and every conversation would cross the
+# network unencrypted, so a remote URL must be https.
+_PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
 
 
 class ConfigError(Exception):
@@ -47,16 +52,37 @@ def load_settings() -> AgentSettings:
         backend_url=os.environ.get("BACKEND_URL", DEFAULT_BACKEND_URL),
         agent_model=os.environ.get("AGENT_MODEL", "").strip(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
-        openai_base_url=_optional("OPENAI_BASE_URL"),
+        openai_base_url=check_base_url(os.environ.get("OPENAI_BASE_URL")),
         reasoning_effort=check_reasoning_effort(os.environ.get("MODEL_REASONING_EFFORT")),
     )
 
 
-def _optional(name: str) -> str | None:
-    """The variable's value, stripped; None when unset or empty. Compose passes an unset
-    variable as an empty string, which must mean "not set", not an empty URL."""
-    value = os.environ.get(name, "").strip()
-    return value or None
+def check_base_url(value: str | None) -> str | None:
+    """OPENAI_BASE_URL as the model client should use it: stripped, None when unset or
+    empty (compose passes an unset variable as an empty string).
+
+    Public so every service that reads the variable checks it the same way. Raises
+    ConfigError for anything but https, or http to a loopback host or the Docker host. The
+    error never repeats the value, which may hold credentials.
+    """
+    url = (value or "").strip() or None
+    if url is not None and not _is_allowed_base_url(url):
+        raise ConfigError(
+            "OPENAI_BASE_URL must be an https URL, or an http URL to localhost, 127.0.0.1, "
+            "::1 or host.docker.internal."
+        )
+    return url
+
+
+def _is_allowed_base_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:  # for example an unclosed IPv6 bracket
+        return False
+    if not host:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in _PLAIN_HTTP_HOSTS)
 
 
 def check_reasoning_effort(value: str | None) -> str | None:
