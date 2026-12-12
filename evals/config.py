@@ -5,12 +5,17 @@ they come from AGENT_MODEL and JUDGE_MODEL, and whatever needs one checks it is 
 """
 
 import os
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 # Local defaults for runs from the host, matching the ports docker compose publishes.
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
 DEFAULT_BACKEND_URL = "http://localhost:8000"
+
+# The request's reasoning effort is a single lower-case word ("none", "low", "high"). The
+# check is only on shape, so a new effort the API adds needs no change here.
+REASONING_EFFORT_PATTERN = re.compile(r"[a-z]+")
 
 
 @dataclass(frozen=True)
@@ -23,6 +28,12 @@ class EvalSettings:
     judge_model: str
     # Excluded from repr so the key cannot reach a log line or traceback that prints settings.
     openai_api_key: str = field(default="", repr=False)
+    # None means the SDK's default, the OpenAI API; a URL points the client at another
+    # server that speaks the same API, such as Ollama.
+    openai_base_url: str | None = None
+    # None sends no reasoning setting, so OpenAI calls are unchanged. Not validated here:
+    # the dry run must still print its estimate; make_judge_model checks it before a run.
+    reasoning_effort: str | None = None
 
 
 def load_settings() -> EvalSettings:
@@ -32,7 +43,18 @@ def load_settings() -> EvalSettings:
         agent_model=os.environ.get("AGENT_MODEL", "").strip(),
         judge_model=os.environ.get("JUDGE_MODEL", "").strip(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_base_url=_optional("OPENAI_BASE_URL"),
+        reasoning_effort=_optional("MODEL_REASONING_EFFORT"),
     )
+
+
+def _optional(name: str) -> str | None:
+    """The stripped value, or None when the variable is unset, empty or blank."""
+    return os.environ.get(name, "").strip() or None
+
+
+def is_valid_reasoning_effort(value: str) -> bool:
+    return REASONING_EFFORT_PATTERN.fullmatch(value) is not None
 
 
 def display_url(url: str) -> str:

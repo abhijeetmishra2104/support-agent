@@ -9,14 +9,16 @@ import threading
 
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, make_openai_model_client
-from evals.config import EvalSettings
+from evals.config import EvalSettings, is_valid_reasoning_effort
 
 
 def make_judge_model(settings: EvalSettings) -> ModelClient:
     """The model client on JUDGE_MODEL.
 
     The settings are checked here rather than left to `make_openai_model_client`, whose
-    error would name AGENT_MODEL, the wrong setting for the evals.
+    error would name AGENT_MODEL, the wrong setting for the evals. The runner builds this
+    client before it loads the store, so a bad setting stops the run before any
+    conversation.
     """
     missing = [
         name
@@ -28,7 +30,19 @@ def make_judge_model(settings: EvalSettings) -> ModelClient:
     ]
     if missing:
         raise ConfigError(f"Set {' and '.join(missing)} before running the evals.")
-    return make_openai_model_client(settings.openai_api_key, settings.judge_model)
+    effort = settings.reasoning_effort
+    if effort is not None and not is_valid_reasoning_effort(effort):
+        # repr() shows hidden characters, so a stray space or quote is visible in the error.
+        raise ConfigError(
+            f"MODEL_REASONING_EFFORT must be a single lower-case word such as none, low or "
+            f"high, not {effort!r}. Leave it empty to send no reasoning setting."
+        )
+    return make_openai_model_client(
+        settings.openai_api_key,
+        settings.judge_model,
+        base_url=settings.openai_base_url,
+        reasoning_effort=effort,
+    )
 
 
 class CallLog:
