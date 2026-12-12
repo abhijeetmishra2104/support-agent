@@ -157,7 +157,12 @@ class AgentService:
 
 def build_service(settings: AgentSettings) -> AgentService:
     """The real service. Raises ConfigError first if the model name or key is missing."""
-    model = make_openai_model_client(settings.openai_api_key, settings.agent_model)
+    model = make_openai_model_client(
+        settings.openai_api_key,
+        settings.agent_model,
+        base_url=settings.openai_base_url,
+        reasoning_effort=settings.reasoning_effort,
+    )
     return AgentService(
         sessions=make_sessionmaker(make_engine(settings.database_url)),
         model=model,
