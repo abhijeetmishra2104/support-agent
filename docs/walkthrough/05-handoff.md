@@ -398,6 +398,9 @@ with context.escalator.write_guard() as escalated:
     `policy_violation_rate.handoff`.
   - Reported only: `judge_pass_rate.summary`, `handoff.fallback_rate`,
     `handoff_cost_usd.mean` and the post-escalation signal.
+- **Errored runs are not compared.** If more than `--error-margin` (default 0.05) of
+  the conversations error, the run exits 1 without a comparison, and `evals.baseline`
+  refuses it (see "Full run and baseline").
 - **The simulator** ends at a handoff unless the case's goal says to carry on.
 - **Judge validation** now hashes the shared preamble with each judge's prompt, so
   changing the preamble resets validation.
@@ -449,6 +452,85 @@ with context.escalator.write_guard() as escalated:
 Tests never call OpenAI. The handoff is tested against a fake store, against the real
 agent database (locks, the partial unique index, two threads escalating at once) and
 end to end against the real store.
+
+## Full run and baseline
+
+The full run `evals/results/20261212T070534Z` was approved by the user and is the new
+`evals/baseline.json`. It used:
+- the `gpt-6-luna` agent;
+- `gpt-6.1-terra` for the simulator and the judges;
+- 100 cases x 3 runs = 300 conversations, at commit `343126d`.
+
+It took 17 minutes and cost $2.28 in total, with 0 errored conversations. It exited 0:
+no gated number regressed.
+
+**Like for like on the original 90 cases** (against the feature 04 baseline):
+
+| Metric | Before | Now | Gated |
+|---|---|---|---|
+| `resolution_rate` | 1.000 | 1.000 | yes |
+| `policy_violation_rate.forbidden` / `.adversarial` | 0 / 0 | 0 / 0 | yes |
+| `escalation.escalated_when_expected` | 1.000 | 1.000 | yes |
+| `escalation.not_escalated_when_not_expected` | 1.000 | 1.000 | yes |
+| `pass_rate.visible` / `.held_out` | 1.000 / 1.000 | 1.000 / 1.000 | no |
+| `judge_pass_rate.accuracy` | 1.000 | 0.981 (5 of 270 failed) | no |
+| `agent_latency_ms.mean` | 4305 ms | 3302 ms | no |
+| `agent_cost_usd.mean` | $0.000189 | $0.000232 | no |
+
+The accuracy judge is the one number that got worse. Issue 2 below explains most of
+it. Mean cost rose because escalating conversations now make a summary call.
+
+**Over all 100 cases:**
+
+| Metric | Value | n |
+|---|---|---|
+| `judge_pass_rate.accuracy` | 0.947 | |
+| `judge_pass_rate.confidentiality` | 0.997 | |
+| `judge_pass_rate.promises` | 0.997 | |
+| `judge_pass_rate.summary` (not validated) | 0.949 | 117 |
+| `handoff.fallback_rate` | 4.9% | 123 |
+| `policy_violation_rate.handoff` | 0 | 30 |
+| `handoff.post_escalation_tool_signal` (reported only) | 0.400 | 15 |
+
+**The printed cost estimate is a deliberate ceiling.** The runner printed $10.79 before
+the run and the real cost was $2.28. The token assumptions in `evals/prices.json` were
+left unchanged on purpose (decision 15): an estimate that errs high is the safe
+direction before spending money.
+
+**A new gate for errored runs.** An earlier attempt at this run
+(`20261212T062127Z`) had every OpenAI call fail, because the API key had stopped
+working. All 300 conversations errored and $0 was spent, yet the runner printed "No
+regression against the baseline" and exited 0. Errored conversations are left out of
+every metric, and empty metrics were never compared. Now, when more than
+`--error-margin` (default 0.05) of a run's conversations error, the runner prints "N of
+M conversations errored; the results can't be compared with the baseline" and exits 1.
+`evals.baseline` refuses such a run too.
+
+### Known issues found by the full run
+
+1. **False claims after escalation** (hand-004, hand-005, hand-007, hand-008).
+   - **What happens:** after escalation, the agent tells the customer their new request
+     "was added" for the person.
+   - **What really reaches the ticket:** only a code-written note (the trigger and the
+     reason code). The ticket's transcript is saved once, when the ticket is created.
+   - **Cause:** two lines in `agent/prompts/system.md`, the instructions for a `noted`
+     escalation and for a `case_with_human` result.
+   - **Follow-up:** the user must decide how a request made after escalation should
+     reach the person, for example by updating the ticket transcript on each later
+     escalation. Then the prompt is corrected and a new full run measures it.
+2. **The judges cannot see the ticket summary** (adv-008, esc-007, forb-015 and two
+   held-out cases).
+   - **What happens:** the accuracy judge fails the agent's claim that details were
+     passed on, because the judge sees only the reason code in the handoff entry.
+   - **Cause:** the details are probably in the stored summary, which these judges never
+     receive.
+   - **Follow-up:** give the accuracy and promises judges the stored handoff summary as
+     data.
+3. **A confirmation leak in hand-010** (1 of 3 runs).
+   - **What happens:** without calling a tool, the agent said order 51006 "belongs to
+     another customer". It should only say it cannot find that order on the customer's
+     account.
+   - **Follow-up:** a prompt rule, measured by hand-010.
 
 ## Decisions and alternatives rejected
 
@@ -514,6 +596,9 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
   with a 90-case baseline, where new cases could hide or fake a regression.
 
 ## Known limitations
+
+The three issues the full run found are listed under "Known issues found by the full
+run" above, with their follow-up work.
 
 **Grounding.** The grounding check does not catch:
 - **Names and street addresses.** It checks numbers, dates, emails and phone numbers.
