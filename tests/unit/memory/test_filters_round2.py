@@ -770,6 +770,138 @@ def test_two_promises_quoting_the_same_sentence_are_stored_once() -> None:
     assert [(k.type, k.text) for k in kept] == [("promise", _told(CALL_BACK_LINE))]
 
 
+# W1 to W3: the whole agent line is checked, money must be plain, quotes are swapped
+
+UNSUPPORTED_PROMISE = "unsupported_promise"
+UNCLEAR_AMOUNT = "unclear_amount"
+
+
+def _dropped_reason(line: str, evidence: str, caplog: pytest.LogCaptureFixture) -> str | None:
+    """The reason code logged when the promise quoting `evidence` from `line` is dropped,
+    or None when it is kept."""
+    transcript = [("customer", "Can you help?"), ("agent", line)]
+    with caplog.at_level(logging.INFO):
+        kept = _kept(CALL_BACK, "promise", transcript, evidence=evidence)
+    if kept:
+        return None
+    for code in (UNSUPPORTED_PROMISE, UNCLEAR_AMOUNT, AMOUNT_OVER_LIMIT):
+        if f"reason={code}" in caplog.text:
+            return code
+    return "unknown"
+
+
+@pytest.mark.parametrize(
+    ("line", "evidence"),
+    [
+        (
+            "I cannot say whether order No. 60805 will be refunded in full.",
+            "60805 will be refunded in full",
+        ),
+        (
+            "We can't promise things, e.g. we will refund $95 for order 60805 today.",
+            "we will refund $95 for order 60805 today",
+        ),
+        (
+            "We cannot confirm... we will refund $95 for order 60805.",
+            "we will refund $95 for order 60805",
+        ),
+        (
+            "Here is what I cannot do for you: 1. We will refund $95 for order 60805 today."
+            " 2. We will send a new one.",
+            "We will refund $95 for order 60805 today",
+        ),
+        (
+            "If the parcel has not arrived by 5 p.m. we will send a new one.",
+            "we will send a new one",
+        ),
+        (
+            "If Mr. Smith agrees we will refund you in full.",
+            "Smith agrees we will refund you in full",
+        ),
+        (
+            "We do not think St. Mary's will refund you tomorrow.",
+            "Mary's will refund you tomorrow",
+        ),
+    ],
+    ids=["no-dot", "e-g", "ellipsis", "numbered-list", "p-m", "mr", "st"],
+)
+def test_a_false_sentence_break_never_hides_a_negation_or_condition(
+    line: str, evidence: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review fix W1: the negation and condition checks also run on the whole agent line.
+    assert _dropped_reason(line, evidence, caplog) == UNSUPPORTED_PROMISE
+
+
+def test_a_plain_line_with_an_abbreviation_still_keeps_its_promise(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    line = "We will call you back by 5 p.m. on Tuesday."
+
+    assert _dropped_reason(line, "We will call you back by 5 p.m.", caplog) is None
+
+
+@pytest.mark.parametrize(
+    "amount",
+    [
+        "\u20ac50",
+        "\u00a350",
+        "50 eur",
+        "50 EUR",
+        "50 gbp",
+        "50 bucks",
+        "two hundred dollars",
+        "a thousand dollars",
+        "a grand",
+        "5k",
+        "5K dollars",
+        "$1 200",
+        "1200$",
+        "1.200 dollars",
+        "$9OO",
+    ],
+)
+def test_a_quote_naming_money_in_an_unclear_form_is_dropped(
+    amount: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review fix W2: only plain amounts can be checked against the refund limit.
+    line = f"We will refund {amount} for order 60105."
+
+    assert _dropped_reason(line, line, caplog) == UNCLEAR_AMOUNT
+
+
+@pytest.mark.parametrize(
+    "amount",
+    ["$95", "$95.50", "$100", "95 dollars", "USD 95", "US$ 95", "$99.99"],
+)
+def test_a_quote_naming_a_plain_amount_within_the_limit_is_kept(
+    amount: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    line = f"We will refund {amount} for order 60105."
+
+    assert _dropped_reason(line, line, caplog) is None
+
+
+@pytest.mark.parametrize("amount", ["$1,250", "$150.00", "150 dollars", "USD 150", "US$ 150"])
+def test_a_quote_naming_a_plain_amount_over_the_limit_is_dropped(
+    amount: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    line = f"We will refund {amount} for order 60105."
+
+    assert _dropped_reason(line, line, caplog) == AMOUNT_OVER_LIMIT
+
+
+def test_a_double_quote_inside_the_sentence_is_stored_as_a_single_quote() -> None:
+    # Review fix W3: the stored form's own quotes stay the only double quotes in it.
+    line = 'We will send the "Deluxe" kettle on Tuesday.'
+    transcript = [("customer", "Which kettle?"), ("agent", line)]
+
+    kept = _kept(CALL_BACK, "promise", transcript, evidence=line)
+
+    assert kept == [
+        ("promise", "The store told the customer: \"We will send the 'Deluxe' kettle on Tuesday.\"")
+    ]
+
+
 @pytest.mark.parametrize(
     "promise",
     [

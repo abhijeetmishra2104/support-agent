@@ -8,6 +8,8 @@
   database failure while checking for the overtaking still ends the conversation.
 - U8: after a failed recall, a later turn tries the recall once, with no retries.
 - The fixed claim sentence is never stored twice for one customer.
+- W4: undoing a chain together brings back the memory before it; the rows an extraction
+  saved are found in any status, so an unexpected failure can undo all of them.
 """
 
 from __future__ import annotations
@@ -462,3 +464,116 @@ def test_a_later_turn_keeps_trying_the_recall_once_until_it_works(
 
     assert after_second - after_first == 1
     assert [memory["id"] for memory in body["memories"]] == [email_id]
+
+
+# W4: undoing a whole chain, and finding what an extraction saved in any status
+
+
+def test_undoing_a_chain_together_brings_back_the_memory_before_it(
+    agent_memories: Memories, agent_migrated_engine: Engine
+) -> None:
+    # X (Pune) was replaced by A (Berlin), then A by B (London), all in one extraction.
+    london = seed_memory(agent_migrated_engine, 1, LONDON, memory_type="issue")
+    berlin = seed_memory(
+        agent_migrated_engine,
+        1,
+        BERLIN,
+        memory_type="issue",
+        status="superseded",
+        superseded_by=london,
+    )
+    seed_memory(
+        agent_migrated_engine,
+        1,
+        PUNE,
+        memory_type="issue",
+        status="superseded",
+        superseded_by=berlin,
+    )
+
+    assert agent_memories.undo(1, [berlin, london]) == 2
+
+    assert _rows(agent_migrated_engine) == [(PUNE, "active", None)]
+
+
+def test_rows_from_a_conversation_include_every_status_and_only_that_customer(
+    agent_memories: Memories, agent_migrated_engine: Engine
+) -> None:
+    conversation = insert_conversation(agent_migrated_engine, 1)
+    other_conversation = insert_conversation(agent_migrated_engine, 1)
+    london = seed_memory(agent_migrated_engine, 1, LONDON, source_conversation_id=conversation)
+    berlin = seed_memory(
+        agent_migrated_engine,
+        1,
+        BERLIN,
+        status="superseded",
+        superseded_by=london,
+        source_conversation_id=conversation,
+    )
+    seed_memory(agent_migrated_engine, 1, SMS, source_conversation_id=other_conversation)
+    seed_memory(agent_migrated_engine, 1, PARCELS)
+    theirs = seed_memory(agent_migrated_engine, 2, EMAIL, source_conversation_id=conversation)
+
+    mine = agent_memories.rows_from_conversation(1, conversation)
+
+    assert sorted((m.id, m.status) for m in mine) == [
+        (london, "active"),
+        (berlin, "superseded"),
+    ]
+    assert [m.id for m in agent_memories.rows_from_conversation(2, conversation)] == [theirs]
+    assert agent_memories.rows_from_conversation(1, 999999) == []
+
+
+def _memory_id(engine: Engine, memory_text: str) -> int:
+    with engine.connect() as connection:
+        value: int = connection.execute(
+            text("SELECT id FROM memories WHERE text = :text"), {"text": memory_text}
+        ).scalar_one()
+    return value
+
+
+def test_an_overtaken_chain_failing_unexpectedly_is_undone_and_the_first_memory_returns(
+    agent_client_factory: AgentClientFactory,
+    fake_store: FakeStore,
+    agent_service: AgentService,
+    agent_migrated_engine: Engine,
+    scripted_model: ScriptedModel,
+) -> None:
+    pune_id = seed_memory(agent_migrated_engine, 1, PUNE, memory_type="issue")
+    email_id = seed_memory(agent_migrated_engine, 1, EMAIL)
+    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    scripted_model.extend(
+        [
+            text_reply("Noted."),
+            extraction_reply(
+                candidate(BERLIN, "issue"), candidate(LONDON, "issue"), candidate(SMS)
+            ),
+            # Berlin replaces Pune.
+            decision_reply("update", pune_id),
+        ]
+    )
+
+    def hook(request: ModelRequest) -> None:
+        calls = len(scripted_model.requests)
+        if calls == 2:
+            # The extraction call: a forget overtakes this extraction.
+            agent_service.delete_memory(1, email_id)
+        elif calls == 4:
+            # London's decision: replace Berlin, whose id exists only now. Then the
+            # decision for the text-message note fails with an error no code expects.
+            berlin_id = _memory_id(agent_migrated_engine, BERLIN)
+            scripted_model.extend(
+                [
+                    decision_reply("update", berlin_id),
+                    RuntimeError("unexpected failure in the decision call"),
+                ]
+            )
+
+    scripted_model.before_call = hook
+    conversation_id = start(client, 1)
+    turn(client, conversation_id, "I moved to Berlin, then London. Text me.")
+
+    client.post(f"/conversations/{conversation_id}/end")
+
+    assert len(scripted_model.requests) == 5
+    assert _rows(agent_migrated_engine) == [(PUNE, "active", None)]
