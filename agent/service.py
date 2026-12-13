@@ -153,10 +153,12 @@ class SessionMemory:
 
     The customer and conversation come from the stored conversation, never from the model,
     so a tool call cannot name another customer. `forgot` records that the turn asked to
-    forget, whatever was deleted, so the service can cut the conversation off after it.
+    forget, whatever was deleted and even if the forget failed, so the service can cut the
+    conversation off after it.
     """
 
     memories: Memories
+    sessions: sessionmaker[Session]
     customer_id: int
     conversation_id: int
     forgot: bool = False
@@ -171,11 +173,19 @@ class SessionMemory:
         return [_note(memory) for memory in found]
 
     def forget(self, memory_id: int | None) -> int:
+        # Set before the call: the request alone names the fact, so a forget that fails
+        # still keeps this turn out of extraction.
+        self.forgot = True
         try:
             deleted = forget_memories(self.memories, self.customer_id, memory_id)
         except MemoryUnavailable as error:
             raise MemoryUnavailableError() from error
-        self.forgot = True
+        if deleted == 0:
+            # The delete's hook, which cuts off this and the customer's other conversations,
+            # runs only when a row went. The customer may have said the fact here, so cut
+            # this one off now rather than only once the turn ends.
+            with self.sessions.begin() as session:
+                cut_off_conversation(session, self.conversation_id)
         return deleted
 
 
@@ -539,7 +549,9 @@ class AgentService:
         # memory tools report memory as unavailable (NO_MEMORY), as when memory is off.
         if self.memories is None or conversation.memory_mode != "memories":
             return None
-        return SessionMemory(self.memories, conversation.customer_id, conversation.id)
+        return SessionMemory(
+            self.memories, self.sessions, conversation.customer_id, conversation.id
+        )
 
     def _require_memories(self) -> Memories:
         if self.memories is None:
