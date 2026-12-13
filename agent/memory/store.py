@@ -105,7 +105,7 @@ def _nearest(
         .order_by(distance)
         .limit(limit)
     )
-    return [(to_memory(row), float(dist)) for row, dist in session.execute(query).tuples()]
+    return [(to_memory(row), float(dist)) for row, dist in session.execute(query).all()]
 
 
 def list_active(
