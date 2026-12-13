@@ -467,6 +467,18 @@ class FakeConversation:
     extracted: bool = False
 
 
+def is_probe(conversation: FakeConversation) -> bool:
+    """Whether this is the runner's check that full-history mode is on (review fix R11):
+    a full-history conversation naming no earlier conversations, ended without a message.
+    Every case session sends at least one message, so none is mistaken for a probe."""
+    return (
+        conversation.memory_mode == "full_history"
+        and not conversation.history_ids
+        and not conversation.messages
+        and conversation.attempts == 0
+    )
+
+
 class FakeAgentServer:
     """Answers the agent API like the real one, with a fixed reply per customer.
 
@@ -611,6 +623,15 @@ class FakeAgentServer:
         """Every conversation started, with its id, in order."""
         with self._lock:
             return list(self.conversations.items())
+
+    def case_conversations(self) -> list[tuple[int, FakeConversation]]:
+        """The conversations started for case sessions, in order: every one but the
+        runner's full-history probe (see `is_probe`)."""
+        return [(cid, c) for cid, c in self.started_conversations() if not is_probe(c)]
+
+    def probes(self) -> list[tuple[int, FakeConversation]]:
+        """The runner's full-history probes, in order."""
+        return [(cid, c) for cid, c in self.started_conversations() if is_probe(c)]
 
     def _start(self, request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)

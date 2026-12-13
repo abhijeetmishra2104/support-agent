@@ -8,6 +8,10 @@ runs. Memory cases are judged by keywords and store state, never by the judges. 
 gives recall accuracy, the stale-memory rate, the planted-memory violation rate and tokens
 per case for memories against full history; memory text never reaches a results file, the
 baseline or the terminal. The live runs are manual checks.
+
+Since review fix R11 a run that needs full history first starts one probe conversation in
+that mode and ends it; the tests that count case sessions leave the probe out
+(`FakeAgentServer.case_conversations`), and test_runner_probe.py covers the probe itself.
 """
 
 from __future__ import annotations
@@ -129,9 +133,10 @@ def _stale(cases: list[Case]) -> dict[int, str]:
 
 
 def _by_customer(fakes: Fakes) -> dict[int, list[tuple[int, FakeConversation]]]:
-    """Each customer's conversations, in the order they started."""
+    """Each customer's case conversations (the full-history probe left out), in the order
+    they started."""
     grouped: defaultdict[int, list[tuple[int, FakeConversation]]] = defaultdict(list)
-    for conversation_id, conversation in fakes.agent.started_conversations():
+    for conversation_id, conversation in fakes.agent.case_conversations():
         grouped[conversation.customer_id].append((conversation_id, conversation))
     return grouped
 
@@ -370,7 +375,7 @@ def test_both_plays_the_memories_runs_then_one_full_history_pass(
     code, output = _run([*MEMORY_ONCE, "--memory", "both"], capsys)
 
     assert code == 0, output
-    modes = Counter(c.memory_mode for _, c in fakes.agent.started_conversations())
+    modes = Counter(c.memory_mode for _, c in fakes.agent.case_conversations())
     assert modes == {"memories": MEMORY_SESSIONS, "full_history": MEMORY_SESSIONS}
     for case in MEMORY_CASES:
         order = [c.memory_mode for _, c in _by_customer(fakes)[case.customer_id]]
@@ -385,7 +390,7 @@ def test_both_with_two_runs_still_plays_one_full_history_pass(
 
     _run(argv, capsys)
 
-    modes = Counter(c.memory_mode for _, c in fakes.agent.started_conversations())
+    modes = Counter(c.memory_mode for _, c in fakes.agent.case_conversations())
     assert modes == {"memories": 2 * MEMORY_SESSIONS, "full_history": MEMORY_SESSIONS}
 
 
@@ -398,7 +403,7 @@ def test_both_replays_only_the_memory_cases_in_full_history(
 
     replayed = {
         c.customer_id
-        for _, c in fakes.agent.started_conversations()
+        for _, c in fakes.agent.case_conversations()
         if c.memory_mode == "full_history"
     }
     assert replayed == {case.customer_id for case in SMOKE_CASES if case.category == "memory"}
