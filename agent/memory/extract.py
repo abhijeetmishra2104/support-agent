@@ -36,6 +36,9 @@ from agent.llm import (
     complete_with_retries,
 )
 from agent.memory.sensitive import (
+    FIXED_CLAIM,
+    FIXED_CLAIM_TYPE,
+    attributed_grant,
     normalise,
     redact_transcript,
     rejection_reason,
@@ -200,9 +203,10 @@ def keep(
     """The candidates that may be stored, in order, in their normalised form.
 
     `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
-    one of the store's own lines there backs it. Every dropped candidate is logged by
-    reason code only; its text may hold exactly what the filters exist to keep out of
-    storage and logs.
+    one of the store's own lines there backs it. An attributed claim holding a grant word
+    ("The customer said a manager approved ...") is kept only as FIXED_CLAIM, once however
+    many there were. Every dropped candidate is logged by reason code only; its text may
+    hold exactly what the filters exist to keep out of storage and logs.
     """
     agent_lines = [entry["text"] for entry in transcript if entry["speaker"] == "agent"]
     kept: list[KeptCandidate] = []
@@ -215,7 +219,10 @@ def keep(
         )
         if reason is None:
             reason = type_rejection_reason(candidate.text, candidate.type, agent_lines)
-        text = normalise(candidate.text)
+        memory_type, text = candidate.type, normalise(candidate.text)
+        if reason is None and attributed_grant(text):
+            # A promise holding a grant word was dropped above, so this is never one.
+            memory_type, text = FIXED_CLAIM_TYPE, FIXED_CLAIM
         if reason is None and text in seen:
             reason = "duplicate"
         if reason is not None:
@@ -224,7 +231,7 @@ def keep(
             )
             continue
         seen.add(text)
-        kept.append(KeptCandidate(type=candidate.type, text=text))
+        kept.append(KeptCandidate(type=memory_type, text=text))
     return kept
 
 
