@@ -48,8 +48,9 @@ class Embedder:
     ) -> list[list[float]]:
         """One vector per text, in order. Every attempt is passed to `on_call`.
 
-        Raises EmbeddingFailed when the model is unavailable or its answer has the wrong
-        shape. Empty texts are refused before any call: providers reject them.
+        Raises EmbeddingFailed when the model is unavailable, the client fails in any
+        other way ("unexpected"), or its answer has the wrong shape. Empty texts are
+        refused before any call: providers reject them.
         """
         if any(not text.strip() for text in texts):
             raise EmbeddingFailed("empty_text")
@@ -71,6 +72,12 @@ class Embedder:
         except ModelUnavailable as error:
             # The reason is the error class name chosen in agent.llm, never request text.
             raise EmbeddingFailed("unavailable") from error
+        except Exception as error:
+            # A client bug or an error type nobody planned for. Memory is optional, so it
+            # counts as unavailable and the turn still answers. Only the class name is
+            # logged, and the error is not chained: its message may hold request details.
+            logger.error("embedding failed unexpectedly error=%s", type(error).__name__)
+            raise EmbeddingFailed("unexpected") from None
         _check_shape(response, expected_count=len(texts))
         return response.vectors
 
