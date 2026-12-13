@@ -14,6 +14,11 @@ which is worse than missing one.
 An update is one transaction: insert the new memory, then retire the old one only if it is
 still this customer's active memory. If the old one was deleted or replaced in the
 meantime, the transaction is rolled back and the candidate dropped.
+
+A customer keeps at most MEMORY_CAP active memories, so a customer who plants facts in
+conversation after conversation cannot grow the table, and every recall's search, without
+limit. An add beyond the cap is refused; an update is not, since it retires one as it adds
+one.
 """
 
 import json
@@ -42,6 +47,7 @@ from agent.memory.types import Memory, MemoryType
 logger = logging.getLogger(__name__)
 
 NEIGHBOURS = 5
+MEMORY_CAP = 200
 DATA_HEADER = "Memory data (JSON):\n"
 _PROMPT_FILE = Path(__file__).with_name("prompts") / "decide.md"
 
@@ -117,17 +123,28 @@ def save(
             for memory, _ in store.neighbours(session, customer_id, new.embedding, NEIGHBOURS)
         ]
     if not near:
-        with sessions.begin() as session:
-            return Saved("added", _insert(session, new, customer_id, conversation_id))
+        return _add(sessions, new, customer_id, conversation_id)
     decision = _decide(model, new, near, conversation_id, on_call, sleep, clock)
     if decision is None:
         return Saved("dropped")
     if decision.action == "skip":
         return Saved("skipped")
     if decision.action == "add":
-        with sessions.begin() as session:
-            return Saved("added", _insert(session, new, customer_id, conversation_id))
+        return _add(sessions, new, customer_id, conversation_id)
     return _replace(sessions, new, decision, near, customer_id, conversation_id)
+
+
+def _add(
+    sessions: sessionmaker[Session], new: NewMemory, customer_id: int, conversation_id: int
+) -> Saved:
+    # Counted in the insert's own transaction. Two conversations of one customer ending at
+    # the same moment can each pass the count, so the cap can be passed by a few rows; it
+    # bounds growth, it is not an exact quota.
+    with sessions.begin() as session:
+        if store.count_active(session, customer_id) >= MEMORY_CAP:
+            _log_drop(conversation_id, "memory_cap_reached", logging.WARNING)
+            return Saved("dropped")
+        return Saved("added", _insert(session, new, customer_id, conversation_id))
 
 
 def _replace(

@@ -12,7 +12,7 @@ transaction holds (an update inserts the new memory and retires the old one toge
 from collections.abc import Sequence
 from typing import cast
 
-from sqlalchemy import delete, exists, insert, select, text, update
+from sqlalchemy import delete, exists, func, insert, select, text, update
 from sqlalchemy.orm import Session
 
 from agent.memory.models import MemoryRow
@@ -71,6 +71,14 @@ def has_active(session: Session, customer_id: int) -> bool:
     """Whether the customer has any active memory; lets recall skip the embedding call."""
     query = select(exists().where(MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE))
     return bool(session.scalar(query))
+
+
+def count_active(session: Session, customer_id: int) -> int:
+    """How many active memories the customer has; superseded ones do not count."""
+    query = select(func.count()).where(
+        MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE
+    )
+    return int(session.scalar(query) or 0)
 
 
 def neighbours(
