@@ -1,7 +1,8 @@
 """Feature 06, second round of review fixes, through the real service and the test database.
 
-- P1: the "Notes from past conversations" section and `search_memory` are sent only with a
-  memory block (memories mode, at least one note chosen on the first turn);
+- P1: the "Notes from past conversations" section and `search_memory` are sent only when
+  the customer has notes (since review fix T6: at least one active memory when the turn
+  starts, whether or not a block was chosen);
   `forget_memory` is offered in every memories-mode turn. Full-history conversations are
   offered neither memory tool. The policy's Memory bullets are always in the instructions.
 - R1: a turn that called `forget_memory` successfully (any count, none included) cuts this
@@ -57,6 +58,7 @@ from tests.integration.agent.memory_helpers import (
 
 POLICY_FILE = Path(__file__).resolve().parents[3] / "docs" / "policy.md"
 SECTION = "Notes from past conversations"
+NO_NOTES_LINE = "No saved notes were found for this customer when this turn started."
 PUNE = "The customer lives in Pune."
 EMAIL = "The customer prefers email."
 EMAIL_QUESTION = "How will you contact me about my email updates?"
@@ -139,21 +141,24 @@ def test_without_notes_the_instructions_keep_the_policy_memory_bullets(
         assert bullet in instructions, bullet
 
 
-def test_without_notes_a_later_turn_still_leaves_search_memory_out(
+def test_a_memory_saved_after_the_first_turn_offers_search_memory_on_the_next(
     agent_client: TestClient, agent_migrated_engine: Engine, scripted_model: ScriptedModel
 ) -> None:
     scripted_model.extend([text_reply("Hello."), text_reply("Sure.")])
     conversation_id = start(agent_client, 1)
     turn(agent_client, conversation_id, "Hi")
-    # Saved after the first turn chose no notes: it must not join this conversation.
+    # Saved after the first turn chose no notes. Review fix T6: what is offered follows
+    # whether the customer has a memory when each turn starts, so search_memory and the
+    # section now come; the block, chosen once on the first turn, stays empty.
     seed_memory(agent_migrated_engine, 1, EMAIL)
 
     turn(agent_client, conversation_id, EMAIL_QUESTION)
 
     second = turn_requests(scripted_model)[1]
-    assert "search_memory" not in _tool_names(second)
-    assert "forget_memory" in _tool_names(second)
-    assert SECTION not in second.instructions
+    assert {"search_memory", "forget_memory"} <= set(_tool_names(second))
+    assert SECTION in second.instructions
+    assert NO_NOTES_LINE not in second.instructions
+    assert not first_item_content(second).startswith(MEMORY_BLOCK_HEADER)
 
 
 def test_with_notes_the_turn_offers_both_memory_tools_and_the_section(
@@ -201,12 +206,14 @@ def test_with_notes_every_turn_keeps_both_tools_and_the_section(
     assert SECTION in second.instructions
 
 
-def test_memories_that_cannot_be_recalled_leave_search_memory_out(
+def test_memories_that_cannot_be_recalled_still_offer_search_memory_and_the_section(
     agent_client_factory: AgentClientFactory,
     fake_store: FakeStore,
     agent_migrated_engine: Engine,
     scripted_model: ScriptedModel,
 ) -> None:
+    # Review fix T6: the customer has a memory, so the turn must not claim there are none;
+    # search_memory and the section are offered even though recall failed.
     seed_memory(agent_migrated_engine, 1, EMAIL)
     client = agent_client_factory(fake_store.transport, embedder=FailingEmbedder(permanent()))
     scripted_model.extend([text_reply("Hello.")])
@@ -215,8 +222,10 @@ def test_memories_that_cannot_be_recalled_leave_search_memory_out(
     turn(client, conversation_id, EMAIL_QUESTION)
 
     [request] = turn_requests(scripted_model)
-    assert "search_memory" not in _tool_names(request)
-    assert SECTION not in request.instructions
+    assert {"search_memory", "forget_memory"} <= set(_tool_names(request))
+    assert SECTION in request.instructions
+    assert NO_NOTES_LINE not in request.instructions
+    assert not first_item_content(request).startswith(MEMORY_BLOCK_HEADER)
 
 
 def test_a_full_history_conversation_is_offered_no_memory_tool(

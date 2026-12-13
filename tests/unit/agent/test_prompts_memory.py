@@ -152,3 +152,20 @@ def test_prompt_names_both_memory_tools() -> None:
 
 def test_prompt_says_what_to_do_when_notes_cannot_be_read() -> None:
     assert "memory_unavailable" in _with_notes()
+
+
+# Review fix T6: the no-notes line says when it was true
+
+
+NO_NOTES_LINE = "No saved notes were found for this customer when this turn started."
+
+
+def test_instructions_without_notes_say_none_were_found_when_the_turn_started() -> None:
+    instructions = build_instructions(TODAY)
+
+    assert NO_NOTES_LINE in instructions
+    assert "Saved notes about this customer: none." not in instructions
+
+
+def test_instructions_with_notes_do_not_say_none_were_found() -> None:
+    assert NO_NOTES_LINE not in _with_notes()
