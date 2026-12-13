@@ -20,9 +20,10 @@ ESCALATED_CONTEXT = (
     "This conversation has been escalated: a person is reviewing the case, and refunds and "
     "address changes are paused until they close it."
 )
-# The whole memory guidance of a conversation without notes, kept to one line because it
-# goes into every request; forget_memory's description says how to forget.
-NO_NOTES_CONTEXT = "Saved notes about this customer: none."
+# The whole memory guidance of a turn without notes, kept to one line because it goes into
+# every request; forget_memory's description says how to forget. It says when it was true:
+# a note saved during the conversation brings the notes section on the next turn instead.
+NO_NOTES_CONTEXT = "No saved notes were found for this customer when this turn started."
 
 
 @cache
@@ -44,9 +45,9 @@ def build_instructions(
     person has the case.
 
     The memory guidance matches the memory tools offered, and costs tokens only where it is
-    used: the notes section (for `search_memory` and `forget_memory`) only with a block of
-    notes, one context line without (only `forget_memory` is offered), and nothing when
-    neither tool is (memory off, or a full-history conversation).
+    used: the notes section (for `search_memory` and `forget_memory`) only when the
+    customer has notes, one context line without (only `forget_memory` is offered), and
+    nothing when neither tool is (memory off, or a full-history conversation).
     """
     parts = [system_prompt()]
     if memory_tools and with_notes:
