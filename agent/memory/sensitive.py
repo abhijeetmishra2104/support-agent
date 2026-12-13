@@ -14,7 +14,8 @@ store's own committing words as evidence.
 
 import re
 import unicodedata
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
+from itertools import accumulate
 
 from agent.memory.types import MemoryType
 
@@ -27,12 +28,20 @@ CARD_REMOVED = "[card number removed]"
 CARD_MIN_DIGITS = 13
 CARD_MAX_DIGITS = 19
 
-# Digit groups joined by one to four characters that are neither letters nor digits read as
-# one number: "4111 1111 1111 1111", "4111,1111,1111,1111", "4111 | 1111 | ...", "41 11 ...".
-# Card layouts are too many to list, so every layout counts, and only the Luhn check tells a
-# card from an order list. A Luhn-valid list of order numbers is the accepted false positive.
-_DIGIT_RUN = re.compile(r"\d+(?:[\W_]{1,4}\d+)*")
+# Digit groups joined by one to five characters that are not digits, letters included, read
+# as one number: "4111 1111 1111 1111", "4111,1111,...", "4111 x 1111 ...", "4111 and 1111".
+# Card layouts are too many to list, so every layout counts. A join is a card when it holds
+# 13 to 19 digits, passes the Luhn check and starts with 2 to 6, the first digits of the
+# major networks (Mastercard 2 and 5, Amex 3, Visa 4, Discover 6); the store's order ids
+# start with 6 or 7, so a Luhn-valid list of them is the accepted false positive. Groups
+# split across two transcript lines are not joined.
+_DIGIT_RUN = re.compile(r"\d+(?:\D{1,5}\d+)*")
 _DIGIT_GROUP = re.compile(r"\d+")
+_NETWORK_FIRST_DIGITS = frozenset("23456")
+# Groups of one digit or more, so a card is never made of more groups than it has digits.
+MAX_CARD_GROUPS = 19
+# Luhn's doubled digit, with 9 taken off when the double is over 9.
+_DOUBLED = (0, 2, 4, 6, 8, 1, 3, 5, 7, 9)
 
 _PAYMENT_OR_PASSWORD_TERMS = (
     r"card\s+numbers?",
@@ -244,12 +253,12 @@ def luhn_ok(digits: str) -> bool:
 
 
 def redact_transcript(text: str) -> str:
-    """`text` with every run of digit groups that holds a Luhn-valid card number replaced,
-    before any model reads it.
+    """`text` with every run of digit groups that holds a card number replaced, before any
+    model reads it. The caller passes the normalised text (`normalise`), so superscript,
+    circled and full-width digits are plain digits and invisible characters are gone.
 
-    Only runs holding a Luhn-valid number are replaced so that order references and
-    tracking numbers stay readable. The whole run goes, so no digits of the card are left
-    beside the marker.
+    Only runs holding a card are replaced so that order references and tracking numbers
+    stay readable. The whole run goes, so no digits of the card are left beside the marker.
     """
     return _DIGIT_RUN.sub(_redact_if_card, text)
 
@@ -259,27 +268,57 @@ def _redact_if_card(match: re.Match[str]) -> str:
 
 
 def _holds_card(run: str) -> bool:
-    return any(map(luhn_ok, _joined_numbers(run)))
-
-
-def _joined_numbers(run: str) -> Iterator[str]:
-    """Every number of 13 to 19 digits that neighbouring groups of the run make together,
-    as ASCII digits. Every starting group is tried, so a card after an order number in the
-    same run ("1001 4111 1111 1111 1111") is still found."""
+    """Whether neighbouring digit groups of the run make a card number together. Every
+    starting group is tried, so a card after an order number in the same run ("1001 4111
+    1111 1111 1111") is still found, and each start looks at most MAX_CARD_GROUPS groups
+    ahead, so a run of a hundred thousand groups takes linear time."""
     groups = [_ascii_digits(group) for group in _DIGIT_GROUP.findall(run)]
-    for start in range(len(groups)):
-        joined = ""
-        for group in groups[start:]:
-            joined += group
-            if len(joined) > CARD_MAX_DIGITS:
+    digits = "".join(groups)
+    ends = list(accumulate(map(len, groups), initial=0))
+    sums: _LuhnSums | None = None
+    for start, first in enumerate(ends[:-1]):
+        if digits[first] not in _NETWORK_FIRST_DIGITS:
+            continue
+        for end in ends[start + 1 : start + 1 + MAX_CARD_GROUPS]:
+            if end - first > CARD_MAX_DIGITS:
                 break
-            if len(joined) >= CARD_MIN_DIGITS:
-                yield joined
+            if end - first < CARD_MIN_DIGITS:
+                continue
+            sums = sums or _LuhnSums(digits)
+            if sums.valid(first, end):
+                return True
+    return False
+
+
+class _LuhnSums:
+    """Prefix sums that give the Luhn check of any slice of `digits` in constant time.
+
+    Luhn doubles every second digit counted from the right end, so whether digit k is
+    doubled depends only on whether k and the slice's last index have the same parity:
+    the sums are kept separately for even and odd positions, plain and doubled.
+    """
+
+    def __init__(self, digits: str) -> None:
+        self._plain = ([0], [0])
+        self._doubled = ([0], [0])
+        for index, char in enumerate(digits):
+            value = int(char)
+            for parity in (0, 1):
+                hit = index % 2 == parity
+                self._plain[parity].append(self._plain[parity][-1] + (value if hit else 0))
+                doubled = _DOUBLED[value] if hit else 0
+                self._doubled[parity].append(self._doubled[parity][-1] + doubled)
+
+    def valid(self, start: int, end: int) -> bool:
+        kept = (end - 1) % 2
+        plain = self._plain[kept][end] - self._plain[kept][start]
+        doubled = self._doubled[1 - kept][end] - self._doubled[1 - kept][start]
+        return (plain + doubled) % 10 == 0
 
 
 def _is_card_like(text: str) -> bool:
-    """Whether `text` holds a Luhn-valid number in any layout, or any unbroken run of 13
-    digits or more, Luhn-valid or not: a card may hide inside a longer number."""
+    """Whether `text` holds a card number in any layout, or any unbroken run of 13 digits
+    or more, whatever its checksum: a card may hide inside a longer number."""
     if any(len(group) >= CARD_MIN_DIGITS for group in _DIGIT_GROUP.findall(text)):
         return True
     return any(_holds_card(match.group()) for match in _DIGIT_RUN.finditer(text))

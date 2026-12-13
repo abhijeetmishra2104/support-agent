@@ -182,13 +182,17 @@ def extraction_request(lines: Sequence[TranscriptLine]) -> ModelRequest:
 
 
 def fit_transcript(lines: Sequence[TranscriptLine]) -> list[dict[str, str]]:
-    """The lines to send, redacted, in order: the first customer line plus the newest
+    """The lines to send, normalised and redacted, in order: the first customer line plus the newest
     lines, at most MAX_TRANSCRIPT_LINES lines and MAX_TRANSCRIPT_CHARS characters of text.
 
     The first customer line is always kept, even when it alone is over the budget; a
     newer line that does not fit stops the walk back, so no gap opens among the newest.
     """
-    entries = [{"speaker": line.speaker, "text": redact_transcript(line.text)} for line in lines]
+    # Redacted on the normalised text, so a card in look-alike digits or split by invisible
+    # characters is caught; the model reads the same normalised text.
+    entries = [
+        {"speaker": line.speaker, "text": redact_transcript(normalise(line.text))} for line in lines
+    ]
     first = next((i for i, e in enumerate(entries) if e["speaker"] == "customer"), None)
     budget = MAX_TRANSCRIPT_CHARS - (len(entries[first]["text"]) if first is not None else 0)
     room = MAX_TRANSCRIPT_LINES - (1 if first is not None else 0)
