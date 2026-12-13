@@ -26,6 +26,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from agent.config import AgentSettings
 from agent.conversations import (
+    IDLE_BATCH,
+    IDLE_MINUTES,
     ConversationEnded,
     ConversationNotFound,
     DbTurnRecorder,
@@ -82,8 +84,6 @@ logger = logging.getLogger(__name__)
 
 # How many saved notes go into the block at the start of a conversation.
 CONTEXT_MEMORY_LIMIT = 5
-IDLE_MINUTES = 30
-IDLE_BATCH = 5
 # Each replayed past conversation gets the same budget as memory extraction reads, so the
 # full-history side of the comparison never sends the model more than the memory side saw.
 HISTORY_MAX_LINES = 40
@@ -246,15 +246,23 @@ class AgentService:
             context_notes=context_notes,
         )
 
-    def end_conversation(self, conversation_id: int, reason: EndReason = "requested") -> EndResult:
-        """End the conversation and extract memories from it, once.
+    def end_conversation(self, conversation_id: int) -> EndResult:
+        """End the conversation at the customer's request and extract memories from it,
+        once.
 
         Ending again reports the first end and extracts nothing. A failed extraction is
         reported as "failed"; the conversation stays ended either way.
         Raises ConversationNotFound.
         """
+        result = self._end(conversation_id, "requested", IDLE_MINUTES)
+        assert result is not None  # only an idle end can find the conversation still open
+        return result
+
+    def _end(self, conversation_id: int, reason: EndReason, idle_minutes: int) -> EndResult | None:
+        """End and extract, as end_conversation; None when an idle end finds the
+        conversation written to since it was found idle, so it stays open."""
         with self.sessions.begin() as session:
-            ended = mark_ended(session, conversation_id, reason)
+            ended = mark_ended(session, conversation_id, reason, idle_minutes=idle_minutes)
             if ended is None:
                 return self._already_ended(session, conversation_id)
             # Nothing said before memories were last forgotten: it may repeat the facts.
@@ -301,7 +309,9 @@ class AgentService:
         results: list[EndResult] = []
         for conversation_id in ids:
             try:
-                results.append(self.end_conversation(conversation_id, "idle"))
+                result = self._end(conversation_id, "idle", minutes)
+                if result is not None:
+                    results.append(result)
             except Exception:
                 logger.exception("idle end failed conversation_id=%d", conversation_id)
         return results
@@ -358,11 +368,13 @@ class AgentService:
                 models=usage_by_model(session, conversation_id),
             )
 
-    def _already_ended(self, session: Session, conversation_id: int) -> EndResult:
+    def _already_ended(self, session: Session, conversation_id: int) -> EndResult | None:
         conversation = get_conversation(session, conversation_id)
         if conversation is None:
             raise ConversationNotFound()
-        assert conversation.ended_at is not None and conversation.end_reason is not None
+        if conversation.ended_at is None:
+            return None  # an idle end that found it active again
+        assert conversation.end_reason is not None
         return EndResult(
             conversation_id=conversation_id,
             ended_at=conversation.ended_at,

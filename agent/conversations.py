@@ -23,6 +23,12 @@ EndReason = Literal["requested", "idle"]
 # One stored item as the transcript reads it: (id, kind, item, created_at).
 StoredItem = tuple[int, str, dict[str, Any], datetime]
 
+# A conversation with no message for this long is ended by the idle sweep, which ends at
+# most IDLE_BATCH of them per pass. The one source for both: the sweeper and the service
+# read them from here.
+IDLE_MINUTES = 30
+IDLE_BATCH = 5
+
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
 _TRANSCRIPT_KINDS = frozenset({"user", "assistant", "tool_call", "tool_result", "handoff"})
@@ -194,17 +200,27 @@ def _message_text(item: dict[str, Any]) -> str:
 # The end of a conversation, and what the memory system reads from it
 
 
-def mark_ended(session: Session, conversation_id: int, reason: EndReason) -> Conversation | None:
+def mark_ended(
+    session: Session,
+    conversation_id: int,
+    reason: EndReason,
+    *,
+    idle_minutes: int = IDLE_MINUTES,
+) -> Conversation | None:
     """End the conversation, if it is still open: the conversation, or None when it does
-    not exist or has already ended.
+    not exist, has already ended or, for an idle end, is no longer idle.
 
     One conditional UPDATE, so of two concurrent ends exactly one gets the row back: the
     second waits for the first's row lock, then finds `ended_at` set. Only that winner may
-    go on to extract memories.
+    go on to extract memories. An idle end checks idleness in the same UPDATE: the sweep
+    read the id a moment ago, and the customer may have written since.
     """
+    conditions = [Conversation.id == conversation_id, Conversation.ended_at.is_(None)]
+    if reason == "idle":
+        conditions.append(_idle_for(idle_minutes))
     query = (
         update(Conversation)
-        .where(Conversation.id == conversation_id, Conversation.ended_at.is_(None))
+        .where(*conditions)
         .values(ended_at=func.now(), end_reason=reason)
         .returning(Conversation)
     )
@@ -216,22 +232,27 @@ def idle_conversation_ids(session: Session, minutes: int, limit: int) -> list[in
 
     A conversation with no messages counts from when it started.
     """
+    query = (
+        select(Conversation.id)
+        .where(Conversation.ended_at.is_(None), _idle_for(minutes))
+        .order_by(_last_activity(), Conversation.id)
+        .limit(limit)
+    )
+    return list(session.scalars(query))
+
+
+def _last_activity() -> ColumnElement[datetime]:
+    """When the conversation last had a message, or when it started if it has none."""
     last_message = (
         select(func.max(Message.created_at))
         .where(Message.conversation_id == Conversation.id)
         .scalar_subquery()
     )
-    last_activity = func.coalesce(last_message, Conversation.created_at)
-    query = (
-        select(Conversation.id)
-        .where(
-            Conversation.ended_at.is_(None),
-            last_activity < func.now() - timedelta(minutes=minutes),
-        )
-        .order_by(last_activity, Conversation.id)
-        .limit(limit)
-    )
-    return list(session.scalars(query))
+    return func.coalesce(last_message, Conversation.created_at)
+
+
+def _idle_for(minutes: int) -> ColumnElement[bool]:
+    return _last_activity() < func.now() - timedelta(minutes=minutes)
 
 
 def transcript_lines(

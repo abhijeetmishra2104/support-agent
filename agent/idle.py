@@ -10,11 +10,11 @@ import logging
 import threading
 from typing import Protocol
 
+from agent.conversations import IDLE_BATCH, IDLE_MINUTES
+
 logger = logging.getLogger(__name__)
 
 INTERVAL_SECONDS = 60.0
-IDLE_MINUTES = 30
-BATCH = 5
 # How long shutdown waits for a sweep in progress; the thread is a daemon, so the process
 # can still exit if an extraction call is slow.
 STOP_TIMEOUT_SECONDS = 5.0
@@ -31,7 +31,7 @@ class IdleSweeper:
         *,
         interval_seconds: float = INTERVAL_SECONDS,
         idle_minutes: int = IDLE_MINUTES,
-        batch: int = BATCH,
+        batch: int = IDLE_BATCH,
     ) -> None:
         self._service = service
         self._interval = interval_seconds
