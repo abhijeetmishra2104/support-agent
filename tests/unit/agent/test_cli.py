@@ -1,11 +1,14 @@
 """The terminal chat: rendering of steps, the chat loop and its arguments."""
 
+import io
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
+import agent.cli
 from agent.cli import chat, main, render_event
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.service import AgentService
@@ -20,6 +23,7 @@ class StubService:
         self.events = events
         self.started: list[int] = []
         self.sent: list[tuple[int, str]] = []
+        self.ended: list[int] = []
 
     def start_conversation(self, customer_id: int) -> SimpleNamespace:
         self.started.append(customer_id)
@@ -28,6 +32,18 @@ class StubService:
     def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
         self.sent.append((conversation_id, text))
         return iter(self.events)
+
+    def end_conversation(self, conversation_id: int) -> SimpleNamespace:
+        # Feature 06: ending a conversation extracts memories from it.
+        self.ended.append(conversation_id)
+        return SimpleNamespace(
+            conversation_id=conversation_id,
+            ended_at=datetime(2026, 12, 13, 12, 0, tzinfo=UTC),
+            reason="requested",
+            already_ended=False,
+            extraction="ok",
+            memories=[],
+        )
 
 
 def _reader(*lines: str) -> Callable[[str], str]:
@@ -183,3 +199,78 @@ def test_chat_never_writes_an_escape_sequence() -> None:
     chat(cast(AgentService, service), 1, read_line=_reader("Orders?"), write=written.append)
 
     assert written[1:] == ["[tool] list_orders {}", "Shipped."]
+
+
+# Feature 06: leaving the chat ends its conversation, so memories are saved from it
+
+
+def test_chat_returns_its_conversation_id_on_exit() -> None:
+    service = StubService([])
+
+    conversation_id = chat(
+        cast(AgentService, service), 1, read_line=_reader("exit"), write=lambda _: None
+    )
+
+    assert conversation_id == CONVERSATION_ID
+
+
+def test_chat_returns_its_conversation_id_on_end_of_input() -> None:
+    service = StubService([])
+
+    conversation_id = chat(
+        cast(AgentService, service), 1, read_line=_reader(), write=lambda _: None
+    )
+
+    assert conversation_id == CONVERSATION_ID
+
+
+def test_chat_itself_does_not_end_the_conversation() -> None:
+    service = StubService([])
+
+    chat(cast(AgentService, service), 1, read_line=_reader("exit"), write=lambda _: None)
+
+    assert service.ended == []
+
+
+def _main_with_input(monkeypatch: pytest.MonkeyPatch, service: StubService, typed: str) -> int:
+    """Run main() against `service`, with `typed` as everything the terminal sends."""
+    monkeypatch.setattr(agent.cli, "load_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(agent.cli, "build_service", lambda _settings: service)
+    monkeypatch.setattr("sys.stdin", io.StringIO(typed))
+    return main(["--customer", "1"])
+
+
+@pytest.mark.parametrize("typed", ["exit\n", ""], ids=["exit", "end-of-input"])
+def test_leaving_the_chat_ends_its_conversation_once(
+    monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    service = StubService([])
+
+    code = _main_with_input(monkeypatch, service, typed)
+
+    assert code == 0
+    assert service.started == [1]
+    assert service.ended == [CONVERSATION_ID]
+
+
+@pytest.mark.parametrize("typed", ["exit\n", ""], ids=["exit", "end-of-input"])
+def test_leaving_the_chat_prints_that_the_conversation_ended(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], typed: str
+) -> None:
+    _main_with_input(monkeypatch, StubService([]), typed)
+
+    last_line = capsys.readouterr().out.strip().splitlines()[-1]
+    assert str(CONVERSATION_ID) in last_line
+    assert "ended" in last_line.lower()
+
+
+def test_messages_are_sent_before_the_conversation_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StubService([ReplyEvent(text="It shipped.", outcome="answered")])
+
+    code = _main_with_input(monkeypatch, service, "Where is my order?\nexit\n")
+
+    assert code == 0
+    assert service.sent == [(CONVERSATION_ID, "Where is my order?")]
+    assert service.ended == [CONVERSATION_ID]
