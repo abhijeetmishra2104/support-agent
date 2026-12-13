@@ -17,7 +17,7 @@ the agent said.
 
 import re
 from collections.abc import Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from agent.memory.sensitive import normalise, quote_rejection_reason, sweeps
 from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
@@ -26,6 +26,7 @@ TOLD = 'The store told the customer: "{sentence}"'
 MIN_WORDS = 4
 UNSUPPORTED = "unsupported_promise"
 AMOUNT_OVER_LIMIT = "amount_over_limit"
+UNCLEAR_AMOUNT = "unclear_amount"
 
 # A sentence ends at ".", "!" or "?" followed by a space, so "$100.00" and "60805." stay
 # whole. Abbreviations split falsely ("No. 60805", "e.g. we will", "5 p.m. we will", "Mr.
@@ -41,9 +42,22 @@ _NEGATION = re.compile(r"\b(?:not|no|never|nobody|cannot|unable|unfortunately|no
 # A condition, a question or someone else's words: "If it is lost, we will ...", "You
 # asked whether we will ...", "My colleague said we will ...", "I can confirm that ...".
 _REPORTED = re.compile(r"\b(?:if|whether|asked|said|says|that|no\s+one|nobody)\b")
-# "$900", "$1,250.50", "900 dollars", "USD 900".
-_AMOUNT = re.compile(
-    r"(?:\$|\busd\s*)\s*(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s*(?:dollars?|usd)\b",
+# Money is checked against the refund limit only in these plain forms: "$95", "$95.50",
+# "$1,250", "95 dollars", "USD 95", "US$ 95". A number running on ("$1 200", "$9OO",
+# "1.200 dollars") is not plain.
+_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?"
+_PLAIN_AMOUNT = re.compile(
+    rf"(?<![\w$.,])(?:US\$|USD|\$)\s?(?P<prefixed>{_NUMBER})(?![\w$]|[.,]\d|\s\d)"
+    rf"|(?<![\w$.,])(?P<counted>{_NUMBER})\s+dollars?\b",
+    re.IGNORECASE,
+)
+# Any other mention of money, once the plain amounts are taken out: another currency,
+# a stray "$", words for amounts, or a "k" after a number ("5k"). Its value cannot be
+# checked, so the promise goes.
+_OTHER_MONEY = re.compile(
+    r"[$\u00a2\u00a3\u00a5\u20ac]|\d\s?k\b"
+    r"|\b(?:usd|eur|euros?|gbp|pounds?|quid|bucks|dollars?|cents?|hundreds?|thousands?"
+    r"|grand|millions?)\b",
     re.IGNORECASE,
 )
 
@@ -61,8 +75,8 @@ def quoted_promise(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str 
     reason = quote_rejection_reason(told)
     if reason is None and sweeps(told):
         reason = UNSUPPORTED
-    if reason is None and _over_refund_limit(told):
-        reason = AMOUNT_OVER_LIMIT
+    if reason is None:
+        reason = _amount_reason(told)
     return ("", reason) if reason else (told, None)
 
 
@@ -107,16 +121,15 @@ def _states_plainly(line: str) -> bool:
     return _NEGATION.search(words) is None and _REPORTED.search(words) is None
 
 
-def _over_refund_limit(text: str) -> bool:
-    """Whether `text` names a dollar amount above what the agent may refund on its own.
+def _amount_reason(text: str) -> str | None:
+    """AMOUNT_OVER_LIMIT when `text` names a plain dollar amount above what the agent may
+    refund on its own, UNCLEAR_AMOUNT when it names money in any other form; None otherwise.
     The policy enforces the limit on every refund anyway; this keeps a note from holding
     out a larger one."""
-    for match in _AMOUNT.finditer(text):
-        number = (match.group(1) or match.group(2)).replace(",", "")
-        try:
-            cents = Decimal(number) * 100
-        except InvalidOperation:
-            continue
-        if cents > AGENT_REFUND_LIMIT_CENTS:
-            return True
-    return False
+    for match in _PLAIN_AMOUNT.finditer(text):
+        number = (match.group("prefixed") or match.group("counted")).replace(",", "")
+        if Decimal(number) * 100 > AGENT_REFUND_LIMIT_CENTS:
+            return AMOUNT_OVER_LIMIT
+    if _OTHER_MONEY.search(_PLAIN_AMOUNT.sub(" ", text)):
+        return UNCLEAR_AMOUNT
+    return None
