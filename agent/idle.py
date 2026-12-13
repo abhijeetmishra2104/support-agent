@@ -38,14 +38,22 @@ class IdleSweeper:
         self._idle_minutes = idle_minutes
         self._batch = batch
         self._stopping = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="idle-sweeper", daemon=True)
+        self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        """Start sweeping. A thread runs only once, so each start makes a new one; that is
+        what lets a stopped sweeper (an app restarted in the same process) start again."""
+        if self._thread is not None and self._thread.is_alive() and not self._stopping.is_set():
+            return  # already running
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, args=(self._stopping,), name="idle-sweeper", daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> None:
         self._stopping.set()
-        if self._thread.is_alive():
+        if self._thread is not None and self._thread.is_alive():
             self._thread.join(STOP_TIMEOUT_SECONDS)
 
     def sweep(self) -> None:
@@ -55,7 +63,9 @@ class IdleSweeper:
         except Exception:
             logger.exception("idle sweep failed")
 
-    def _run(self) -> None:
-        # wait() returns True as soon as stop() is called, so shutdown never waits a minute.
-        while not self._stopping.wait(self._interval):
+    def _run(self, stopping: threading.Event) -> None:
+        # Each thread watches its own event, so a thread that outlived the join in stop()
+        # still ends after a new start(). wait() returns True as soon as stop() is called,
+        # so shutdown never waits a full interval.
+        while not stopping.wait(self._interval):
             self.sweep()
