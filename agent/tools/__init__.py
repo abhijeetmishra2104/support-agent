@@ -24,6 +24,7 @@ from agent.tools.base import (
     ToolResult,
 )
 from agent.tools.customers import GET_CUSTOMER
+from agent.tools.memory import FORGET_MEMORY, SEARCH_MEMORY
 from agent.tools.orders import GET_ORDER, LIST_ORDERS
 from agent.tools.refunds import CREATE_REFUND
 from agent.tools.tickets import ESCALATE_TO_HUMAN
@@ -37,6 +38,8 @@ TOOLS: tuple[Tool, ...] = (
     CREATE_REFUND,
     CHANGE_SHIPPING_ADDRESS,
     ESCALATE_TO_HUMAN,
+    SEARCH_MEMORY,
+    FORGET_MEMORY,
 )
 # Real arguments are a few dozen characters; the cap keeps a runaway model from making us
 # parse megabytes.
