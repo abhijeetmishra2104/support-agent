@@ -3,6 +3,8 @@ store tickets each conversation opened.
 
 Customer and ticket ids point at the store, which lives in another database and is reached
 only over HTTP, so `customer_id` and `ticket_id` are plain integers with no foreign key.
+
+The `memories` table shares this `Base` but its model lives in `agent/memory/models.py`.
 """
 
 from datetime import datetime
@@ -13,13 +15,14 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     MetaData,
     SmallInteger,
     String,
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # The same convention as the store's models, so the hand-written migration and these
@@ -46,8 +49,14 @@ MESSAGE_KINDS = (
     "handoff",
 )
 MODEL_CALL_STATUSES = ("ok", "error")
-# What a model call was for: a step of the agent loop, or the summary written on handoff.
-MODEL_CALL_PURPOSES = ("turn", "handoff")
+# What a model call was for: a step of the agent loop, the summary written on handoff,
+# memory extraction and its add-update-skip decisions, or embedding memory text.
+MODEL_CALL_PURPOSES = ("turn", "handoff", "memory", "embedding")
+# Why a conversation ended. "migrated" marks conversations that existed before endings did.
+CONVERSATION_END_REASONS = ("requested", "idle", "migrated")
+# What a conversation gets from the past: saved memories, or the full earlier transcripts
+# (the eval comparison).
+MEMORY_MODES = ("memories", "full_history")
 
 
 class Base(DeclarativeBase):
@@ -55,13 +64,31 @@ class Base(DeclarativeBase):
 
 
 class Conversation(Base):
+    """A conversation is open until `ended_at` is set; it ends once and is never reopened."""
+
     __tablename__ = "conversations"
-    __table_args__ = (CheckConstraint("customer_id > 0", name="customer_id_positive"),)
+    __table_args__ = (
+        CheckConstraint("customer_id > 0", name="customer_id_positive"),
+        CheckConstraint(f"end_reason IN {CONVERSATION_END_REASONS}", name="end_reason"),
+        # Ended exactly when there is a reason, so neither can be set without the other.
+        CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="ended"),
+        CheckConstraint(f"memory_mode IN {MEMORY_MODES}", name="memory_mode"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_id: Mapped[int] = mapped_column(index=True)
     # Timestamps come from Postgres so every row shares one clock.
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(16))
+    memory_mode: Mapped[str] = mapped_column(String(16), server_default="memories")
+    # The memories chosen for the context block on the first message. NULL means not chosen
+    # yet; an empty list means chosen, and there were none.
+    context_memory_ids: Mapped[list[int] | None] = mapped_column(ARRAY(Integer))
+    # In full_history mode, the earlier conversations whose transcripts are replayed.
+    history_conversation_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(Integer), server_default=text("'{}'")
+    )
 
 
 class Message(Base):
