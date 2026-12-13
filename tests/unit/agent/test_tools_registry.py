@@ -19,6 +19,9 @@ TOOL_NAMES = (
     "create_refund",
     "change_shipping_address",
     "escalate_to_human",
+    # Feature 06: the memory tools, after the escalation tool.
+    "search_memory",
+    "forget_memory",
 )
 INTERNAL_DETAIL = "pool exhausted at 0x7f3a internal"
 
@@ -33,7 +36,7 @@ def _padded_arguments(length: int) -> str:
 # Definitions
 
 
-def test_tools_are_the_three_lookups_then_refund_address_and_escalation() -> None:
+def test_tools_are_the_lookups_then_refund_address_escalation_and_memory() -> None:
     assert [d["name"] for d in tool_definitions()] == list(TOOL_NAMES)
 
 

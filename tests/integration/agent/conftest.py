@@ -8,16 +8,21 @@ lock also serialises runs on this database.
 
 Agent modules that this feature adds are imported inside the fixtures: a conftest that
 fails to import would stop the whole run, not just the agent tests.
+
+Since feature 06 the service is built with memory: a `Memories` over the same scripted
+model (extraction and add/update/skip decisions reuse the agent's model) and a hashing
+embedder that never calls a model. Tests that need another embedder build their client
+with `embedder=`.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import httpx2
 import pytest
@@ -33,6 +38,7 @@ from tests.agent_fakes import (
     FAKE_MODEL,
     STORE_BASE_URL,
     FakeStore,
+    HashingEmbedder,
     RecordingSleep,
     ScriptedModel,
     StepClock,
@@ -42,15 +48,23 @@ from tests.agent_fakes import (
 from tests.integration.databases import ensure_database_exists, make_alembic_config
 
 if TYPE_CHECKING:
+    from agent.llm import EmbeddingClient, ModelCallRecord
+    from agent.memory import Memories
     from agent.service import AgentService
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AGENT_ALEMBIC_INI = REPO_ROOT / "agent" / "alembic.ini"
 DEFAULT_AGENT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/agent_test"
-AGENT_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls", "conversation_tickets")
+AGENT_TABLES: tuple[str, ...] = (
+    "conversations",
+    "messages",
+    "model_calls",
+    "conversation_tickets",
+    "memories",
+)
 # conversation_tickets references conversations, so CASCADE empties it and restarts its ids
 # along with the tables named here.
-TRUNCATED_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls")
+TRUNCATED_TABLES: tuple[str, ...] = ("conversations", "messages", "model_calls", "memories")
 TODAY = date(2026, 12, 11)
 # The agent app only answers requests for its own host names.
 AGENT_BASE_URL = "http://localhost"
@@ -84,7 +98,16 @@ def clean_agent_db(agent_migrated_engine: Engine) -> None:
     with agent_migrated_engine.begin() as connection:
         # A leaked open transaction would make TRUNCATE wait forever; fail fast instead.
         connection.execute(text("SET LOCAL lock_timeout = '5s'"))
-        connection.execute(text(f"TRUNCATE {', '.join(TRUNCATED_TABLES)} RESTART IDENTITY CASCADE"))
+        # Only tables the migrations made: a table named here before its migration exists
+        # must fail the tests about it, not every agent test. test_agent_migrations checks
+        # that every table is created.
+        existing = set(
+            connection.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            ).scalars()
+        )
+        tables = [table for table in TRUNCATED_TABLES if table in existing]
+        connection.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture(scope="session")
@@ -126,9 +149,52 @@ def model_sleep() -> RecordingSleep:
     return RecordingSleep()
 
 
+@pytest.fixture
+def hashing_embedder() -> HashingEmbedder:
+    """The embedding client the service and `agent_memories` use unless a test picks another."""
+    return HashingEmbedder()
+
+
+def database_call_recorder(
+    sessions: sessionmaker[Session],
+) -> Callable[[int, ModelCallRecord, Literal["memory", "embedding"]], None]:
+    """Saves memory and embedding calls in `model_calls` under the conversation they serve."""
+    from agent.conversations import DbTurnRecorder
+
+    def record(
+        conversation_id: int, record: ModelCallRecord, purpose: Literal["memory", "embedding"]
+    ) -> None:
+        DbTurnRecorder(sessions, conversation_id).add_model_call(record, purpose)
+
+    return record
+
+
+def build_memories(
+    sessions: sessionmaker[Session],
+    model: ScriptedModel,
+    embedding_client: EmbeddingClient,
+    sleep: RecordingSleep,
+) -> Memories:
+    from agent.memory import Memories
+    from agent.memory.embeddings import Embedder
+
+    return Memories(
+        sessions=sessions,
+        model=model,
+        embedder=Embedder(embedding_client),
+        record_call=database_call_recorder(sessions),
+        sleep=sleep,
+        clock=StepClock(),
+    )
+
+
 class AgentClientFactory(Protocol):
     def __call__(
-        self, store_transport: httpx2.BaseTransport, *, raise_server_exceptions: bool = True
+        self,
+        store_transport: httpx2.BaseTransport,
+        *,
+        raise_server_exceptions: bool = True,
+        embedder: EmbeddingClient | None = None,
     ) -> TestClient: ...
 
 
@@ -137,9 +203,13 @@ def build_agent_service(
     model: ScriptedModel,
     store_transport: httpx2.BaseTransport,
     sleep: RecordingSleep,
+    embedder: EmbeddingClient | None = None,
 ) -> AgentService:
     from agent.service import AgentService
 
+    memories = build_memories(
+        sessions, model, embedder if embedder is not None else HashingEmbedder(), sleep
+    )
     return AgentService(
         sessions=sessions,
         model=model,
@@ -147,6 +217,32 @@ def build_agent_service(
         sleep=sleep,
         clock=StepClock(),
         today=lambda: TODAY,
+        memories=memories,
+    )
+
+
+@pytest.fixture
+def agent_memories(
+    agent_sessions: sessionmaker[Session],
+    scripted_model: ScriptedModel,
+    hashing_embedder: HashingEmbedder,
+    model_sleep: RecordingSleep,
+) -> Memories:
+    """The memory interface on its own, over the test database and the scripted model."""
+    return build_memories(agent_sessions, scripted_model, hashing_embedder, model_sleep)
+
+
+@pytest.fixture
+def agent_service(
+    agent_sessions: sessionmaker[Session],
+    scripted_model: ScriptedModel,
+    fake_store: FakeStore,
+    model_sleep: RecordingSleep,
+    hashing_embedder: HashingEmbedder,
+) -> AgentService:
+    """The service without the API, for what no route triggers, such as the idle sweep."""
+    return build_agent_service(
+        agent_sessions, scripted_model, fake_store.transport, model_sleep, hashing_embedder
     )
 
 
@@ -156,17 +252,25 @@ def agent_client_factory(
     agent_sessions: sessionmaker[Session],
     scripted_model: ScriptedModel,
     model_sleep: RecordingSleep,
+    hashing_embedder: HashingEmbedder,
 ) -> Iterator[AgentClientFactory]:
     """Builds agent API clients over a chosen store transport, closed after the test."""
     with ExitStack() as stack:
 
         def build(
-            store_transport: httpx2.BaseTransport, *, raise_server_exceptions: bool = True
+            store_transport: httpx2.BaseTransport,
+            *,
+            raise_server_exceptions: bool = True,
+            embedder: EmbeddingClient | None = None,
         ) -> TestClient:
             from agent.api import create_app
 
             service = build_agent_service(
-                agent_sessions, scripted_model, store_transport, model_sleep
+                agent_sessions,
+                scripted_model,
+                store_transport,
+                model_sleep,
+                embedder if embedder is not None else hashing_embedder,
             )
             app = create_app(agent_settings, service=service)
             client = TestClient(

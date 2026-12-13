@@ -1,6 +1,13 @@
-"""The agent database's schema comes only from the migrations in `agent/migrations/`."""
+"""The agent database's schema comes only from the migrations in `agent/migrations/`.
 
+Since feature 06 the `memories` table's model lives in `agent/memory/models.py`; it joins
+`Base.metadata` only once imported, so the tests that compare the database with the models
+import it first (the `memory_models` fixture).
+"""
+
+import importlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
@@ -9,12 +16,18 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import CheckConstraint, Connection, Engine, Integer, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from agent.models import Base
 from tests.integration.agent.conftest import AGENT_TABLES
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@pytest.fixture
+def memory_models() -> None:
+    """Register the memories table on Base.metadata, as agent/migrations/env.py does."""
+    importlib.import_module("agent.memory.models")
 
 
 def _table_names(engine: Engine) -> set[str]:
@@ -73,7 +86,9 @@ def _insert_model_call(connection: Connection, conversation_id: int, **overrides
     connection.execute(text(f"INSERT INTO model_calls ({columns}) VALUES ({placeholders})"), values)
 
 
-def test_agent_migrations_produce_exactly_the_models_schema(agent_migrated_engine: Engine) -> None:
+def test_agent_migrations_produce_exactly_the_models_schema(
+    agent_migrated_engine: Engine, memory_models: None
+) -> None:
     with agent_migrated_engine.connect() as connection:
         context = MigrationContext.configure(connection, opts={"compare_server_default": True})
         differences = compare_metadata(context, Base.metadata)
@@ -86,7 +101,9 @@ def test_agent_migrations_create_every_agent_table(agent_migrated_engine: Engine
 
 
 @pytest.mark.parametrize("table", AGENT_TABLES)
-def test_check_constraint_names_match_the_models(agent_migrated_engine: Engine, table: str) -> None:
+def test_check_constraint_names_match_the_models(
+    agent_migrated_engine: Engine, memory_models: None, table: str
+) -> None:
     in_database = {c["name"] for c in inspect(agent_migrated_engine).get_check_constraints(table)}
 
     assert in_database == {str(c.name) for c in _model_check_constraints(table)}
@@ -94,7 +111,7 @@ def test_check_constraint_names_match_the_models(agent_migrated_engine: Engine, 
 
 @pytest.mark.parametrize("table", AGENT_TABLES)
 def test_check_constraint_expressions_match_the_models(
-    agent_migrated_engine: Engine, table: str
+    agent_migrated_engine: Engine, memory_models: None, table: str
 ) -> None:
     connection = agent_migrated_engine.connect()
     try:
@@ -338,11 +355,11 @@ def test_database_rejects_an_unknown_model_call_purpose(
         _insert_model_call(connection, conversation_id, purpose=purpose)
 
 
-def test_downgrading_one_step_removes_the_handoff_schema_and_upgrade_restores_it(
+def test_downgrading_to_0001_removes_the_handoff_schema_and_upgrade_restores_it(
     agent_migrated_engine: Engine, agent_alembic_config: Config
 ) -> None:
     try:
-        command.downgrade(agent_alembic_config, "-1")
+        command.downgrade(agent_alembic_config, "0001")
         assert "conversation_tickets" not in _table_names(agent_migrated_engine)
         columns = {c["name"] for c in inspect(agent_migrated_engine).get_columns("model_calls")}
         assert "purpose" not in columns
@@ -350,3 +367,311 @@ def test_downgrading_one_step_removes_the_handoff_schema_and_upgrade_restores_it
         command.upgrade(agent_alembic_config, "head")
 
     assert _table_names(agent_migrated_engine) == set(AGENT_TABLES) | {"alembic_version"}
+
+
+# Feature 06: memories, and the end of a conversation
+
+
+def _columns(engine: Engine, table: str) -> dict[str, dict[str, Any]]:
+    return {c["name"]: dict(c) for c in inspect(engine).get_columns(table)}
+
+
+def _insert_memory(connection: Connection, **overrides: object) -> int:
+    values: dict[str, object] = {
+        "customer_id": 1,
+        "type": "preference",
+        "text": "The customer prefers email.",
+        "status": "active",
+        "superseded_by": None,
+    }
+    values.update(overrides)
+    memory_id: int = connection.execute(
+        text(
+            "INSERT INTO memories (customer_id, type, text, embedding, status, superseded_by)"
+            " VALUES (:customer_id, :type, :text,"
+            " CAST(array_fill(0.01, ARRAY[768]) AS vector), :status, :superseded_by)"
+            " RETURNING id"
+        ),
+        values,
+    ).scalar_one()
+    return memory_id
+
+
+def test_the_head_revision_is_0003(agent_alembic_config: Config) -> None:
+    scripts = ScriptDirectory.from_config(agent_alembic_config)
+
+    assert scripts.get_heads() == ["0003"]
+    revision = scripts.get_revision("0003")
+    assert revision is not None
+    assert revision.down_revision == "0002"
+
+
+def test_the_vector_extension_is_installed(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.connect() as connection:
+        installed = connection.execute(
+            text("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")
+        ).scalar_one()
+
+    assert installed == 1
+
+
+def test_memories_has_the_planned_columns(agent_migrated_engine: Engine) -> None:
+    columns = _columns(agent_migrated_engine, "memories")
+
+    assert set(columns) == {
+        "id",
+        "customer_id",
+        "type",
+        "text",
+        "embedding",
+        "source_conversation_id",
+        "status",
+        "superseded_by",
+        "created_at",
+    }
+    nullable = {name for name, column in columns.items() if column["nullable"]}
+    assert nullable == {"source_conversation_id", "superseded_by"}
+
+
+def test_memory_embeddings_have_768_dimensions(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.connect() as connection:
+        type_name = connection.execute(
+            text(
+                "SELECT format_type(atttypid, atttypmod) FROM pg_attribute"
+                " WHERE attrelid = 'memories'::regclass AND attname = 'embedding'"
+            )
+        ).scalar_one()
+
+    assert type_name == "vector(768)"
+
+
+def test_memories_are_indexed_by_customer_and_status_and_by_embedding(
+    agent_migrated_engine: Engine,
+) -> None:
+    with agent_migrated_engine.connect() as connection:
+        definitions = dict(
+            connection.execute(
+                text("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'memories'")
+            ).all()
+        )
+
+    assert "(customer_id, status)" in definitions["ix_memories_customer_id_status"]
+    embedding_index = definitions["ix_memories_embedding"].lower()
+    assert "using hnsw" in embedding_index
+    assert "vector_cosine_ops" in embedding_index
+
+
+def test_a_new_memory_is_active_and_timestamped(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO memories (customer_id, type, text, embedding) VALUES"
+                " (1, 'issue', 'The customer lives in Pune.',"
+                " CAST(array_fill(0.01, ARRAY[768]) AS vector))"
+            )
+        )
+        status, created_at = connection.execute(
+            text("SELECT status, created_at FROM memories")
+        ).one()
+
+    assert status == "active"
+    assert created_at is not None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"type": "permission"},
+        {"status": "deleted"},
+        {"customer_id": 0},
+        {"customer_id": -1},
+        {"text": ""},
+        {"text": "x" * 301},
+    ],
+    ids=["type", "status", "customer-zero", "customer-negative", "empty-text", "long-text"],
+)
+def test_database_rejects_an_impossible_memory(
+    agent_migrated_engine: Engine, overrides: dict[str, object]
+) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        _insert_memory(connection, **overrides)
+
+
+def test_a_memory_of_300_characters_is_accepted(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        _insert_memory(connection, text="x" * 300)
+
+
+def test_an_active_memory_cannot_point_to_a_replacement(agent_migrated_engine: Engine) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        newer = _insert_memory(connection)
+        _insert_memory(connection, status="active", superseded_by=newer)
+
+
+def test_a_superseded_memory_points_to_its_replacement(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        newer = _insert_memory(connection, text="The customer lives in Berlin.")
+        _insert_memory(connection, status="superseded", superseded_by=newer)
+
+
+def test_a_wrong_sized_embedding_is_rejected(agent_migrated_engine: Engine) -> None:
+    with pytest.raises(DBAPIError), agent_migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO memories (customer_id, type, text, embedding) VALUES"
+                " (1, 'issue', 'The customer lives in Pune.',"
+                " CAST(array_fill(0.01, ARRAY[767]) AS vector))"
+            )
+        )
+
+
+def test_deleting_a_conversation_keeps_its_memories_without_the_link(
+    agent_migrated_engine: Engine,
+) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        memory_id = _insert_memory(connection)
+        connection.execute(
+            text("UPDATE memories SET source_conversation_id = :c WHERE id = :m"),
+            {"c": conversation_id, "m": memory_id},
+        )
+        connection.execute(
+            text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id}
+        )
+        source = connection.execute(
+            text("SELECT source_conversation_id FROM memories WHERE id = :m"), {"m": memory_id}
+        ).scalar_one()
+
+    assert source is None
+
+
+def test_conversations_have_the_end_and_memory_mode_columns(agent_migrated_engine: Engine) -> None:
+    columns = _columns(agent_migrated_engine, "conversations")
+
+    assert {
+        "ended_at",
+        "end_reason",
+        "memory_mode",
+        "context_memory_ids",
+        "history_conversation_ids",
+    } <= set(columns)
+    assert columns["ended_at"]["nullable"] is True
+    assert columns["end_reason"]["nullable"] is True
+    assert columns["context_memory_ids"]["nullable"] is True
+    assert columns["memory_mode"]["nullable"] is False
+    assert columns["history_conversation_ids"]["nullable"] is False
+
+
+def test_a_new_conversation_is_open_in_memories_mode(agent_migrated_engine: Engine) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        row = connection.execute(
+            text(
+                "SELECT ended_at, end_reason, memory_mode, context_memory_ids,"
+                " history_conversation_ids FROM conversations WHERE id = :id"
+            ),
+            {"id": conversation_id},
+        ).one()
+
+    assert tuple(row) == (None, None, "memories", None, [])
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "ended_at = now()",
+        "end_reason = 'requested'",
+        "ended_at = now(), end_reason = 'timeout'",
+        "memory_mode = 'both'",
+    ],
+    ids=["ended-without-reason", "reason-without-end", "unknown-reason", "unknown-mode"],
+)
+def test_database_rejects_an_impossible_conversation_end(
+    agent_migrated_engine: Engine, assignment: str
+) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        # The assignments are constants in this file, never input.
+        connection.execute(
+            text(f"UPDATE conversations SET {assignment} WHERE id = :id"), {"id": conversation_id}
+        )
+
+
+@pytest.mark.parametrize("reason", ["requested", "idle", "migrated"])
+def test_each_planned_end_reason_is_accepted(agent_migrated_engine: Engine, reason: str) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        connection.execute(
+            text("UPDATE conversations SET ended_at = now(), end_reason = :r WHERE id = :id"),
+            {"r": reason, "id": conversation_id},
+        )
+
+
+@pytest.mark.parametrize("purpose", ["memory", "embedding"])
+def test_model_call_purpose_accepts_memory_and_embedding(
+    agent_migrated_engine: Engine, purpose: str
+) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_model_call(connection, conversation_id, purpose=purpose)
+
+
+def test_downgrading_one_step_removes_the_memory_schema_and_upgrade_restores_it(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(agent_alembic_config, "-1")
+        assert "memories" not in _table_names(agent_migrated_engine)
+        columns = set(_columns(agent_migrated_engine, "conversations"))
+        assert columns.isdisjoint(
+            {
+                "ended_at",
+                "end_reason",
+                "memory_mode",
+                "context_memory_ids",
+                "history_conversation_ids",
+            }
+        )
+        with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+            _insert_model_call(connection, _insert_conversation(connection), purpose="memory")
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+    assert _table_names(agent_migrated_engine) == set(AGENT_TABLES) | {"alembic_version"}
+
+
+def test_downgrading_with_memory_and_embedding_calls_saved_removes_those_calls(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _insert_model_call(connection, conversation_id, purpose="turn")
+        _insert_model_call(connection, conversation_id, purpose="memory")
+        _insert_model_call(connection, conversation_id, purpose="embedding")
+    try:
+        command.downgrade(agent_alembic_config, "0002")
+        with agent_migrated_engine.connect() as connection:
+            purposes = connection.execute(text("SELECT purpose FROM model_calls")).scalars().all()
+        assert purposes == ["turn"]
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+
+def test_upgrading_marks_conversations_that_already_exist_as_migrated(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    # Without this backfill the idle sweep would extract every old conversation at once.
+    try:
+        command.downgrade(agent_alembic_config, "0002")
+        with agent_migrated_engine.begin() as connection:
+            conversation_id = _insert_conversation(connection)
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+    with agent_migrated_engine.connect() as connection:
+        ended_at, reason = connection.execute(
+            text("SELECT ended_at, end_reason FROM conversations WHERE id = :id"),
+            {"id": conversation_id},
+        ).one()
+    assert ended_at is not None
+    assert reason == "migrated"
