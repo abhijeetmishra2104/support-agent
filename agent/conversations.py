@@ -15,7 +15,7 @@ from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 from agent.llm import HistoryItem, ModelCallRecord
 from agent.memory import TranscriptLine
 from agent.models import Conversation, ConversationTicket, Message, ModelCall
-from agent.schemas import ModelUsageOut, TranscriptEntry
+from agent.schemas import MemoryMode, ModelUsageOut, TranscriptEntry
 
 CallPurpose = Literal["turn", "handoff", "memory", "embedding"]
 # How a conversation can end from now on; "migrated" is only ever written by migration 0003.
@@ -39,8 +39,19 @@ class ConversationEnded(Exception):  # noqa: N818 (the plan fixes the name)
     """The conversation has ended and takes no more messages; it is never reopened."""
 
 
-def create_conversation(session: Session, customer_id: int) -> Conversation:
-    conversation = Conversation(customer_id=customer_id)
+def create_conversation(
+    session: Session,
+    customer_id: int,
+    *,
+    memory_mode: MemoryMode = "memories",
+    history_conversation_ids: Sequence[int] = (),
+) -> Conversation:
+    """`history_conversation_ids` must already be checked as this customer's."""
+    conversation = Conversation(
+        customer_id=customer_id,
+        memory_mode=memory_mode,
+        history_conversation_ids=list(history_conversation_ids),
+    )
     session.add(conversation)
     session.flush()
     # created_at is set by the database; load it now so it is there after commit.

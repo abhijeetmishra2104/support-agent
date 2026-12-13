@@ -4,9 +4,10 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import Path
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from agent.loop import Outcome
+from agent.memory import MemoryType
 from agent.tools.base import EscalationTrigger
 from agent.tools.store_client import MAX_DB_INT
 
@@ -15,6 +16,11 @@ MAX_MESSAGE_LENGTH = 4000
 # Ids above the Postgres INTEGER range would fail in the database as a 500, so they are
 # refused as 422 before any query.
 PathId = Annotated[int, Path(ge=1, le=MAX_DB_INT)]
+# Strict: "1" and true are refused rather than coerced into an id.
+BodyId = Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
+MemoryMode = Literal["memories", "full_history"]
+# Enough for every earlier session of an eval case, and a cap on one turn's replay size.
+MAX_HISTORY_CONVERSATIONS = 10
 
 
 def _reject_nul(value: str) -> str:
@@ -35,8 +41,19 @@ class HealthOut(BaseModel):
 
 
 class ConversationCreate(InputModel):
-    # Strict: "1" and true are refused rather than coerced into a customer id.
-    customer_id: Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
+    customer_id: BodyId
+    # "full_history" replays the named earlier conversations instead of the saved notes,
+    # so the evals can compare the two.
+    memory_mode: MemoryMode = "memories"
+    history_conversation_ids: Annotated[
+        list[BodyId], Field(max_length=MAX_HISTORY_CONVERSATIONS)
+    ] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _history_only_in_full_history_mode(self) -> "ConversationCreate":
+        if self.history_conversation_ids and self.memory_mode != "full_history":
+            raise ValueError("history_conversation_ids is only allowed with full_history")
+        return self
 
 
 class ConversationOut(BaseModel):
@@ -45,6 +62,8 @@ class ConversationOut(BaseModel):
     id: int
     customer_id: int
     created_at: datetime
+    memory_mode: MemoryMode
+    ended_at: datetime | None
 
 
 class MessageIn(InputModel):
@@ -61,10 +80,68 @@ class ToolCallOut(BaseModel):
     error: str | None
 
 
+class NoteOut(BaseModel):
+    """A saved note as a turn reports it."""
+
+    id: int
+    type: MemoryType
+    text: str
+    created_at: datetime
+
+
+class TurnMemoryOut(NoteOut):
+    # "context": in the block sent with the turn; "search": found by search_memory.
+    source: Literal["context", "search"]
+
+
+class MemoriesEventOut(BaseModel):
+    """The data of a streamed `memories` event."""
+
+    source: Literal["context", "search"]
+    memories: list[NoteOut]
+
+
 class TurnOut(BaseModel):
     reply: str
     outcome: Outcome
     tool_calls: list[ToolCallOut]
+    memories: list[TurnMemoryOut] = Field(default_factory=list)
+
+
+class MemoryOut(BaseModel):
+    """One active memory. Status and replacement links stay internal."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    type: MemoryType
+    text: str
+    source_conversation_id: int | None
+    created_at: datetime
+
+
+class EndOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    conversation_id: int
+    ended_at: datetime
+    # "migrated": the conversation was already over when memory was added.
+    reason: Literal["requested", "idle", "migrated"]
+    # True when an earlier end did the work; nothing is extracted again.
+    already_ended: bool
+    # "skipped": already ended, or a full-history conversation.
+    extraction: Literal["ok", "failed", "skipped"]
+    memories: list[MemoryOut]  # saved by this end, added or replacing an older one
+
+
+class MemoryListOut(BaseModel):
+    customer_id: int
+    memories: list[MemoryOut]  # active only, newest first
+
+
+class MemoriesDeletedOut(BaseModel):
+    customer_id: int
+    deleted: int  # rows removed, superseded ones included
 
 
 # "human" is a reply a person posted on the conversation's ticket in the store. "handoff"
@@ -108,8 +185,9 @@ class ModelUsageOut(BaseModel):
     """One model's share of a conversation, for one purpose. Counts only: no message content."""
 
     model: str
-    # "turn": the agent loop; "handoff": the summary written when the conversation escalates.
-    purpose: Literal["turn", "handoff"] = "turn"
+    # "turn": the agent loop; "handoff": the summary written when the conversation escalates;
+    # "memory": extraction and add/update/skip decisions; "embedding": embedding calls.
+    purpose: Literal["turn", "handoff", "memory", "embedding"] = "turn"
     calls: int  # every attempt, failed ones included
     failed_calls: int
     # Sums, with tokens the API did not report counted as 0. Input includes the cached part,

@@ -7,44 +7,140 @@ the model, store, sleep and clock.
 
 Whether a person closed the conversation's ticket is asked of the store at the start of
 each turn and on each transcript read, and only while a ticket is open.
+
+Memory: on a conversation's first message the customer's best saved notes are chosen once
+and their ids stored; every turn then sends those that still exist as a marked block ahead
+of the conversation. Ending a conversation (on request or after 30 idle minutes) extracts
+new notes from it. This is the only module of the agent that uses `agent.memory`.
 """
 
 import heapq
+import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from typing import Any, Literal
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.config import AgentSettings
 from agent.conversations import (
+    ConversationEnded,
     ConversationNotFound,
     DbTurnRecorder,
+    EndReason,
     create_conversation,
     get_conversation,
+    idle_conversation_ids,
     list_transcript,
     load_history,
     load_recent_history,
+    mark_ended,
+    owned_conversation_ids,
+    set_context_memory_ids,
+    transcript_lines,
     usage_by_model,
 )
 from agent.db import make_engine, make_sessionmaker
 from agent.handoff import ConversationHandoff
-from agent.llm import ModelClient, make_openai_model_client
+from agent.llm import (
+    ModelCallRecord,
+    ModelClient,
+    make_openai_embedding_client,
+    make_openai_model_client,
+)
 from agent.loop import TurnEvent, run_turn
+from agent.memory import (
+    EMBEDDING_DIMENSIONS,
+    CallRecorder,
+    Embedder,
+    EndedConversation,
+    ExtractionFailed,
+    Memories,
+    Memory,
+    MemoryUnavailable,
+)
 from agent.models import Conversation
-from agent.prompts import build_instructions
-from agent.schemas import TranscriptOut, UsageOut
-from agent.tools.base import ToolContext, utc_now
+from agent.prompts import PastConversation, build_instructions, history_block, memory_block
+from agent.schemas import MemoryMode, TranscriptOut, UsageOut
+from agent.tools.base import (
+    NO_MEMORY,
+    MemoryAccess,
+    MemoryNote,
+    MemoryUnavailableError,
+    ToolContext,
+    utc_now,
+)
+from agent.tools.memory import MAX_SEARCH_NOTES
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
+
+logger = logging.getLogger(__name__)
+
+# How many saved notes go into the block at the start of a conversation.
+CONTEXT_MEMORY_LIMIT = 5
+IDLE_MINUTES = 30
+IDLE_BATCH = 5
+
+Extraction = Literal["ok", "failed", "skipped"]
 
 
 class CustomerNotFound(Exception):  # noqa: N818 (the plan fixes the name)
     pass
 
 
+class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
+    """No memory with that id belongs to the customer: missing, or someone else's."""
+
+
+@dataclass(frozen=True)
+class EndResult:
+    conversation_id: int
+    ended_at: datetime
+    # The reason the conversation really ended with, which for an already ended one may
+    # differ from the one asked for now.
+    reason: str
+    already_ended: bool
+    extraction: Extraction
+    memories: list[Memory]
+
+
 def _utc_today() -> date:
     return datetime.now(UTC).date()
+
+
+def _note(memory: Memory) -> MemoryNote:
+    return MemoryNote(
+        id=memory.id, type=memory.type, text=memory.text, created_at=memory.created_at
+    )
+
+
+@dataclass(frozen=True)
+class SessionMemory:
+    """The memory tools' view of one conversation's customer.
+
+    The customer and conversation come from the stored conversation, never from the model,
+    so a tool call cannot name another customer.
+    """
+
+    memories: Memories
+    customer_id: int
+    conversation_id: int
+
+    def search(self, query: str) -> list[MemoryNote]:
+        try:
+            found = self.memories.recall(
+                self.customer_id, query, MAX_SEARCH_NOTES, conversation_id=self.conversation_id
+            )
+        except MemoryUnavailable as error:
+            raise MemoryUnavailableError() from error
+        return [_note(memory) for memory in found]
+
+    def forget(self, memory_id: int | None) -> int:
+        try:
+            return self.memories.forget(self.customer_id, memory_id)
+        except MemoryUnavailable as error:
+            raise MemoryUnavailableError() from error
 
 
 @dataclass
@@ -57,35 +153,57 @@ class AgentService:
     today: Callable[[], date] = field(default=_utc_today)
     # The clock the tools' policy checks read, such as the 30-day refund window.
     now: Callable[[], datetime] = field(default=utc_now)
+    # None turns memory off: no notes are recalled, searched or extracted.
+    memories: Memories | None = None
 
-    def start_conversation(self, customer_id: int) -> Conversation:
+    def start_conversation(
+        self,
+        customer_id: int,
+        memory_mode: MemoryMode = "memories",
+        history_conversation_ids: Sequence[int] = (),
+    ) -> Conversation:
         """Start a conversation for a customer the store knows.
 
-        Raises CustomerNotFound, or StoreUnavailable when the store cannot say.
+        In full-history mode, `history_conversation_ids` names the earlier conversations to
+        replay; each must be this customer's, or nothing is started.
+
+        Raises CustomerNotFound, ConversationNotFound for a history id that is not this
+        customer's, or StoreUnavailable when the store cannot say.
         """
         try:
             self.store.get_customer(customer_id)
         except StoreNotFound:
             raise CustomerNotFound() from None
         with self.sessions.begin() as session:
-            return create_conversation(session, customer_id)
+            requested = list(dict.fromkeys(history_conversation_ids))
+            owned = owned_conversation_ids(session, customer_id, requested)
+            if len(owned) != len(requested):
+                # The same answer for another customer's and a missing conversation, so the
+                # response cannot tell which ids exist.
+                raise ConversationNotFound()
+            return create_conversation(
+                session, customer_id, memory_mode=memory_mode, history_conversation_ids=owned
+            )
 
     def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
         """Check the conversation now, then return the turn's events to be run lazily.
 
-        Not a generator itself, so a missing conversation raises here, before a streamed
-        response has started and can no longer become a 404.
+        Not a generator itself, so a missing or ended conversation raises here, before a
+        streamed response has started and can no longer become a 404 or 409.
         """
         with self.sessions() as session:
             conversation = get_conversation(session, conversation_id)
             if conversation is None:
                 raise ConversationNotFound()
+        if conversation.ended_at is not None:
+            raise ConversationEnded()
         handoff = self._handoff(conversation)
         handoff.sync()
         with self.sessions() as session:
             history = load_history(session, conversation_id)
             # Read after sync, which may just have closed the ticket.
             recent_history = load_recent_history(session, conversation_id)
+        context_items, context_notes = self._context(conversation, text)
         return run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
@@ -94,6 +212,7 @@ class AgentService:
                 store=self.store,
                 now=self.now,
                 escalator=handoff,
+                memory=self._session_memory(conversation),
             ),
             # A code-written line from the database's state. Human replies are not passed
             # to the model.
@@ -104,7 +223,80 @@ class AgentService:
             recorder=DbTurnRecorder(self.sessions, conversation_id),
             sleep=self.sleep,
             clock=self.clock,
+            context_items=context_items,
+            context_notes=context_notes,
         )
+
+    def end_conversation(self, conversation_id: int, reason: EndReason = "requested") -> EndResult:
+        """End the conversation and extract memories from it, once.
+
+        Ending again reports the first end and extracts nothing. A failed extraction is
+        reported as "failed"; the conversation stays ended either way.
+        Raises ConversationNotFound.
+        """
+        with self.sessions.begin() as session:
+            ended = mark_ended(session, conversation_id, reason)
+            if ended is None:
+                return self._already_ended(session, conversation_id)
+            lines = transcript_lines(session, conversation_id)
+        # Committed before extracting: a slow or failed extraction never reopens it.
+        assert ended.ended_at is not None  # set by mark_ended
+        extraction: Extraction = "skipped"
+        saved: list[Memory] = []
+        if self.memories is not None and ended.memory_mode == "memories":
+            try:
+                saved = self.memories.remember(
+                    ended.customer_id, EndedConversation(id=conversation_id, lines=lines)
+                )
+                extraction = "ok"
+            except ExtractionFailed:
+                # Already logged by the memory module, with its reason code only.
+                extraction = "failed"
+        logger.info(
+            "conversation ended conversation_id=%d reason=%s extraction=%s memories=%d",
+            conversation_id,
+            reason,
+            extraction,
+            len(saved),
+        )
+        return EndResult(
+            conversation_id=conversation_id,
+            ended_at=ended.ended_at,
+            reason=reason,
+            already_ended=False,
+            extraction=extraction,
+            memories=saved,
+        )
+
+    def end_idle_conversations(
+        self, minutes: int = IDLE_MINUTES, limit: int = IDLE_BATCH
+    ) -> list[EndResult]:
+        """End up to `limit` conversations with no message for more than `minutes`, the
+        longest idle first. One that fails is logged and the rest still end."""
+        with self.sessions() as session:
+            ids = idle_conversation_ids(session, minutes, limit)
+        results: list[EndResult] = []
+        for conversation_id in ids:
+            try:
+                results.append(self.end_conversation(conversation_id, "idle"))
+            except Exception:
+                logger.exception("idle end failed conversation_id=%d", conversation_id)
+        return results
+
+    def list_memories(self, customer_id: int) -> list[Memory]:
+        """The customer's active memories, newest first. Raises MemoryUnavailable."""
+        return self._require_memories().list_memories(customer_id)
+
+    def delete_memory(self, customer_id: int, memory_id: int) -> None:
+        """Delete one of the customer's memories for good. Raises MemoryNotFound when it
+        is not theirs or does not exist, and MemoryUnavailable."""
+        if self._require_memories().forget(customer_id, memory_id) == 0:
+            raise MemoryNotFound()
+
+    def delete_memories(self, customer_id: int) -> int:
+        """Delete all the customer's memories, superseded ones too; how many rows went.
+        Raises MemoryUnavailable."""
+        return self._require_memories().forget(customer_id, None)
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
         """The conversation with human replies merged in by time, agent steps first on a tie.
@@ -143,6 +335,107 @@ class AgentService:
                 models=usage_by_model(session, conversation_id),
             )
 
+    def _already_ended(self, session: Session, conversation_id: int) -> EndResult:
+        conversation = get_conversation(session, conversation_id)
+        if conversation is None:
+            raise ConversationNotFound()
+        assert conversation.ended_at is not None and conversation.end_reason is not None
+        return EndResult(
+            conversation_id=conversation_id,
+            ended_at=conversation.ended_at,
+            reason=conversation.end_reason,
+            already_ended=True,
+            extraction="skipped",
+            memories=[],
+        )
+
+    def _context(
+        self, conversation: Conversation, text: str
+    ) -> tuple[list[dict[str, Any]], list[MemoryNote]]:
+        """The items to send ahead of the conversation this turn, and the notes among them.
+
+        Nothing at all when there is nothing to show, so the model input is exactly what it
+        was before memory existed.
+        """
+        if conversation.memory_mode == "full_history":
+            return self._history_items(conversation), []
+        notes = self._context_notes(conversation, text)
+        return ([memory_block(notes)] if notes else []), notes
+
+    def _context_notes(self, conversation: Conversation, text: str) -> list[MemoryNote]:
+        if self.memories is None:
+            return []
+        chosen_ids = conversation.context_memory_ids
+        if chosen_ids is None:
+            return self._choose_notes(self.memories, conversation, text)
+        try:
+            still_active = self.memories.list_memories(conversation.customer_id, chosen_ids)
+        except MemoryUnavailable:
+            logger.warning(
+                "memory block unavailable conversation_id=%d; answering without it",
+                conversation.id,
+            )
+            return []
+        # Kept in the order first chosen, so the block reads the same on every turn; a
+        # note deleted or replaced since then drops out.
+        position = {memory_id: index for index, memory_id in enumerate(chosen_ids)}
+        still_active.sort(key=lambda memory: position[memory.id])
+        return [_note(memory) for memory in still_active]
+
+    def _choose_notes(
+        self, memories: Memories, conversation: Conversation, text: str
+    ) -> list[MemoryNote]:
+        """Recall once, on the conversation's first message, and store the choice."""
+        try:
+            chosen = memories.recall(
+                conversation.customer_id,
+                text,
+                CONTEXT_MEMORY_LIMIT,
+                conversation_id=conversation.id,
+            )
+        except MemoryUnavailable:
+            # Stored as "none" rather than retried each turn: the block must not appear
+            # half way through a conversation.
+            logger.warning(
+                "memory recall unavailable conversation_id=%d; answering without notes",
+                conversation.id,
+            )
+            chosen = []
+        with self.sessions.begin() as session:
+            set_context_memory_ids(session, conversation.id, [memory.id for memory in chosen])
+        return [_note(memory) for memory in chosen]
+
+    def _history_items(self, conversation: Conversation) -> list[dict[str, Any]]:
+        if not conversation.history_conversation_ids:
+            return []
+        with self.sessions() as session:
+            # Checked again here: the ids were checked when the conversation started, and
+            # the customer filter keeps it that way whatever happens to the row later.
+            owned = owned_conversation_ids(
+                session, conversation.customer_id, conversation.history_conversation_ids
+            )
+            past = [
+                PastConversation(
+                    conversation_id=past_id,
+                    started_at=_started_at(session, past_id),
+                    lines=transcript_lines(session, past_id),
+                )
+                for past_id in owned
+            ]
+        return [history_block(past)] if past else []
+
+    def _session_memory(self, conversation: Conversation) -> MemoryAccess:
+        # A full-history conversation is the "no memory" side of the comparison, so its
+        # tools find and forget nothing.
+        if self.memories is None or conversation.memory_mode != "memories":
+            return NO_MEMORY
+        return SessionMemory(self.memories, conversation.customer_id, conversation.id)
+
+    def _require_memories(self) -> Memories:
+        if self.memories is None:
+            raise MemoryUnavailable("memory is off")
+        return self.memories
+
     def _handoff(self, conversation: Conversation) -> ConversationHandoff:
         return ConversationHandoff(
             sessions=self.sessions,
@@ -155,16 +448,46 @@ class AgentService:
         )
 
 
+def _started_at(session: Session, conversation_id: int) -> datetime:
+    conversation = get_conversation(session, conversation_id)
+    assert conversation is not None  # just checked as owned
+    return conversation.created_at
+
+
 def build_service(settings: AgentSettings) -> AgentService:
-    """The real service. Raises ConfigError first if the model name or key is missing."""
+    """The real service. Raises ConfigError first if a model name or the key is missing."""
     model = make_openai_model_client(
         settings.openai_api_key,
         settings.agent_model,
         base_url=settings.openai_base_url,
         reasoning_effort=settings.reasoning_effort,
     )
+    embedding_client = make_openai_embedding_client(
+        settings.openai_api_key,
+        settings.embedding_model,
+        base_url=settings.openai_base_url,
+        dimensions=EMBEDDING_DIMENSIONS,
+    )
+    sessions = make_sessionmaker(make_engine(settings.database_url))
     return AgentService(
-        sessions=make_sessionmaker(make_engine(settings.database_url)),
+        sessions=sessions,
         model=model,
         store=make_store_client(settings.backend_url),
+        memories=Memories(
+            sessions=sessions,
+            model=model,
+            embedder=Embedder(embedding_client),
+            record_call=_call_recorder(sessions),
+        ),
     )
+
+
+def _call_recorder(sessions: sessionmaker[Session]) -> CallRecorder:
+    """Saves memory and embedding calls in model_calls, under the conversation they served."""
+
+    def record(
+        conversation_id: int, record: ModelCallRecord, purpose: Literal["memory", "embedding"]
+    ) -> None:
+        DbTurnRecorder(sessions, conversation_id).add_model_call(record, purpose)
+
+    return record
