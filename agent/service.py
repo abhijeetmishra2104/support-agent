@@ -180,16 +180,11 @@ class SessionMemory:
         # still keeps this turn out of extraction.
         self.forgot = True
         try:
-            deleted = forget_memories(self.memories, self.customer_id, memory_id)
+            # Also cuts off this conversation, which is open, at once rather than only once
+            # the turn ends: the customer may have said the fact here.
+            return forget_memories(self.memories, self.sessions, self.customer_id, memory_id)
         except MemoryUnavailable as error:
             raise MemoryUnavailableError() from error
-        if deleted == 0:
-            # The delete's hook, which cuts off this and the customer's other conversations,
-            # runs only when a row went. The customer may have said the fact here, so cut
-            # this one off now rather than only once the turn ends.
-            with self.sessions.begin() as session:
-                cut_off_conversation(session, self.conversation_id)
-        return deleted
 
 
 @dataclass
@@ -409,13 +404,13 @@ class AgentService:
     def delete_memory(self, customer_id: int, memory_id: int) -> None:
         """Delete one of the customer's memories for good. Raises MemoryNotFound when it
         is not theirs or does not exist, and MemoryUnavailable."""
-        if forget_memories(self._require_memories(), customer_id, memory_id) == 0:
+        if forget_memories(self._require_memories(), self.sessions, customer_id, memory_id) == 0:
             raise MemoryNotFound()
 
     def delete_memories(self, customer_id: int) -> int:
         """Delete all the customer's memories, superseded ones too; how many rows went.
         Raises MemoryUnavailable."""
-        return forget_memories(self._require_memories(), customer_id, None)
+        return forget_memories(self._require_memories(), self.sessions, customer_id, None)
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
         """The conversation with human replies merged in by time, agent steps first on a tie.
@@ -596,19 +591,30 @@ class AgentService:
         )
 
 
-def forget_memories(memories: Memories, customer_id: int, memory_id: int | None) -> int:
+def forget_memories(
+    memories: Memories,
+    sessions: sessionmaker[Session],
+    customer_id: int,
+    memory_id: int | None,
+) -> int:
     """Delete one memory (with the older versions it replaced) or, for None, all of them;
     how many rows went. Raises MemoryUnavailable, or the database error of the cutoff.
 
-    In the same transaction as the delete, the customer's open and recently ended
-    conversations get a memory cutoff, so ending one later does not extract the forgotten
-    facts again from what was said before, and an extraction already running drops what it
-    saved. If the cutoff cannot be written, nothing is deleted. The tool and both delete
-    routes come through here, so none can skip it.
+    The customer's open and recently ended conversations get a memory cutoff, so ending one
+    later does not extract the forgotten facts again from what was said before, and an
+    extraction already running drops what it saved. When rows go, the cutoff is written in
+    the delete's transaction, and if it cannot be, nothing is deleted. When none go, it is
+    written all the same: the customer may have said the fact in a conversation whose
+    extraction has not saved it yet. The tool and both delete routes come through here, so
+    none can skip it.
     """
-    return memories.forget(
+    deleted = memories.forget(
         customer_id, memory_id, after_delete=lambda session: set_memory_cutoff(session, customer_id)
     )
+    if deleted == 0:
+        with sessions.begin() as session:
+            set_memory_cutoff(session, customer_id)
+    return deleted
 
 
 def fit_history(lines: Sequence[TranscriptLine]) -> list[TranscriptLine]:
