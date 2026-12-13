@@ -42,6 +42,7 @@ from agent.conversations import (
     load_history,
     load_recent_history,
     mark_ended,
+    memory_cutoff,
     owned_conversation_ids,
     set_context_memory_ids,
     set_memory_cutoff,
@@ -321,14 +322,7 @@ class AgentService:
             # Nothing left to read, so nothing could be learned: no model call is needed.
             extraction = "ok"
         elif self.memories is not None and ended.memory_mode == "memories":
-            try:
-                saved = self.memories.remember(
-                    ended.customer_id, EndedConversation(id=conversation_id, lines=lines)
-                )
-                extraction = "ok"
-            except ExtractionFailed:
-                # Already logged by the memory module, with its reason code only.
-                extraction = "failed"
+            extraction, saved = self._extract(self.memories, ended, lines)
         logger.info(
             "conversation ended conversation_id=%d reason=%s extraction=%s memories=%d",
             conversation_id,
@@ -344,6 +338,32 @@ class AgentService:
             extraction=extraction,
             memories=saved,
         )
+
+    def _extract(
+        self, memories: Memories, ended: Conversation, lines: list[TranscriptLine]
+    ) -> tuple[Extraction, list[Memory]]:
+        """Extract from the lines read at the end. If memories were forgotten while the
+        extraction ran, the cutoff has moved since the lines were read, and they may hold
+        the forgotten fact: what was just saved is deleted again and nothing is reported."""
+        try:
+            saved = memories.remember(
+                ended.customer_id, EndedConversation(id=ended.id, lines=lines)
+            )
+        except ExtractionFailed:
+            # Already logged by the memory module, with its reason code only.
+            return "failed", []
+        with self.sessions() as session:
+            cutoff = memory_cutoff(session, ended.id)
+        if cutoff == ended.memory_cutoff_at:
+            return "ok", saved
+        logger.info("extraction overtaken by a forget conversation_id=%d", ended.id)
+        try:
+            for memory in saved:
+                memories.forget(ended.customer_id, memory.id)
+        except MemoryUnavailable:
+            # Logged by the memory module; "failed" so the result does not claim it is gone.
+            return "failed", []
+        return "skipped", []
 
     def end_idle_conversations(
         self, minutes: int = IDLE_MINUTES, limit: int = IDLE_BATCH

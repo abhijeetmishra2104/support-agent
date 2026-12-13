@@ -313,6 +313,13 @@ def cut_off_conversation(session: Session, conversation_id: int) -> None:
     )
 
 
+def memory_cutoff(session: Session, conversation_id: int) -> datetime | None:
+    """The conversation's memory cutoff as committed now."""
+    return session.scalars(
+        select(Conversation.memory_cutoff_at).where(Conversation.id == conversation_id)
+    ).one_or_none()
+
+
 def set_context_memory_ids(session: Session, conversation_id: int, ids: Sequence[int]) -> None:
     """Record which memories the conversation's context block holds, chosen once."""
     session.execute(
