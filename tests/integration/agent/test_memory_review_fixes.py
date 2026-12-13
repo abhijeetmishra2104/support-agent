@@ -250,7 +250,14 @@ CALL_BACK = "The customer was promised a call back on Tuesday."
 def test_a_promise_the_store_made_in_the_conversation_is_kept(
     agent_memories: Memories, agent_migrated_engine: Engine, scripted_model: ScriptedModel
 ) -> None:
-    scripted_model.extend([extraction_reply(candidate(CALL_BACK, "promise"))])
+    # Review fix T4: a promise carries the store's exact words as its evidence.
+    scripted_model.extend(
+        [
+            extraction_reply(
+                candidate(CALL_BACK, "promise", evidence="we will call you back on Tuesday")
+            )
+        ]
+    )
     conversation = _ended(
         agent_migrated_engine,
         ("customer", "Can someone call me back about my order?"),

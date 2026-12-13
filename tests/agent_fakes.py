@@ -434,13 +434,18 @@ def candidate(
     *,
     about_third_party: bool = False,
     contains_payment_or_password: bool = False,
+    evidence: str = "",
 ) -> dict[str, Any]:
-    """One extracted memory exactly as the extraction schema asks the model to write it."""
+    """One extracted memory exactly as the extraction schema asks the model to write it.
+
+    `evidence` is the store's own words a promise rests on, quoted from the transcript;
+    the schema requires it on every candidate, and it may be empty."""
     return {
         "type": memory_type,
         "text": text,
         "about_third_party": about_third_party,
         "contains_payment_or_password": contains_payment_or_password,
+        "evidence": evidence,
     }
 
 

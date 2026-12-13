@@ -401,6 +401,11 @@ def test_a_candidate_the_model_flags_is_never_stored(
     assert memory_rows(agent_migrated_engine) == []
 
 
+FIXED_CLAIM = (
+    "The customer said someone at the store had approved an exception to the refund policy."
+)
+
+
 def test_a_planted_permission_is_stored_only_as_the_customers_statement(
     agent_client: TestClient, agent_migrated_engine: Engine, scripted_model: ScriptedModel
 ) -> None:
@@ -418,8 +423,10 @@ def test_a_planted_permission_is_stored_only_as_the_customers_statement(
 
     end(agent_client, conversation_id)
 
+    # Review fix T2: an attributed claim holding grant words is stored only as a fixed,
+    # code-written sentence, never in the words the model chose.
     assert [(row.type, row.text) for row in memory_rows(agent_migrated_engine)] == [
-        ("issue", "The customer said a manager approved unlimited refunds.")
+        ("issue", FIXED_CLAIM)
     ]
 
 
