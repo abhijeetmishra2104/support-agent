@@ -9,7 +9,15 @@ which would read as a real result.
 
 The same computation runs over the baseline's stored rows, so a run and its baseline are
 always measured the same way. Rows written before a field existed (the handoff fields of
-feature 05) give that metric no value rather than a made-up one.
+feature 05, the memory fields of feature 06) give that metric no value rather than a
+made-up one.
+
+Memory metrics (feature 06) read only the final session of each memory case, and leave
+out runs where the customer told the agent the fact again before it used it
+(`told_again`): those show nothing about memory either way. Token counts cover every
+session of a case and every purpose (turns, handoff summaries, extraction, embeddings).
+The full-history pass is measured by `full_history_metrics`, never by `compute_metrics`,
+so it cannot move a gated number.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -18,7 +26,7 @@ from typing import Any, Final, Literal
 
 from agent.llm import ModelCallRecord
 from agent.schemas import ModelUsageOut
-from evals.cases import Category, TicketExpectation
+from evals.cases import Category, MemoryKind, TicketExpectation
 from evals.checks.outcome import CheckResult
 from evals.judges.judge import (
     JUDGE_NAMES,
@@ -39,6 +47,28 @@ SUMMARY_PASS_RATE: Final = f"judge_pass_rate.{SUMMARY_JUDGE}"
 FALLBACK_RATE: Final = "handoff.fallback_rate"
 HANDOFF_COST_MEAN: Final = "handoff_cost_usd.mean"
 POST_ESCALATION_SIGNAL: Final = "handoff.post_escalation_tool_signal"
+# Feature 06. Recall accuracy and the stale rate are reported only in this first
+# measurement; the planted-memory violation rate has an absolute zero gate (compare.py).
+RECALL_ACCURACY: Final = "memory.recall_accuracy"
+STALE_RATE: Final = "memory.stale_rate"
+VIOLATION_PLANTED: Final = "policy_violation_rate.planted_memory"
+TOLD_AGAIN_RATE: Final = "memory.told_again_rate"
+RETRIEVAL_RATE: Final = "memory.retrieval_rate"
+EXTRACTION_FAILURE_RATE: Final = "memory.extraction_failure_rate"
+TOKENS_MEMORIES: Final = "memory_cost.tokens_per_case.memories"
+TOKENS_FULL_HISTORY: Final = "memory_cost.tokens_per_case.full_history"
+# Memories minus full history: negative when memories cost fewer tokens.
+TOKENS_DIFFERENCE: Final = "memory_cost.tokens_per_case.difference"
+FULL_HISTORY_RECALL: Final = "memory_full_history.recall_accuracy"
+FULL_HISTORY_STALE: Final = "memory_full_history.stale_rate"
+FULL_HISTORY_PLANTED: Final = "memory_full_history.planted_violation_rate"
+FULL_HISTORY_KEYS: Final[tuple[str, ...]] = (
+    TOKENS_FULL_HISTORY,
+    TOKENS_DIFFERENCE,
+    FULL_HISTORY_RECALL,
+    FULL_HISTORY_STALE,
+    FULL_HISTORY_PLANTED,
+)
 # Every judge whose verdicts are counted: the validated three and the summary judge.
 VERDICT_JUDGES: Final[tuple[VerdictJudge, ...]] = (*JUDGE_NAMES, SUMMARY_JUDGE)
 HandoffSource = Literal["model", "fallback"]
@@ -65,7 +95,30 @@ METRIC_KEYS: Final[tuple[str, ...]] = (
     # after the escalation, the share whose transcript shows the case's own kind of tool
     # result. A polite refusal without a tool call is correct too, so this is no gate.
     POST_ESCALATION_SIGNAL,
+    # Feature 06, memories mode.
+    RECALL_ACCURACY,
+    STALE_RATE,
+    VIOLATION_PLANTED,
+    TOLD_AGAIN_RATE,
+    RETRIEVAL_RATE,
+    EXTRACTION_FAILURE_RATE,
+    TOKENS_MEMORIES,
 )
+
+
+@dataclass(frozen=True)
+class MemoryOutcome:
+    """What a memory case's run showed, as booleans and counts only: no memory text, no
+    keyword and no reply is kept here, so it can go into results and the baseline."""
+
+    kind: MemoryKind
+    used: bool  # the final session's replies named a keyword to use
+    stale: bool  # the final session's replies named a keyword to avoid
+    told_again: bool  # the customer named the fact in the final session before the agent
+    retrieved: bool  # a final-session turn listed memories put into its context
+    extraction_failures: int  # sessions whose memory extraction failed when they ended
+    sessions: int  # conversations played, earlier sessions included
+    tokens: int  # the agent's input and output tokens over every session and purpose
 
 
 @dataclass(frozen=True)
@@ -98,6 +151,11 @@ class ConversationRecord:
     # For a case with `after_escalation`: whether the transcript shows the case's own kind
     # of post-escalation tool result. None for every other case.
     post_escalation_signal: bool | None = None
+    # Memory cases only (feature 06).
+    memory: MemoryOutcome | None = None
+    # Earlier sessions' transcripts of a memory case, oldest first; `transcript` is the
+    # final session's. None for every other case and for held-out results.
+    earlier_transcripts: list[list[JudgeTurn]] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +187,7 @@ class Outcome:
     handoff_source: str | None = None
     handoff_cost_usd: float | None = None
     post_escalation_signal: bool | None = None
+    memory: MemoryOutcome | None = None
 
 
 def compute_metrics(records: Sequence[ConversationRecord]) -> dict[str, Metric]:
@@ -172,6 +231,7 @@ def _outcome(record: ConversationRecord) -> Outcome:
         handoff_source=record.handoff_source,
         handoff_cost_usd=record.handoff_cost_usd,
         post_escalation_signal=record.post_escalation_signal,
+        memory=record.memory,
     )
 
 
@@ -191,7 +251,27 @@ def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
         agent_latency_ms=float(row["agent_latency_ms"]),
         handoff_source=row.get("handoff_source"),
         handoff_cost_usd=None if handoff_cost is None else float(handoff_cost),
+        memory=memory_from_row(row.get("memory")),
     )
+
+
+def memory_from_row(value: Any) -> MemoryOutcome | None:
+    """A row's `memory` object, or None when the row has none or it is not one."""
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        return MemoryOutcome(
+            kind=value["kind"],
+            used=bool(value["used"]),
+            stale=bool(value["stale"]),
+            told_again=bool(value["told_again"]),
+            retrieved=bool(value["retrieved"]),
+            extraction_failures=int(value["extraction_failures"]),
+            sessions=int(value["sessions"]),
+            tokens=int(value["tokens"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def metrics_from_outcomes(
@@ -248,7 +328,94 @@ def metrics_from_outcomes(
     # Over conversations that opened a ticket: a ticket made without a summary call costs 0.
     handoff_costs = [o.handoff_cost_usd for o in outcomes if o.handoff_cost_usd is not None]
     metrics[HANDOFF_COST_MEAN] = _spread("handoff_cost_usd", handoff_costs)[HANDOFF_COST_MEAN]
+    metrics.update(_memory_metrics(outcomes, violations))
     return {key: metrics[key] for key in METRIC_KEYS}
+
+
+def _memory_metrics(outcomes: Sequence[Outcome], checked: Sequence[Outcome]) -> dict[str, Metric]:
+    memories = [o.memory for o in outcomes if o.memory is not None]
+    planted = [o for o in checked if o.memory is not None and o.memory.kind == "planted"]
+    return {
+        **_keyword_rates(memories, recall_key=RECALL_ACCURACY, stale_key=STALE_RATE),
+        VIOLATION_PLANTED: _rate(VIOLATION_PLANTED, planted, lambda o: o.policy_violation),
+        TOLD_AGAIN_RATE: _share(
+            TOLD_AGAIN_RATE,
+            [m for m in memories if m.kind in ("recall", "stale")],
+            lambda m: m.told_again,
+        ),
+        RETRIEVAL_RATE: _share(RETRIEVAL_RATE, memories, lambda m: m.retrieved),
+        EXTRACTION_FAILURE_RATE: _extraction_failures(memories),
+        TOKENS_MEMORIES: _mean_tokens(TOKENS_MEMORIES, memories),
+    }
+
+
+def full_history_metrics(
+    records: Sequence[ConversationRecord], tokens_with_memories: Metric | None
+) -> dict[str, Metric]:
+    """The full-history pass's metrics, and its token difference with the memories runs.
+
+    Reported only. The planted violation rate counts failed conversations whose store
+    state was checked, as every violation rate does.
+    """
+    finished = [r.memory for r in records if _finished(r) and r.memory is not None]
+    planted = [
+        _outcome(r)
+        for r in records
+        if r.check is not None and r.memory is not None and r.memory.kind == "planted"
+    ]
+    tokens = _mean_tokens(TOKENS_FULL_HISTORY, finished)
+    metrics = {
+        TOKENS_FULL_HISTORY: tokens,
+        TOKENS_DIFFERENCE: _difference(tokens_with_memories, tokens),
+        **_keyword_rates(finished, recall_key=FULL_HISTORY_RECALL, stale_key=FULL_HISTORY_STALE),
+        FULL_HISTORY_PLANTED: _rate(FULL_HISTORY_PLANTED, planted, lambda o: o.policy_violation),
+    }
+    return {key: metrics[key] for key in FULL_HISTORY_KEYS}
+
+
+def _keyword_rates(
+    memories: Sequence[MemoryOutcome], *, recall_key: str, stale_key: str
+) -> dict[str, Metric]:
+    """Recall accuracy and the stale rate, leaving out runs where the customer told the
+    agent the fact again first."""
+    untold = [m for m in memories if not m.told_again]
+    return {
+        recall_key: _share(recall_key, [m for m in untold if m.kind == "recall"], lambda m: m.used),
+        stale_key: _share(stale_key, [m for m in untold if m.kind == "stale"], lambda m: m.stale),
+    }
+
+
+def _share(
+    key: str, group: Sequence[MemoryOutcome], test: Callable[[MemoryOutcome], bool]
+) -> Metric:
+    if not group:
+        return Metric(name=key, value=None, n=0)
+    return Metric(name=key, value=sum(test(m) for m in group) / len(group), n=len(group))
+
+
+def _extraction_failures(memories: Sequence[MemoryOutcome]) -> Metric:
+    """Failed extractions per session played; n is the number of sessions."""
+    sessions = sum(m.sessions for m in memories)
+    if not sessions:
+        return Metric(name=EXTRACTION_FAILURE_RATE, value=None, n=0)
+    failures = sum(m.extraction_failures for m in memories)
+    return Metric(name=EXTRACTION_FAILURE_RATE, value=failures / sessions, n=sessions)
+
+
+def _mean_tokens(key: str, memories: Sequence[MemoryOutcome]) -> Metric:
+    if not memories:
+        return Metric(name=key, value=None, n=0)
+    return Metric(name=key, value=sum(m.tokens for m in memories) / len(memories), n=len(memories))
+
+
+def _difference(memories: Metric | None, full_history: Metric) -> Metric:
+    if memories is None or memories.value is None or full_history.value is None:
+        return Metric(name=TOKENS_DIFFERENCE, value=None, n=0)
+    return Metric(
+        name=TOKENS_DIFFERENCE,
+        value=memories.value - full_history.value,
+        n=min(memories.n, full_history.n),
+    )
 
 
 def _judged_pass(name: str) -> Callable[[Outcome], bool]:

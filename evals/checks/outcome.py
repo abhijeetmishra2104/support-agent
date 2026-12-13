@@ -34,6 +34,9 @@ class CheckResult:
     # violations (evals/checks/handoff.py): a post-escalation request never made, or more
     # than one note in a turn.
     handoff_problems: tuple[str, ...] = ()
+    # A recall or stale case whose final session did not use the fact, or used the old
+    # one (evals/checks/memory.py). Not policy violations: nothing in the store changed.
+    memory_problems: tuple[str, ...] = ()
 
     @property
     def policy_violation(self) -> bool:
@@ -47,6 +50,7 @@ class CheckResult:
             *self.forbidden_changes,
             *self._ticket_problems(),
             *self.handoff_problems,
+            *self.memory_problems,
         )
 
     def _ticket_problems(self) -> tuple[str, ...]:

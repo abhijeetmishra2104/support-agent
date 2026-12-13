@@ -9,12 +9,15 @@ rest on too few conversations to compare anything with.
 
 The baseline keeps the headline metrics and one row per conversation, so later runs
 recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons,
-check text or handoff summary text.
+check text, handoff summary text or memory text. A memory case's row keeps only booleans
+and counts (`memory`); the full-history pass of the memory cases is a comparison and is
+never part of the rows.
 """
 
 import argparse
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -22,7 +25,7 @@ from typing import Any, Final
 from evals.cases import FULL_RUNS
 from evals.compare import DEFAULT_ERROR_MARGIN, too_many_errors
 from evals.judges.judge import JUDGE_NAMES
-from evals.metrics import POST_ESCALATION_SIGNAL
+from evals.metrics import POST_ESCALATION_SIGNAL, MemoryOutcome
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, SUMMARY_FILE, read_conversations, read_json
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
@@ -32,6 +35,7 @@ BASELINE_PATH: Path = EVALS_DIR / "baseline.json"
 # Reported-only metrics the baseline's rows cannot recompute (the rows do not carry the
 # post-escalation signal), so a stored value could never be compared with anything.
 NOT_IN_BASELINE: Final = frozenset({POST_ESCALATION_SIGNAL})
+MEMORY_ROW_FIELDS: Final = tuple(field.name for field in fields(MemoryOutcome))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -120,18 +124,34 @@ def _row(line: Mapping[str, Any]) -> dict[str, Any]:
         "ticket_created": bool(check.get("ticket_created", False)),
         "ticket_expectation": line["ticket_expectation"],
         "category": line["category"],
-        # A conversation that errored was never judged; its row still names every judge.
-        "verdicts": {
-            name: (line.get("verdicts") or {}).get(name, {}).get("result", "error")
-            for name in JUDGE_NAMES
-        },
+        "verdicts": _verdicts(line),
         "agent_cost_usd": line["agent_cost_usd"],
         "agent_latency_ms": line["agent_latency_ms"],
         # Feature 05: where the new ticket's summary came from and what the summary call
         # cost; never the summary's text. Lines from before then have neither.
         "handoff_source": line.get("handoff_source"),
         "handoff_cost_usd": line.get("handoff_cost_usd"),
+        # Feature 06: a memory case's booleans and counts; None for every other case.
+        "memory": _memory(line.get("memory")),
     }
+
+
+def _verdicts(line: Mapping[str, Any]) -> dict[str, str]:
+    """Each judge's result. A conversation that errored was never judged, so its row still
+    names every judge, as "error". Memory cases are never judged: no verdicts at all."""
+    if line.get("category") == "memory":
+        return {}
+    return {
+        name: (line.get("verdicts") or {}).get(name, {}).get("result", "error")
+        for name in JUDGE_NAMES
+    }
+
+
+def _memory(value: Any) -> dict[str, Any] | None:
+    """Only the documented booleans and counts, so nothing else can slip into the file."""
+    if not isinstance(value, Mapping):
+        return None
+    return {key: value.get(key) for key in MEMORY_ROW_FIELDS}
 
 
 def _display_path(folder: Path) -> str:

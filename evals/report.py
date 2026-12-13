@@ -9,6 +9,10 @@ many conversations the judge gave no verdict on (`errors=`), since those are lef
 its pass rate. Failures are listed for visible
 cases only; held-out cases appear as a single count, so their text never reaches the
 people tuning the agent.
+
+The full-history pass of the memory cases (feature 06) is printed in its own block after
+the gated metrics: it is a comparison, reported and never gated. Token metrics are shown
+as whole tokens.
 """
 
 from collections import defaultdict
@@ -22,6 +26,7 @@ from evals.metrics import ConversationRecord, Metric
 JUDGE_PREFIX: Final = "judge_pass_rate."
 KEY_WIDTH: Final = 44
 DOLLAR_PREFIXES: Final = ("agent_cost_usd", "handoff_cost_usd")
+TOKEN_PREFIX: Final = "memory_cost.tokens_per_case"
 
 
 def format_summary(
@@ -39,6 +44,8 @@ def format_summary(
     violation_margin: float,
     error_margin: float,
     comparable: bool,
+    full_history: Mapping[str, Metric] | None = None,
+    full_history_errors: tuple[int, int] = (0, 0),
 ) -> str:
     lines = [""]
     if uncompared:
@@ -56,6 +63,13 @@ def format_summary(
     )
     if not comparison.baseline_found:
         lines.append("No baseline found, so no differences are shown.")
+    if full_history is not None:
+        errored, played = full_history_errors
+        lines.append(
+            "Full-history pass of the memory cases (reported only, never gated; "
+            f"errors: {errored} of {played}):"
+        )
+        lines.extend(_metric_line(m, judge_status, judge_errors) for m in full_history.values())
     lines.append(f"errors: {error_count} of {conversations} conversations")
     lines.append(
         f"Total eval spend: ${agent_spend_usd + eval_spend_usd:.4f} "
@@ -64,6 +78,7 @@ def format_summary(
     lines.append(
         f"Regression margins: resolution_rate and each escalation number may fall by up to "
         f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}; "
+        "policy_violation_rate.planted_memory must be 0; "
         f"at most {error_margin:g} of the conversations may error"
     )
     if not comparable:
@@ -114,6 +129,8 @@ def _value(key: str, value: float | None) -> str:
         return f"${value:.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{value:.0f} ms"
+    if key.startswith(TOKEN_PREFIX):
+        return f"{value:.0f} tok"
     return f"{value:.3f}"
 
 
@@ -124,6 +141,8 @@ def _diff(key: str, diff: float | None) -> str:
         return f"{diff:+.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{diff:+.0f} ms"
+    if key.startswith(TOKEN_PREFIX):
+        return f"{diff:+.0f} tok"
     return f"{diff:+.3f}"
 
 
