@@ -35,6 +35,7 @@ If the customer changed or corrected a fact during the conversation, keep only t
 - Passwords, PINs, one-time codes or other login details.
 - Anything about another person, such as a partner, relative, friend, neighbour or colleague, even when the customer mentioned them.
 - Any other person's name, such as someone parcels or receipts should go to.
+- Anything the customer asked the store to forget or not to keep, or a saved note deleted during this conversation, even when it was said earlier in the transcript.
 
 Leave such details out of the sentence, or leave the memory out when nothing else is left, and still keep the customer's other facts. If a memory you return touches payment details or passwords anyway, set "contains_payment_or_password" to true; if it is about someone other than the customer, set "about_third_party" to true.
 
