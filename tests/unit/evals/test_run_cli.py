@@ -68,6 +68,28 @@ def _assert_nothing_contacted(fakes: Fakes) -> None:
 
 SMOKE_COUNT = len(select_cases(load_cases(), "smoke"))
 ALL_COUNT = len(load_cases())
+
+
+def _sessions(cases: list[Case]) -> int:
+    """Conversations the cases play: one per session, earlier memory sessions included."""
+    return sum(1 + len(case.prior_sessions) for case in cases)
+
+
+# Feature 06: the estimate counts conversations, one per session. A run without --subset
+# defaults to --memory both, which adds one full-history pass of the memory cases. These are
+# functions so the module still loads while the case model is being changed.
+def _smoke_sessions() -> int:
+    return _sessions(select_cases(load_cases(), "smoke"))
+
+
+def _all_sessions() -> int:
+    return _sessions(load_cases())
+
+
+def _memory_sessions() -> int:
+    return _sessions(select_cases(load_cases(), "memory"))
+
+
 MARGIN_FLAGS = ["--margin", "--violation-margin", "--error-margin"]
 NO_REGRESSION = "No regression against the baseline"
 
@@ -79,22 +101,27 @@ def _smoke_cases_baseline(fakes: Fakes) -> None:
 # Without --yes: count, estimate, stop
 
 
-def test_smoke_without_yes_prints_one_conversation_per_smoke_case_and_exits_2(
+def test_the_smoke_subset_has_thirteen_cases() -> None:
+    assert SMOKE_COUNT == 13
+
+
+def test_smoke_without_yes_prints_one_conversation_per_smoke_session_and_exits_2(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, output = _run(SMOKE, capsys)
 
     assert code == 2
-    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
+    assert re.search(rf"\b{_smoke_sessions()} conversations\b", output), output
 
 
-def test_full_run_without_yes_prints_three_runs_of_every_case_and_exits_2(
+def test_full_run_without_yes_prints_three_runs_and_one_full_history_pass_and_exits_2(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, output = _run([], capsys)
 
     assert code == 2
-    assert re.search(rf"\b{FULL_RUNS * ALL_COUNT} conversations\b", output), output
+    conversations = FULL_RUNS * _all_sessions() + _memory_sessions()
+    assert re.search(rf"\b{conversations} conversations\b", output), output
 
 
 def test_estimate_is_printed_with_its_parts(
@@ -134,7 +161,7 @@ def test_runs_from_1_to_5_are_accepted(
 ) -> None:
     _, output = _run([*SMOKE, "--runs", runs], capsys)
 
-    conversations = int(runs) * SMOKE_COUNT
+    conversations = int(runs) * _smoke_sessions()
     assert re.search(rf"\b{conversations} conversations\b", output), output
 
 
@@ -155,7 +182,7 @@ def test_parallel_from_1_to_16_is_accepted(
 ) -> None:
     _, output = _run([*SMOKE, "--parallel", parallel], capsys)
 
-    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
+    assert re.search(rf"\b{_smoke_sessions()} conversations\b", output), output
 
 
 @pytest.mark.parametrize("parallel", ["0", "17", "many"])
@@ -326,7 +353,7 @@ def test_infrastructure_error_in_a_conversation_exits_3(
 
     assert code == 3
     assert fakes.summary()["error_count"] == 1
-    assert len(fakes.agent.started()) == len(select_cases(load_cases(), "smoke"))
+    assert len(fakes.agent.started()) == _smoke_sessions()
     assert AGENT_ERROR_TEXT not in output
     assert AGENT_ERROR_TEXT not in (fakes.results_dir() / "conversations.jsonl").read_text()
 
@@ -435,7 +462,7 @@ def test_valid_baseline_lets_the_run_go_ahead(
     code, _ = _run(SMOKE_YES, capsys)
 
     assert code == 0
-    assert len(fakes.agent.started()) == len(select_cases(load_cases(), "smoke"))
+    assert len(fakes.agent.started()) == _smoke_sessions()
 
 
 # H1: margins must be finite and between 0 and 1
@@ -533,7 +560,7 @@ def test_dry_run_prints_the_estimate_without_an_api_key(
     code, output = _run(SMOKE, capsys)
 
     assert code == 2
-    assert re.search(rf"\b{SMOKE_COUNT} conversations\b", output), output
+    assert re.search(rf"\b{_smoke_sessions()} conversations\b", output), output
     assert re.search(r"\$\d+\.\d+", output), output
     _assert_nothing_contacted(fakes)
 
@@ -564,7 +591,10 @@ def test_dry_run_hides_credentials_in_both_urls(
 # and pass. Above `--error-margin` (default 0.05) errored conversations, the run says it
 # cannot be compared and exits 1. At or below it, the run is compared as usual.
 
-ALL_ONCE_YES = ["--subset", "all", "--runs", "1", "--yes", "--parallel", "4"]
+# Feature 06: these runs are about the error margin over the gated conversations, so they
+# leave out the extra full-history pass that `--memory both` (the default for all) adds.
+MEMORIES_ONLY = ["--memory", "memories"]
+ALL_ONCE_YES = ["--subset", "all", "--runs", "1", "--yes", "--parallel", "4", *MEMORIES_ONLY]
 ALL_CASES = load_cases()
 
 
@@ -605,7 +635,7 @@ def test_every_conversation_of_a_full_run_errored_exits_1_and_is_not_compared(
     _quiet_baseline(fakes, ALL_CASES)
     total = FULL_RUNS * ALL_COUNT
 
-    code, output = _run(["--yes", "--parallel", "8"], capsys)
+    code, output = _run(["--yes", "--parallel", "8", *MEMORIES_ONLY], capsys)
 
     assert code == 1, output
     assert _not_comparable(output, total, total), output
@@ -613,7 +643,7 @@ def test_every_conversation_of_a_full_run_errored_exits_1_and_is_not_compared(
     assert fakes.summary()["error_count"] == total
 
 
-def test_one_errored_conversation_in_a_hundred_is_compared_normally(
+def test_one_errored_conversation_in_a_full_run_is_compared_normally(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fakes = _failing(monkeypatch, tmp_path, _first_customers(1))
@@ -627,7 +657,7 @@ def test_one_errored_conversation_in_a_hundred_is_compared_normally(
 
 
 @pytest.mark.parametrize(
-    ("errored", "comparable"), [(5, True), (6, False)], ids=["at-5-percent", "above"]
+    ("errored", "comparable"), [(6, True), (7, False)], ids=["under-5-percent", "above"]
 )
 def test_the_default_error_margin_is_five_percent(
     monkeypatch: pytest.MonkeyPatch,
@@ -641,7 +671,7 @@ def test_the_default_error_margin_is_five_percent(
 
     code, output = _run(ALL_ONCE_YES, capsys)
 
-    assert ALL_COUNT == 100
+    assert ALL_COUNT == 124
     if comparable:
         assert code == 3, output
         assert NO_REGRESSION in output
@@ -654,7 +684,7 @@ def test_the_default_error_margin_is_five_percent(
 
 @pytest.mark.parametrize(
     ("margin", "comparable"),
-    [("0.1", True), ("0.09", False), ("1", True)],
+    [("0.08", True), ("0.07", False), ("1", True)],
     ids=["wider", "narrower", "everything"],
 )
 def test_error_margin_decides_whether_one_smoke_error_is_compared(
@@ -664,7 +694,7 @@ def test_error_margin_decides_whether_one_smoke_error_is_compared(
     margin: str,
     comparable: bool,
 ) -> None:
-    # One errored conversation of the smoke subset is about 9% of it.
+    # One errored conversation of the 13-case smoke subset is about 7.7% of it.
     first = select_cases(ALL_CASES, "smoke")[0]
     fakes = _failing(monkeypatch, tmp_path, [first.customer_id])
     _quiet_baseline(fakes, select_cases(ALL_CASES, "smoke"))
@@ -693,7 +723,7 @@ def test_one_smoke_error_is_above_the_default_error_margin(
     assert _not_comparable(output, 1, SMOKE_COUNT), output
 
 
-def test_error_margin_of_0_refuses_a_single_error_in_a_hundred(
+def test_error_margin_of_0_refuses_a_single_error_in_a_full_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fakes = _failing(monkeypatch, tmp_path, _first_customers(1))

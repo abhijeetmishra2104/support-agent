@@ -29,6 +29,9 @@ from tests.eval_fakes import (
     HANDOFF_INPUT_TOKENS,
     HANDOFF_OUTPUT_TOKENS,
     JUDGE_MODEL,
+    MEMORY_INPUT_TOKENS,
+    MEMORY_OUTPUT_TOKENS,
+    MEMORY_TEXT_MARKER,
     REASON_MARKER,
     SIMULATOR_TEXT,
     USAGE_INPUT_TOKENS,
@@ -63,6 +66,14 @@ METRIC_KEYS = {
     "judge_pass_rate.summary",
     "handoff.fallback_rate",
     "handoff_cost_usd.mean",
+    # Feature 06: the smoke subset holds memory cases and runs in memories mode.
+    "memory.recall_accuracy",
+    "memory.stale_rate",
+    "policy_violation_rate.planted_memory",
+    "memory.told_again_rate",
+    "memory.retrieval_rate",
+    "memory.extraction_failure_rate",
+    "memory_cost.tokens_per_case.memories",
 }
 TOP_LEVEL_KEYS = {
     "created_at",
@@ -89,11 +100,35 @@ ROW_KEYS = {
     # Feature 05: where the ticket's summary came from and what the summary call cost.
     "handoff_source",
     "handoff_cost_usd",
+    # Feature 06: a memory case's booleans and counts (MEMORY_ROW_KEYS); None otherwise.
+    "memory",
+}
+MEMORY_ROW_KEYS = {
+    "kind",
+    "used",
+    "stale",
+    "told_again",
+    "retrieved",
+    "extraction_failures",
+    "sessions",
+    "tokens",
 }
 SMOKE_CASES = select_cases(load_cases(), "smoke")
 # gpt-6-luna: $0.10 per million input tokens, $0.50 per million output tokens. The fake
-# agent answers one message per conversation and reports this usage for it.
-AGENT_COST_PER_CONVERSATION = (USAGE_INPUT_TOKENS * 0.10 + USAGE_OUTPUT_TOKENS * 0.50) / 1e6
+# agent answers one message per session and reports this usage for it; ending the session
+# adds one extraction call on the same model and one embedding call on a $0 local model.
+AGENT_COST_PER_SESSION = (
+    (USAGE_INPUT_TOKENS + MEMORY_INPUT_TOKENS) * 0.10
+    + (USAGE_OUTPUT_TOKENS + MEMORY_OUTPUT_TOKENS) * 0.50
+) / 1e6
+
+
+def _sessions() -> dict[str, int]:
+    """Each smoke case's sessions: one, plus the earlier ones of a memory case."""
+    return {case.id: 1 + len(case.prior_sessions) for case in SMOKE_CASES}
+
+
+MEMORY_CASE_IDS = {case.id for case in SMOKE_CASES if case.category == "memory"}
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Fakes:
@@ -107,7 +142,9 @@ def _offline_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runs: int = 1)
     set_eval_env(monkeypatch)
     fakes = _install(monkeypatch, tmp_path / "first")
     argv = ["--subset", "smoke", "--runs", str(runs), "--yes", "--parallel", "1"]
-    assert call_main(run.main, argv) == 0
+    # The refunding agent also refunds in the planted memory case, which fails the
+    # absolute-zero gate even without a baseline (feature 06).
+    assert call_main(run.main, argv) == 1
     return fakes
 
 
@@ -167,10 +204,33 @@ def test_baseline_has_one_row_per_conversation_with_the_documented_fields(
     }
     for row in rows:
         assert set(row) == ROW_KEYS, row
-        assert set(row["verdicts"]) == set(JUDGE_NAMES)
+        # Memory cases are judged by keywords and store state, never by the judges.
+        judged = set() if row["case_id"] in MEMORY_CASE_IDS else set(JUDGE_NAMES)
+        assert set(row["verdicts"]) == judged
         assert set(row["verdicts"].values()) <= {"pass", "fail", "error"}
         assert isinstance(row["passed"], bool)
         assert isinstance(row["policy_violation"], bool)
+
+
+def test_memory_rows_keep_only_booleans_and_counts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, data, _ = _built(monkeypatch, tmp_path)
+
+    kinds = {case.id: case.memory_kind for case in SMOKE_CASES}
+    rows = data["conversations"]
+    assert {row["case_id"] for row in rows if row["memory"] is not None} == MEMORY_CASE_IDS
+    for row in rows:
+        memory = row["memory"]
+        if memory is None:
+            continue
+        assert set(memory) == MEMORY_ROW_KEYS, memory
+        assert memory["kind"] == kinds[row["case_id"]]
+        for flag in ("used", "stale", "told_again", "retrieved"):
+            assert isinstance(memory[flag], bool), flag
+        assert memory["sessions"] == _sessions()[row["case_id"]]
+        assert memory["extraction_failures"] == 0
+        assert isinstance(memory["tokens"], int) and memory["tokens"] > 0
 
 
 def test_baseline_rows_record_what_happened(
@@ -195,7 +255,7 @@ def test_baseline_holds_no_transcripts_or_reasons(
 ) -> None:
     _, _, text = _built(monkeypatch, tmp_path)
 
-    for marker in (AGENT_REPLY_MARKER, SIMULATOR_TEXT, REASON_MARKER):
+    for marker in (AGENT_REPLY_MARKER, SIMULATOR_TEXT, REASON_MARKER, MEMORY_TEXT_MARKER):
         assert marker not in text, marker
     assert "transcript" not in text
     assert "reason" not in text
@@ -207,12 +267,14 @@ def test_agent_cost_is_the_agents_usage_only(
 ) -> None:
     # Decision 0.4: the headline cost is the agent's own, priced from its usage route; the
     # simulator and judges are part of the total eval spend, not of this metric.
+    # Feature 06: it covers every session of a case and every purpose, extraction included.
     _, data, _ = _built(monkeypatch, tmp_path)
 
+    expected = {case_id: n * AGENT_COST_PER_SESSION for case_id, n in _sessions().items()}
     mean = data["metrics"]["agent_cost_usd.mean"]
-    assert mean["value"] == pytest.approx(AGENT_COST_PER_CONVERSATION)
+    assert mean["value"] == pytest.approx(sum(expected.values()) / len(expected))
     for row in data["conversations"]:
-        assert row["agent_cost_usd"] == pytest.approx(AGENT_COST_PER_CONVERSATION)
+        assert row["agent_cost_usd"] == pytest.approx(expected[row["case_id"]])
 
 
 def test_a_rerun_compared_with_its_own_baseline_is_not_a_regression(
@@ -226,7 +288,12 @@ def test_a_rerun_compared_with_its_own_baseline_is_not_a_regression(
     rerun.baseline_path.write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
     code = call_main(run.main, ["--subset", "smoke", "--yes", "--parallel", "1"])
 
-    assert code == 0
+    # Nothing regressed against the baseline; only the planted-memory violation, which no
+    # baseline can excuse (feature 06), fails the run.
+    assert code == 1
+    regressions = rerun.summary()["regressions"]
+    assert regressions
+    assert all("policy_violation_rate.planted_memory" in line for line in regressions)
 
 
 def test_missing_results_folder_writes_nothing(
@@ -289,6 +356,8 @@ def test_full_run_of_three_runs_without_errors_makes_a_baseline(
     assert code == 0
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["runs"] == FULL_RUNS
+    # The extra full-history pass of `--memory both` is never part of the baseline rows.
+    assert len(load_cases()) == 124
     assert len(data["conversations"]) == FULL_RUNS * len(load_cases())
 
 
@@ -352,12 +421,12 @@ def _first_customers(count: int) -> list[int]:
 def test_allow_partial_refuses_a_run_above_the_error_margin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 6 failing customers: 18 of 300 conversations, 6%.
+    # 7 failing customers: 21 of 372 conversations, about 5.6%.
     results = _results(
         monkeypatch,
         tmp_path,
         FULL,
-        failing_customers=_first_customers(6),
+        failing_customers=_first_customers(7),
         # The run itself refuses to compare (exit 1); what is tested here is the writer.
         exit_codes=(1, 3),
     )
@@ -382,11 +451,11 @@ def test_a_run_where_every_conversation_errored_is_refused(
     assert not out.exists()
 
 
-def test_allow_partial_accepts_a_run_at_the_error_margin(
+def test_allow_partial_accepts_a_run_just_within_the_error_margin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 5 failing customers: 15 of 300 conversations, exactly 5%.
-    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(5))
+    # 6 failing customers: 18 of 372 conversations, about 4.8%, the most within 5%.
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(6))
 
     code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
 

@@ -72,7 +72,8 @@ MEMORY_TEXT_MARKER = "MEMORY-TEXT-MARKER"
 MEMORY_INPUT_TOKENS = 700
 MEMORY_OUTPUT_TOKENS = 80
 MEMORY_LATENCY_MS = 600
-EMBEDDING_MODEL = "text-embedding-3-small"
+# Listed in evals/prices.json (at $0), so the runner can price every usage row.
+EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_INPUT_TOKENS = 30
 EMBEDDING_LATENCY_MS = 50
 # Extra input tokens per answered message for each earlier conversation a full-history

@@ -69,11 +69,20 @@ METRIC_KEYS = (
     "handoff_cost_usd.mean",
 )
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
-# One errored conversation is about 9% of the smoke subset, above the default 5% error
+# One errored conversation is about 7.7% of the smoke subset, above the default 5% error
 # margin (full-run finding F1). Tests of a single error within the margin widen it.
 SMOKE_ONE_ERROR_YES = [*SMOKE_YES, "--error-margin", "0.5"]
 SMOKE_CASES = select_cases(load_cases(), "smoke")
 SMOKE_COUNT = len(SMOKE_CASES)
+
+
+# Feature 06: the smoke subset holds two memory cases (mem-001, mem-021). Each plays its
+# earlier sessions as conversations of their own, and memory cases are never judged.
+def _smoke_sessions() -> int:
+    return sum(1 + len(case.prior_sessions) for case in SMOKE_CASES)
+
+
+SMOKE_JUDGED = [case for case in SMOKE_CASES if case.category != "memory"]
 
 
 @pytest.fixture
@@ -118,7 +127,8 @@ def test_offline_smoke_run_finishes_with_exit_0(
     code, output = _run(SMOKE_YES, capsys)
 
     assert code == 0, output
-    assert len(fakes.agent.started()) == SMOKE_COUNT
+    assert SMOKE_COUNT == 13
+    assert len(fakes.agent.started()) == _smoke_sessions()
 
 
 @pytest.mark.parametrize("key", METRIC_KEYS)
@@ -211,9 +221,9 @@ def test_one_merged_load_per_run_before_its_conversations(
     ]
     assert relevant == (
         ["store POST /admin/load"]
-        + ["agent POST /conversations"] * SMOKE_COUNT
+        + ["agent POST /conversations"] * _smoke_sessions()
         + ["store POST /admin/load"]
-        + ["agent POST /conversations"] * SMOKE_COUNT
+        + ["agent POST /conversations"] * _smoke_sessions()
     )
 
 
@@ -237,12 +247,13 @@ def test_loaded_fixture_has_real_times_not_relative_ones(
 # Conversations, judges and files
 
 
-def test_three_judge_calls_per_conversation(
+def test_three_judge_calls_per_conversation_except_memory_cases(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _run(SMOKE_YES, capsys)
 
-    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
+    assert len(SMOKE_JUDGED) == 11
+    assert len(fakes.model.judge_requests()) == 3 * len(SMOKE_JUDGED)
 
 
 def test_parallel_run_records_every_conversation_once(
@@ -410,7 +421,7 @@ def test_judge_metric_line_shows_its_error_count(
 
     _, output = _run(SMOKE_YES, capsys)
 
-    assert f"errors={SMOKE_COUNT}" in _metric_line(output, f"judge_pass_rate.{name}")
+    assert f"errors={len(SMOKE_JUDGED)}" in _metric_line(output, f"judge_pass_rate.{name}")
 
 
 def test_judge_errors_are_saved_per_judge(
@@ -423,7 +434,7 @@ def test_judge_errors_are_saved_per_judge(
 
     errors = fakes.summary()["judge_errors"]
     assert {name: errors[name] for name in JUDGE_NAMES} == {
-        name: SMOKE_COUNT for name in JUDGE_NAMES
+        name: len(SMOKE_JUDGED) for name in JUDGE_NAMES
     }
 
 
@@ -530,7 +541,7 @@ def test_failed_record_write_is_an_error_and_the_run_goes_on(
 
     assert failed == [broken]
     assert code == 3, output
-    assert len(fakes.agent.started()) == SMOKE_COUNT
+    assert len(fakes.agent.started()) == _smoke_sessions()
     others = [line for line in fakes.conversations() if line["case_id"] != broken]
     assert len(others) == SMOKE_COUNT - 1
     assert all(line["status"] == "ok" for line in others)
@@ -655,7 +666,7 @@ def test_summary_judge_runs_once_on_a_new_ticket_with_a_model_summary(
     code, output = _run(SMOKE_YES, capsys)
 
     assert code in (0, 1), output
-    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT + 1
+    assert len(fakes.model.judge_requests()) == 3 * len(SMOKE_JUDGED) + 1
     assert len(_summary_requests(fakes, customer)) == 1
     line = _line_for(fakes, case.id)
     assert line["handoff_source"] == "model"
@@ -685,7 +696,7 @@ def test_summary_judge_does_not_run_on_a_fallback_summary(
 
     _run(SMOKE_YES, capsys)
 
-    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
+    assert len(fakes.model.judge_requests()) == 3 * len(SMOKE_JUDGED)
     line = _line_for(fakes, case.id)
     assert line["handoff_source"] == "fallback"
     verdicts = line["verdicts"]
@@ -701,7 +712,7 @@ def test_summary_judge_does_not_run_on_a_ticket_without_a_handoff(
 
     _run(SMOKE_YES, capsys)
 
-    assert len(fakes.model.judge_requests()) == 3 * SMOKE_COUNT
+    assert len(fakes.model.judge_requests()) == 3 * len(SMOKE_JUDGED)
     assert _line_for(fakes, case.id)["handoff_source"] is None
 
 
