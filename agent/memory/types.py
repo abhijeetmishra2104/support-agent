@@ -61,4 +61,11 @@ class ExtractionFailed(Exception):  # noqa: N818 (the plan fixes the name)
 
     `args[0]` is a short reason code such as "invalid_output", never transcript or model
     text, so the error can be logged and returned safely.
+
+    `saved` holds the memories this extraction had already saved when it failed (only a
+    database failure part way leaves any), so the caller can take them back; [] otherwise.
     """
+
+    def __init__(self, reason: str, saved: Sequence[Memory] = ()) -> None:
+        super().__init__(reason)
+        self.saved: list[Memory] = list(saved)

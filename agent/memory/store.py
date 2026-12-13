@@ -68,7 +68,8 @@ def supersede(session: Session, *, customer_id: int, old_id: int, new_id: int) -
 
 
 def has_active(session: Session, customer_id: int) -> bool:
-    """Whether the customer has any active memory; lets recall skip the embedding call."""
+    """Whether the customer has any active memory: lets recall skip the embedding call and
+    a turn know whether there are notes to search."""
     query = select(exists().where(MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE))
     return bool(session.scalar(query))
 
@@ -156,6 +157,40 @@ def delete_one(session: Session, customer_id: int, memory_id: int) -> int:
     deleted = session.scalars(
         delete(MemoryRow)
         .where(MemoryRow.customer_id == customer_id, MemoryRow.id.in_(select(chain.c.id)))
+        .returning(MemoryRow.id),
+        execution_options=_NO_SESSION_SYNC,
+    ).all()
+    return len(deleted)
+
+
+def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
+    """Delete exactly these memories of the customer, and make active again the memory
+    each of them directly replaced: what an extraction saved is taken back as if it had
+    never run. Older versions further down a chain stay as they are, and no chain is
+    deleted. Returns the rows deleted.
+
+    The reactivation runs first, since deleting a row clears `superseded_by` on the row it
+    replaced. A row in `memory_ids` is never reactivated, so undoing an addition and the
+    update that replaced it together removes both.
+    """
+    ids = list(memory_ids)
+    if not ids:
+        return 0
+    undone = select(MemoryRow.id).where(MemoryRow.customer_id == customer_id, MemoryRow.id.in_(ids))
+    session.execute(
+        update(MemoryRow)
+        .where(
+            MemoryRow.customer_id == customer_id,
+            MemoryRow.status == SUPERSEDED,
+            MemoryRow.superseded_by.in_(undone),
+            MemoryRow.id.not_in(ids),
+        )
+        .values(status=ACTIVE, superseded_by=None),
+        execution_options=_NO_SESSION_SYNC,
+    )
+    deleted = session.scalars(
+        delete(MemoryRow)
+        .where(MemoryRow.customer_id == customer_id, MemoryRow.id.in_(ids))
         .returning(MemoryRow.id),
         execution_options=_NO_SESSION_SYNC,
     ).all()
