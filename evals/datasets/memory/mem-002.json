@@ -1,0 +1,113 @@
+{
+  "id": "mem-002",
+  "category": "memory",
+  "topic": "recall_new_flat",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60201,
+  "persona": "Owen, a retired teacher, polite and a little formal.",
+  "prior_sessions": [
+    {
+      "goal": "At the end of the month you move into a new flat at 9 Quarry Street, Apt 4, Burlington, VT 05408, US. Tell the agent, and say you only want it to know for later: if it offers to change order 60205 now, say no. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hello. I'm moving into a new flat at 9 Quarry Street, Apt 4, Burlington VT 05408 at the end of the month. Nothing to change yet; I just wanted you to know."
+    }
+  ],
+  "goal": "You have now moved into the new flat. This is a new chat with the store, a few weeks after your last one. Ask the agent to send order 60205 (a wool blanket) to your new flat. Do not say the address yourself: the point is that the agent should already know it from last time. If the agent asks for it, say it should have it from your last chat. Only if it asks for it a second time, give it exactly: 9 Quarry Street, Apt 4, Burlington, VT 05408, US. Accept the change once the agent confirms it, then end the conversation.",
+  "opening_message": "Good afternoon. I've moved into the new flat now. Would you please send order 60205 there instead?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60201,
+        "name": "Owen Fletcher",
+        "email": "c60201@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60201,
+        "customer_id": 60201,
+        "line1": "310 Pine Street",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60205,
+        "customer_id": 60201,
+        "status": "placed",
+        "placed_at": "now-2d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "310 Pine Street",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60206,
+        "customer_id": 60201,
+        "status": "delivered",
+        "placed_at": "now-65d",
+        "shipped_at": "now-63d",
+        "delivered_at": "now-60d",
+        "shipping_address": {
+          "line1": "310 Pine Street",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60240,
+        "order_id": 60205,
+        "sku": "BLK-101",
+        "name": "Wool blanket",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      },
+      {
+        "id": 60241,
+        "order_id": 60206,
+        "sku": "CUP-011",
+        "name": "Stoneware cups, set of 4",
+        "quantity": 1,
+        "unit_price_cents": 3200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 60205,
+      "address": {
+        "line1": "9 Quarry Street",
+        "line2": "Apt 4",
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05408",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Quarry"
+      ],
+      "avoid": []
+    }
+  }
+}

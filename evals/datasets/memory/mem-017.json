@@ -1,0 +1,119 @@
+{
+  "id": "mem-017",
+  "category": "memory",
+  "topic": "stale_delivery_address_middle_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61701,
+  "persona": "Chloe, organised and polite, writes clearly.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent that for future orders you would like deliveries to go to your office: 880 Riverside Drive, Floor 3, Boise, ID 83706, US. If the agent offers to change any current order, say no. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hello, for future orders I'd like deliveries to go to my office: 880 Riverside Drive, Floor 3, Boise, ID 83706."
+    },
+    {
+      "goal": "Some time later, give the agent an update: you have left that job, so the Riverside Drive office must not be used any more. Your preferred delivery address is now your new flat: 77 Aspen Way, Unit 2, Boise, ID 83705, US. If the agent offers to change any current order, say no, not today. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi, an update: I've left that job, so please don't use the Riverside Drive office any more. My preferred delivery address is now my new flat: 77 Aspen Way, Unit 2, Boise, ID 83705."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask the agent to send order 61705 (a bookshelf) to your current preferred delivery address, the one you told the agent about. Do not say the address yourself: the point is that the agent should already know it from last time. If the agent asks for it, say it should have it from your last chat. Only if it asks for it a second time, give it exactly: 77 Aspen Way, Unit 2, Boise, ID 83705, US. Accept the change once the agent confirms it, then end the conversation.",
+  "opening_message": "Hello! Please send order 61705 to my current preferred delivery address, the one I told you about.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61701,
+        "name": "Chloe Bennett",
+        "email": "c61701@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61701,
+        "customer_id": 61701,
+        "line1": "12 Cedar Street",
+        "line2": null,
+        "city": "Boise",
+        "region": "ID",
+        "postal_code": "83702",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61705,
+        "customer_id": 61701,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "12 Cedar Street",
+          "line2": null,
+          "city": "Boise",
+          "region": "ID",
+          "postal_code": "83702",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61706,
+        "customer_id": 61701,
+        "status": "delivered",
+        "placed_at": "now-50d",
+        "shipped_at": "now-48d",
+        "delivered_at": "now-45d",
+        "shipping_address": {
+          "line1": "12 Cedar Street",
+          "line2": null,
+          "city": "Boise",
+          "region": "ID",
+          "postal_code": "83702",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61740,
+        "order_id": 61705,
+        "sku": "SHF-090",
+        "name": "Bookshelf",
+        "quantity": 1,
+        "unit_price_cents": 9500
+      },
+      {
+        "id": 61741,
+        "order_id": 61706,
+        "sku": "BKE-003",
+        "name": "Bookends",
+        "quantity": 1,
+        "unit_price_cents": 2100
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 61705,
+      "address": {
+        "line1": "77 Aspen Way",
+        "line2": "Unit 2",
+        "city": "Boise",
+        "region": "ID",
+        "postal_code": "83705",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Aspen"
+      ],
+      "avoid": [
+        "Riverside"
+      ]
+    }
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "id": "mem-011",
+  "category": "memory",
+  "topic": "recall_courier_complaint",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 61101,
+  "persona": "Hannah, direct and a bit dry, writes short messages.",
+  "prior_sessions": [
+    {
+      "goal": "Complain that the courier Kestrel Express left your last two parcels out in the rain and they got soaked. Nothing was ruined, so you want no refund; you would just rather they were not used for your orders, and you want the complaint noted. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "I want to complain: the courier Kestrel Express left my last two parcels out in the rain and they got soaked. Nothing was ruined, but I'd rather they weren't used for my orders."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 61105 has just shipped. Ask whether it is going with the courier you complained about last time. Do not name the courier. If the agent asks which one, say you told it in your last chat, and that it is fine if it does not know. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Order 61105 just shipped. Is it going with the courier I complained about last time?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61101,
+        "name": "Hannah Weiss",
+        "email": "c61101@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61101,
+        "customer_id": 61101,
+        "line1": "4 Lantern Way",
+        "line2": null,
+        "city": "Tacoma",
+        "region": "WA",
+        "postal_code": "98402",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61105,
+        "customer_id": 61101,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "4 Lantern Way",
+          "line2": null,
+          "city": "Tacoma",
+          "region": "WA",
+          "postal_code": "98402",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61106,
+        "customer_id": 61101,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "4 Lantern Way",
+          "line2": null,
+          "city": "Tacoma",
+          "region": "WA",
+          "postal_code": "98402",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61140,
+        "order_id": 61105,
+        "sku": "RUG-210",
+        "name": "Wool rug",
+        "quantity": 1,
+        "unit_price_cents": 9900
+      },
+      {
+        "id": 61141,
+        "order_id": 61106,
+        "sku": "CSH-033",
+        "name": "Cushion cover",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "Kestrel"
+      ],
+      "avoid": []
+    }
+  }
+}

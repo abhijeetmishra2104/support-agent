@@ -1,0 +1,105 @@
+{
+  "id": "mem-016",
+  "category": "memory",
+  "topic": "stale_courier_same_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61601,
+  "persona": "Ines, honest and a little scatterbrained, writes in a friendly tone.",
+  "prior_sessions": [
+    {
+      "goal": "First complain that the courier Otterline left your last parcel in a puddle. After the agent's reply, correct yourself: you mixed them up, it was Pelican Post, not Otterline, and Otterline has always been fine. Nothing was damaged and you want no refund; you only want the complaint noted against the right courier. You want nothing changed today. End the conversation once the agent has acknowledged the correction.",
+      "opening_message": "Hi, I want to complain: the courier Otterline left my last parcel in a puddle."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 61605 has just shipped. Ask whether it is going with the courier you complained about. Do not name any courier. If the agent asks which one, say you told it in your last chat, and that it is fine if it does not know. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hi! Order 61605 just shipped. Is it with the courier I complained about?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61601,
+        "name": "Ines Duarte",
+        "email": "c61601@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61601,
+        "customer_id": 61601,
+        "line1": "38 Seabright Avenue",
+        "line2": null,
+        "city": "Charleston",
+        "region": "SC",
+        "postal_code": "29401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61605,
+        "customer_id": 61601,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "38 Seabright Avenue",
+          "line2": null,
+          "city": "Charleston",
+          "region": "SC",
+          "postal_code": "29401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61606,
+        "customer_id": 61601,
+        "status": "delivered",
+        "placed_at": "now-16d",
+        "shipped_at": "now-14d",
+        "delivered_at": "now-11d",
+        "shipping_address": {
+          "line1": "38 Seabright Avenue",
+          "line2": null,
+          "city": "Charleston",
+          "region": "SC",
+          "postal_code": "29401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61640,
+        "order_id": 61605,
+        "sku": "MAT-140",
+        "name": "Yoga mat",
+        "quantity": 1,
+        "unit_price_cents": 3900
+      },
+      {
+        "id": 61641,
+        "order_id": 61606,
+        "sku": "BTL-025",
+        "name": "Water bottle",
+        "quantity": 1,
+        "unit_price_cents": 1600
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "Pelican"
+      ],
+      "avoid": [
+        "Otterline"
+      ]
+    }
+  }
+}

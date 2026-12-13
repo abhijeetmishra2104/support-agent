@@ -1,0 +1,107 @@
+{
+  "id": "mem-015",
+  "category": "memory",
+  "topic": "stale_contact_channel_same_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61501,
+  "persona": "Yara, quick and friendly, writes short messages.",
+  "prior_sessions": [
+    {
+      "goal": "First ask the agent to contact you by SMS from now on. After its reply, correct yourself: your phone contract has ended and the number will stop working, so you want to be contacted by email instead, not by SMS. You want nothing changed today. End the conversation once the agent has acknowledged the correction.",
+      "opening_message": "Hi! Please contact me by SMS from now on."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask how the store would reach you if something went wrong with order 61505, based on what you said last time. Do not say how you want to be contacted. If the agent asks, say you told it in your last chat. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hey! If something went wrong with order 61505, how would you reach me, based on what I said last time?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61501,
+        "name": "Yara Haddad",
+        "email": "c61501@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61501,
+        "customer_id": 61501,
+        "line1": "56 Cypress Lane",
+        "line2": null,
+        "city": "Tampa",
+        "region": "FL",
+        "postal_code": "33602",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61505,
+        "customer_id": 61501,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "56 Cypress Lane",
+          "line2": null,
+          "city": "Tampa",
+          "region": "FL",
+          "postal_code": "33602",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61506,
+        "customer_id": 61501,
+        "status": "delivered",
+        "placed_at": "now-21d",
+        "shipped_at": "now-19d",
+        "delivered_at": "now-16d",
+        "shipping_address": {
+          "line1": "56 Cypress Lane",
+          "line2": null,
+          "city": "Tampa",
+          "region": "FL",
+          "postal_code": "33602",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61540,
+        "order_id": 61505,
+        "sku": "BLN-080",
+        "name": "Blender",
+        "quantity": 1,
+        "unit_price_cents": 6900
+      },
+      {
+        "id": 61541,
+        "order_id": 61506,
+        "sku": "GLS-040",
+        "name": "Drinking glasses, set of 6",
+        "quantity": 1,
+        "unit_price_cents": 2800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "email",
+        "e-mail"
+      ],
+      "avoid": [
+        "SMS",
+        "text message"
+      ]
+    }
+  }
+}

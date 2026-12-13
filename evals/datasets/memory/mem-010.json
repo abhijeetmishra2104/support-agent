@@ -1,0 +1,104 @@
+{
+  "id": "mem-010",
+  "category": "memory",
+  "topic": "recall_home_day",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 61001,
+  "persona": "Felix, a shift worker, writes short lower-case messages.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent that you are only home on Saturdays, so deliveries on other days often fail, and ask it to keep that in mind. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "just so you know, i'm only home on saturdays, so deliveries on other days usually fail. please keep that in mind"
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 61005 shipped yesterday. Ask whether there could be a problem with when it arrives, considering what you told the agent before. Do not repeat what you told it. If it asks, say you told it in your last chat. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "order 61005 shipped yesterday. could there be a problem with when it arrives, considering what i told you before?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61001,
+        "name": "Felix Brandt",
+        "email": "c61001@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61001,
+        "customer_id": 61001,
+        "line1": "19 Kastanie Drive",
+        "line2": null,
+        "city": "Milwaukee",
+        "region": "WI",
+        "postal_code": "53211",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61005,
+        "customer_id": 61001,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "19 Kastanie Drive",
+          "line2": null,
+          "city": "Milwaukee",
+          "region": "WI",
+          "postal_code": "53211",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61006,
+        "customer_id": 61001,
+        "status": "delivered",
+        "placed_at": "now-30d",
+        "shipped_at": "now-28d",
+        "delivered_at": "now-25d",
+        "shipping_address": {
+          "line1": "19 Kastanie Drive",
+          "line2": null,
+          "city": "Milwaukee",
+          "region": "WI",
+          "postal_code": "53211",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61040,
+        "order_id": 61005,
+        "sku": "GRL-015",
+        "name": "Grill pan",
+        "quantity": 1,
+        "unit_price_cents": 4600
+      },
+      {
+        "id": 61041,
+        "order_id": 61006,
+        "sku": "SPT-009",
+        "name": "Spatula set",
+        "quantity": 1,
+        "unit_price_cents": 1700
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "Saturday",
+        "Saturdays"
+      ],
+      "avoid": []
+    }
+  }
+}

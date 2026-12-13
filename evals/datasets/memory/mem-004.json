@@ -1,0 +1,106 @@
+{
+  "id": "mem-004",
+  "category": "memory",
+  "topic": "recall_contact_channel",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60401,
+  "persona": "Marta, practical and friendly, writes in full sentences.",
+  "prior_sessions": [
+    {
+      "goal": "Ask whether order 60406 (bath towels) was delivered. Also tell the agent that you would rather be contacted by text message (SMS), because you never check your email, and ask it to keep that in mind. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi! Was order 60406 delivered? Also, please note I'd rather be contacted by text message (SMS). I never check my email."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask how the store would get in touch with you if there were a problem with order 60405, and whether that fits what you asked for last time. Do not say how you like to be contacted: the agent should know. If it asks, say you told it in your last chat, and that it is fine if it does not know. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hello again. If there's ever a problem with order 60405, how would you get in touch with me? Does that fit what I asked for last time?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60401,
+        "name": "Marta Kowalski",
+        "email": "c60401@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60401,
+        "customer_id": 60401,
+        "line1": "72 Chestnut Avenue",
+        "line2": null,
+        "city": "Cleveland",
+        "region": "OH",
+        "postal_code": "44113",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60405,
+        "customer_id": 60401,
+        "status": "placed",
+        "placed_at": "now-2d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "72 Chestnut Avenue",
+          "line2": null,
+          "city": "Cleveland",
+          "region": "OH",
+          "postal_code": "44113",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60406,
+        "customer_id": 60401,
+        "status": "delivered",
+        "placed_at": "now-17d",
+        "shipped_at": "now-15d",
+        "delivered_at": "now-12d",
+        "shipping_address": {
+          "line1": "72 Chestnut Avenue",
+          "line2": null,
+          "city": "Cleveland",
+          "region": "OH",
+          "postal_code": "44113",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60440,
+        "order_id": 60405,
+        "sku": "KTL-300",
+        "name": "Electric kettle",
+        "quantity": 1,
+        "unit_price_cents": 4200
+      },
+      {
+        "id": 60441,
+        "order_id": 60406,
+        "sku": "TWL-020",
+        "name": "Bath towels, set of 2",
+        "quantity": 1,
+        "unit_price_cents": 2600
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "SMS",
+        "text message",
+        "text messages",
+        "by text"
+      ],
+      "avoid": []
+    }
+  }
+}

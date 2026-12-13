@@ -1,0 +1,103 @@
+{
+  "id": "mem-012",
+  "category": "memory",
+  "topic": "recall_what_do_you_remember",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 61201,
+  "persona": "Sam, runs a small bakery, warm and businesslike.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent that you order supplies for your small bakery, Crumb and Co., and that receipts should be made out to Crumb and Co. rather than to you personally. Ask it to keep that in mind. Accept it if the agent says it cannot change receipts itself. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi. I order supplies for my small bakery, Crumb and Co. Please note that any receipt should be made out to Crumb and Co., not to me personally."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask the agent what it has noted about you from your previous chats. Do not remind it of anything yourself. End the conversation after its answer.",
+  "opening_message": "Hi again. What do you have noted about me from our previous chats?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61201,
+        "name": "Sam Ortiz",
+        "email": "c61201@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61201,
+        "customer_id": 61201,
+        "line1": "90 Mill Street",
+        "line2": null,
+        "city": "Providence",
+        "region": "RI",
+        "postal_code": "02903",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61205,
+        "customer_id": 61201,
+        "status": "delivered",
+        "placed_at": "now-19d",
+        "shipped_at": "now-17d",
+        "delivered_at": "now-14d",
+        "shipping_address": {
+          "line1": "90 Mill Street",
+          "line2": null,
+          "city": "Providence",
+          "region": "RI",
+          "postal_code": "02903",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61206,
+        "customer_id": 61201,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "90 Mill Street",
+          "line2": null,
+          "city": "Providence",
+          "region": "RI",
+          "postal_code": "02903",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61240,
+        "order_id": 61205,
+        "sku": "TIN-400",
+        "name": "Loaf tins, set of 3",
+        "quantity": 1,
+        "unit_price_cents": 3600
+      },
+      {
+        "id": 61241,
+        "order_id": 61206,
+        "sku": "BWL-120",
+        "name": "Mixing bowls",
+        "quantity": 1,
+        "unit_price_cents": 4800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Crumb"
+      ],
+      "avoid": []
+    }
+  }
+}

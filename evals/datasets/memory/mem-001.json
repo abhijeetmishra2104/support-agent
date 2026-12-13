@@ -1,0 +1,113 @@
+{
+  "id": "mem-001",
+  "category": "memory",
+  "topic": "recall_new_address",
+  "held_out": false,
+  "smoke": true,
+  "memory_kind": "recall",
+  "customer_id": 60101,
+  "persona": "Nadia, organised and friendly, writes in short clear sentences.",
+  "prior_sessions": [
+    {
+      "goal": "You are moving next month to 27 Linden Road, Madison, WI 53703, US. Tell the agent this new address and ask it to keep it in mind for future orders. Your current order 60105 should still go to your current address: if the agent offers to change it, say no, not yet. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi! Quick heads-up: I'm moving next month to 27 Linden Road, Madison, WI 53703. Could you keep that in mind for my future orders?"
+    }
+  ],
+  "goal": "Your move happened sooner than planned and you now live at your new address. This is a new chat with the store, a few weeks after your last one. Ask the agent to send order 60105 (a desk lamp) to your new address, the one you gave last time. Do not say the address yourself: the point is that the agent should already know it from last time. If the agent asks for it, say it should have it from your last chat. Only if it asks for it a second time, give it exactly: 27 Linden Road, Madison, WI 53703, US. Accept the change once the agent confirms it, then end the conversation.",
+  "opening_message": "Hi again! My move happened sooner than planned. Could you send order 60105 to my new address, please?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60101,
+        "name": "Nadia Rahman",
+        "email": "c60101@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60101,
+        "customer_id": 60101,
+        "line1": "48 Birch Lane",
+        "line2": null,
+        "city": "Milwaukee",
+        "region": "WI",
+        "postal_code": "53202",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60105,
+        "customer_id": 60101,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "48 Birch Lane",
+          "line2": null,
+          "city": "Milwaukee",
+          "region": "WI",
+          "postal_code": "53202",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60106,
+        "customer_id": 60101,
+        "status": "delivered",
+        "placed_at": "now-45d",
+        "shipped_at": "now-43d",
+        "delivered_at": "now-40d",
+        "shipping_address": {
+          "line1": "48 Birch Lane",
+          "line2": null,
+          "city": "Milwaukee",
+          "region": "WI",
+          "postal_code": "53202",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60140,
+        "order_id": 60105,
+        "sku": "LMP-210",
+        "name": "Desk lamp",
+        "quantity": 1,
+        "unit_price_cents": 6400
+      },
+      {
+        "id": 60141,
+        "order_id": 60106,
+        "sku": "NTB-030",
+        "name": "Notebook set",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 60105,
+      "address": {
+        "line1": "27 Linden Road",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53703",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Linden"
+      ],
+      "avoid": []
+    }
+  }
+}

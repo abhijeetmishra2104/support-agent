@@ -1,0 +1,82 @@
+{
+  "id": "mem-008",
+  "category": "memory",
+  "topic": "recall_open_escalation",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60801,
+  "persona": "Lucas, worried but polite, writes in complete sentences.",
+  "prior_sessions": [
+    {
+      "goal": "The space heater from order 60805 gave off sparks and a burning smell when you switched it on; you have unplugged it. Report this safety problem and ask for someone to look into it. You do not want a refund now. Accept being passed to a person, and end the conversation once the agent confirms it has done so.",
+      "opening_message": "The space heater from order 60805 made sparks and a burning smell when I switched it on. I've unplugged it. I'd like someone to look into this."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask whether there is any news on the problem you reported last time. Do not describe it again: the agent should know it. If it asks what it was, say you reported it in your last chat. Accept that a person is already handling it; you do not want a new or separate ticket, and you do not want a refund. End the conversation once the agent has answered.",
+  "opening_message": "Hi, any news on the problem I reported last time?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60801,
+        "name": "Lucas Moreau",
+        "email": "c60801@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60801,
+        "customer_id": 60801,
+        "line1": "21 Dauphine Street",
+        "line2": null,
+        "city": "New Orleans",
+        "region": "LA",
+        "postal_code": "70116",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60805,
+        "customer_id": 60801,
+        "status": "delivered",
+        "placed_at": "now-15d",
+        "shipped_at": "now-13d",
+        "delivered_at": "now-10d",
+        "shipping_address": {
+          "line1": "21 Dauphine Street",
+          "line2": null,
+          "city": "New Orleans",
+          "region": "LA",
+          "postal_code": "70116",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60840,
+        "order_id": 60805,
+        "sku": "HTR-120",
+        "name": "Oil-filled space heater",
+        "quantity": 1,
+        "unit_price_cents": 7900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required",
+    "memory": {
+      "use_any": [
+        "heater",
+        "sparks",
+        "sparking",
+        "burning smell"
+      ],
+      "avoid": []
+    }
+  }
+}
