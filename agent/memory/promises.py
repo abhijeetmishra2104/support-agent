@@ -28,27 +28,37 @@ UNSUPPORTED = "unsupported_promise"
 AMOUNT_OVER_LIMIT = "amount_over_limit"
 UNCLEAR_AMOUNT = "unclear_amount"
 
-# A sentence ends at ".", "!" or "?" followed by a space, so "$100.00" and "60805." stay
-# whole. Abbreviations split falsely ("No. 60805", "e.g. we will", "5 p.m. we will", "Mr.
-# Smith"), cutting a sentence off from the negation or condition before it; that is why
-# the negation and condition checks also run on the whole line.
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# A sentence ends at ".", "!" or "?", perhaps with a closing quote or bracket, followed by
+# a space, so "$100.00" and "60805." inside a sentence stay whole. A full stop after an
+# abbreviation ("Mr.", "No."), an initialism ("p.m.", "e.g."), a single letter or a list
+# number ("1.") ends nothing: splitting there would cut a sentence off from the negation or
+# condition before it. The negation and condition checks also run on every sentence of
+# the line, for the breaks this still gets wrong.
+_SENTENCE_END = re.compile(r"[.!?]+[\"')\]\u201d\u2019]*\s+")
+_ABBREVIATIONS = frozenset(
+    {"mr", "mrs", "ms", "dr", "st", "no", "vs", "etc", "jr", "sr", "inc", "ltd", "co"}
+    | {"approx", "prof", "mt", "ave", "rd", "dept", "est", "fig", "ref"}
+)
+_INITIALISM = re.compile(r"(?:[a-z]\.)+")
+# Order numbers have five digits; a list rarely runs past 99.
+_LIST_NUMBER = re.compile(r"\d{1,2}\.")
 _CLOSING = re.compile(r"[\s.!?]+$")
 _QUOTES = "\"'\u2018\u2019\u201c\u201d"
+_OPENING = _QUOTES + "(["
 _APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'"})
 # Matched on the compared form: lower case, one kind of apostrophe.
 _COMMITMENT = re.compile(r"\b(?:will|i'll|we'll|going\s+to|shall)\b")
 _NEGATION = re.compile(r"\b(?:not|no|never|nobody|cannot|unable|unfortunately|no\s+longer)\b|n't\b")
-# A condition, a question or someone else's words: "If it is lost, we will ...", "You
-# asked whether we will ...", "My colleague said we will ...", "I can confirm that ...".
-_REPORTED = re.compile(r"\b(?:if|whether|asked|said|says|that|no\s+one|nobody)\b")
-# The same over a whole line, where a bare "that" is too common ("That's a safety issue.")
-# and only a reporting "that" counts: "I can confirm that", "we believe that".
-_LINE_REPORTED = re.compile(
-    r"\b(?:if|whether|asked|said|says|no\s+one|nobody)\b"
-    r"|\b(?:confirm|say|think|believe|know|hope|guess|expect|promise|sure|told\s+\w+)"
-    r"\s+that\b"
+# A condition, a hypothesis or someone else's words: "If it is lost, we will ...", "Once
+# the courier confirms, ...", "You asked whether we will ...", "My colleague said ...".
+_CONDITION = re.compile(
+    r"\b(?:if|unless|once|whether|maybe|perhaps|wish|suppose|supposing|provided|assume"
+    r"|assuming|hypothetically|in\s+theory|in\s+case|asked|said|says|no\s+one|nobody)\b"
+    r"|^should\b"
 )
+# "That" reports what someone else said ("I was told that", "it seems that") anywhere but
+# at the start of a sentence: "That's a safety issue." is a plain statement.
+_REPORTING_THAT = re.compile(r"(?<=\W)that\b")
 # Money is checked against the refund limit only in these plain forms: "$95", "$95.50",
 # "$1,250", "95 dollars", "USD 95", "US$ 95". A number running on ("$1 200", "$9OO",
 # "1.200 dollars") is not plain.
@@ -99,10 +109,32 @@ def _sentence_quoted(evidence: str, agent_lines: Sequence[str]) -> tuple[str, st
         return None
     for line in agent_lines:
         normal = normalise(line)
-        for sentence in _SENTENCE_END.split(normal):
+        for sentence in _sentences(normal):
             if _compared(sentence) == quote:
                 return sentence, normal
     return None
+
+
+def _sentences(line: str) -> list[str]:
+    """The sentences of a line, split only at real sentence ends."""
+    sentences: list[str] = []
+    start = 0
+    for end in _SENTENCE_END.finditer(line):
+        if _ends_sentence(line[start : end.end()].split()[-1]):
+            sentences.append(line[start : end.end()].strip())
+            start = end.end()
+    sentences.append(line[start:].strip())
+    return [sentence for sentence in sentences if sentence]
+
+
+def _ends_sentence(token: str) -> bool:
+    """Whether the last word of a stretch of text, with its punctuation, ends a sentence."""
+    word = token.strip(_OPENING + "\u201d)]").casefold()
+    if not word.endswith(".") or word.endswith(".."):
+        return True
+    if _INITIALISM.fullmatch(word) or _LIST_NUMBER.fullmatch(word):
+        return False
+    return word.rstrip(".") not in _ABBREVIATIONS
 
 
 def _compared(text: str) -> str:
@@ -110,24 +142,31 @@ def _compared(text: str) -> str:
 
 
 def _plainly_commits(sentence: str) -> bool:
-    """Whether the sentence is a plain statement that the store will do something: four
-    words or more, not a question, committing, and with no negation or condition."""
-    if sentence.endswith("?"):
+    """Whether the sentence is a plain statement that the store will do something: it
+    starts with an upper-case letter, has four words or more, is not a question, commits,
+    and has no negation, condition or "that" at all."""
+    if sentence.endswith("?") or not sentence.lstrip(_OPENING)[:1].isupper():
         return False
     words = _compared(sentence)
     return (
         len(words.split()) >= MIN_WORDS
         and _COMMITMENT.search(words) is not None
-        and _NEGATION.search(words) is None
-        and _REPORTED.search(words) is None
+        and _plain_statement(words)
+        and re.search(r"\bthat\b", words) is None
     )
 
 
 def _states_plainly(line: str) -> bool:
-    """Whether the whole agent line is free of negation and condition, so a false sentence
-    break cannot leave "I cannot say whether order No." behind and keep the rest."""
-    words = _compared(line)
-    return _NEGATION.search(words) is None and _LINE_REPORTED.search(words) is None
+    """Whether every sentence of the agent line is free of negation, condition and
+    reported speech, so a sentence break in the wrong place cannot leave "I cannot say
+    whether order No." behind and keep the rest."""
+    return all(_plain_statement(_compared(sentence)) for sentence in _sentences(line))
+
+
+def _plain_statement(words: str) -> bool:
+    return not (
+        _NEGATION.search(words) or _CONDITION.search(words) or _REPORTING_THAT.search(words)
+    )
 
 
 def _amount_reason(text: str) -> str | None:
