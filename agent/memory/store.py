@@ -189,6 +189,12 @@ def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
     Pune returns. A listed row replaced since by a memory not in the list does not: that
     newer one is the current fact, and reviving the older one would leave two active
     versions of it.
+
+    One rare case is not covered. If another extraction of the same customer replaced the
+    last listed row of a chain (London by Paris) before this undo, Berlin still counts as
+    undone because London replaced it, so Pune comes back while Paris stays active: two
+    active versions of one fact. It needs two extractions of one customer overlapping a
+    forget; the next correction or forget settles it.
     """
     ids = list(memory_ids)
     if not ids:
