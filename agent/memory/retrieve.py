@@ -7,17 +7,82 @@
 
 so a clearly more relevant memory always wins, and between near-equals the newer one does:
 a fact the customer gave last week beats the same kind of fact from last year.
+
+`recall` is the query around it: embed the query, take the customer's 20 nearest active
+memories from the database, rank them and keep the best few.
 """
 
+import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
-from agent.memory.types import Memory
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from agent.llm import ModelCallRecord
+from agent.memory import store
+from agent.memory.embeddings import Embedder, EmbeddingFailed
+from agent.memory.types import Memory, MemoryUnavailable
+
+logger = logging.getLogger(__name__)
 
 RECENCY_WEIGHT = 0.2
 HALF_LIFE_DAYS = 30.0
 SECONDS_PER_DAY = 86_400.0
+# Ranking reorders only what the vector search returns, so recency can lift a memory from
+# 20th to first but never pull in one that is not among the 20 nearest.
+CANDIDATE_POOL = 20
+# A first message can be long; its opening carries the topic, and the embedding stays cheap.
+MAX_QUERY_CHARS = 2_000
+
+
+def recall(
+    sessions: sessionmaker[Session],
+    embedder: Embedder,
+    customer_id: int,
+    query: str,
+    limit: int,
+    *,
+    on_call: Callable[[ModelCallRecord], None],
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    now: datetime,
+) -> list[Memory]:
+    """The customer's `limit` best active memories for `query`, best first.
+
+    A customer with no active memory costs one cheap query and no embedding call. A blank
+    query has nothing to compare, so the newest memories are returned. Raises
+    MemoryUnavailable when the embedding or the database fails; the reason is logged as a
+    code, never the query.
+    """
+    if limit < 1:
+        return []
+    start = clock()
+    try:
+        with sessions.begin() as session:
+            if not store.has_active(session, customer_id):
+                return []
+            if not query.strip():
+                return store.list_active(session, customer_id)[:limit]
+        [vector] = embedder.embed([query[:MAX_QUERY_CHARS]], on_call, sleep, clock)
+        with sessions.begin() as session:
+            pool = store.candidates(session, customer_id, vector, CANDIDATE_POOL)
+    except EmbeddingFailed as error:
+        logger.warning("memory recall failed customer_id=%d reason=%s", customer_id, error)
+        raise MemoryUnavailable("embedding_failed") from error
+    except SQLAlchemyError as error:
+        logger.warning("memory recall failed customer_id=%d reason=database", customer_id)
+        raise MemoryUnavailable("database") from error
+    chosen = rank(pool, now)[:limit]
+    logger.info(
+        "memory recall customer_id=%d candidates=%d returned=%d latency_ms=%d",
+        customer_id,
+        len(pool),
+        len(chosen),
+        round((clock() - start) * 1000),
+    )
+    return chosen
 
 
 def rank(candidates: Sequence[tuple[Memory, float]], now: datetime) -> list[Memory]:

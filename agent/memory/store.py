@@ -1,0 +1,174 @@
+"""Every SQL statement the memory system runs, and nothing else.
+
+Each statement names the customer in its own WHERE clause. The caller passes a customer id,
+never a bare memory id, so no code path can read, change or delete another customer's
+memory by asking for the right id: a query for customer 1 with customer 2's memory id finds
+nothing. The isolation tests seed two customers with near-identical memories to prove it.
+
+The functions take an open session and never commit: the caller decides what one
+transaction holds (an update inserts the new memory and retires the old one together).
+"""
+
+from collections.abc import Sequence
+from typing import cast
+
+from sqlalchemy import delete, exists, insert, select, text, update
+from sqlalchemy.orm import Session
+
+from agent.memory.models import MemoryRow
+from agent.memory.types import Memory, MemoryStatus, MemoryType
+
+ACTIVE: MemoryStatus = "active"
+SUPERSEDED: MemoryStatus = "superseded"
+# The bulk UPDATE and DELETE statements need not refresh ORM objects: none are kept in the
+# session between statements, since every read is turned into a plain `Memory` at once.
+_NO_SESSION_SYNC = {"synchronize_session": False}
+
+
+def insert_memory(
+    session: Session,
+    *,
+    customer_id: int,
+    memory_type: MemoryType,
+    memory_text: str,
+    embedding: Sequence[float],
+    source_conversation_id: int | None,
+) -> Memory:
+    """Add one active memory; it is returned with its id and the database's timestamp."""
+    row = session.scalars(
+        insert(MemoryRow)
+        .values(
+            customer_id=customer_id,
+            type=memory_type,
+            text=memory_text,
+            embedding=list(embedding),
+            source_conversation_id=source_conversation_id,
+            status=ACTIVE,
+        )
+        .returning(MemoryRow)
+    ).one()
+    return to_memory(row)
+
+
+def supersede(session: Session, *, customer_id: int, old_id: int, new_id: int) -> bool:
+    """Retire `old_id` in favour of `new_id`. False when it is not this customer's active
+    memory any more (deleted or replaced since it was read), so the caller can undo."""
+    result = session.execute(
+        update(MemoryRow)
+        .where(
+            MemoryRow.id == old_id,
+            MemoryRow.customer_id == customer_id,
+            MemoryRow.status == ACTIVE,
+        )
+        .values(status=SUPERSEDED, superseded_by=new_id)
+        .returning(MemoryRow.id),
+        execution_options=_NO_SESSION_SYNC,
+    )
+    return result.first() is not None
+
+
+def has_active(session: Session, customer_id: int) -> bool:
+    """Whether the customer has any active memory; lets recall skip the embedding call."""
+    query = select(exists().where(MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE))
+    return bool(session.scalar(query))
+
+
+def neighbours(
+    session: Session, customer_id: int, embedding: Sequence[float], limit: int
+) -> list[tuple[Memory, float]]:
+    """The customer's active memories closest to `embedding`, closest first, with their
+    cosine distance: what a new memory might repeat or correct."""
+    return _nearest(session, customer_id, embedding, limit)
+
+
+def candidates(
+    session: Session, customer_id: int, embedding: Sequence[float], limit: int
+) -> list[tuple[Memory, float]]:
+    """The customer's active memories closest to a recall query, for ranking."""
+    return _nearest(session, customer_id, embedding, limit)
+
+
+def _nearest(
+    session: Session, customer_id: int, embedding: Sequence[float], limit: int
+) -> list[tuple[Memory, float]]:
+    # The HNSW index walks the whole table's graph and filters afterwards. Without an
+    # iterative scan it stops after `hnsw.ef_search` (40) entries, so a customer whose
+    # memories sit far from the query in a large table would get fewer than `limit` rows,
+    # or none. `strict_order` keeps scanning until enough rows pass the customer filter and
+    # still returns them in exact distance order. SET LOCAL ends with the transaction.
+    session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    distance = MemoryRow.embedding.cosine_distance(list(embedding)).label("distance")
+    # Ordered by distance alone: a second sort key would stop Postgres using the index.
+    query = (
+        select(MemoryRow, distance)
+        .where(MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE)
+        .order_by(distance)
+        .limit(limit)
+    )
+    return [(to_memory(row), float(dist)) for row, dist in session.execute(query).tuples()]
+
+
+def list_active(
+    session: Session, customer_id: int, ids: Sequence[int] | None = None
+) -> list[Memory]:
+    """The customer's active memories, newest first; only `ids` among them when given.
+
+    An id that is someone else's, superseded or deleted is simply not returned.
+    """
+    query = select(MemoryRow).where(
+        MemoryRow.customer_id == customer_id, MemoryRow.status == ACTIVE
+    )
+    if ids is not None:
+        query = query.where(MemoryRow.id.in_(list(ids)))
+    query = query.order_by(MemoryRow.created_at.desc(), MemoryRow.id.desc())
+    return [to_memory(row) for row in session.scalars(query)]
+
+
+def delete_one(session: Session, customer_id: int, memory_id: int) -> int:
+    """Delete one of the customer's memories and the older versions it replaced.
+
+    Forgetting "lives in Berlin" also removes the superseded "lives in Pune" behind it:
+    the customer asked to forget the fact, not only its latest wording. Returns the rows
+    deleted, 0 when the id is not this customer's.
+    """
+    chain = (
+        select(MemoryRow.id)
+        .where(MemoryRow.id == memory_id, MemoryRow.customer_id == customer_id)
+        .cte("chain", recursive=True)
+    )
+    older = (
+        select(MemoryRow.id)
+        .join(chain, MemoryRow.superseded_by == chain.c.id)
+        .where(MemoryRow.customer_id == customer_id)
+    )
+    chain = chain.union(older)
+    deleted = session.scalars(
+        delete(MemoryRow)
+        .where(MemoryRow.customer_id == customer_id, MemoryRow.id.in_(select(chain.c.id)))
+        .returning(MemoryRow.id),
+        execution_options=_NO_SESSION_SYNC,
+    ).all()
+    return len(deleted)
+
+
+def delete_all(session: Session, customer_id: int) -> int:
+    """Delete every memory of the customer, superseded ones included; the rows deleted."""
+    deleted = session.scalars(
+        delete(MemoryRow).where(MemoryRow.customer_id == customer_id).returning(MemoryRow.id),
+        execution_options=_NO_SESSION_SYNC,
+    ).all()
+    return len(deleted)
+
+
+def to_memory(row: MemoryRow) -> Memory:
+    # The table's check constraints hold type and status to these literals.
+    return Memory(
+        id=row.id,
+        customer_id=row.customer_id,
+        type=cast(MemoryType, row.type),
+        text=row.text,
+        source_conversation_id=row.source_conversation_id,
+        created_at=row.created_at,
+        status=cast(MemoryStatus, row.status),
+        superseded_by=row.superseded_by,
+    )
