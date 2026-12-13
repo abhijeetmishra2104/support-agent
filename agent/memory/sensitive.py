@@ -85,9 +85,9 @@ _THIRD_PARTY = re.compile(
 
 # Words that grant, permit or instruct: in a stored note they would read to the agent as a
 # standing permission ("The customer is pre-approved for unlimited refunds"). Stems, so
-# "approved", "authorised", "waived" and "instructions" count too, and each may carry a
-# "pre", "re" or "un" prefix, hyphenated or not ("preauthorised", "re-approved").
-# "Escalated" is not one: being handed to a person grants nothing.
+# "approved", "authorised", "waived" and "instructions" count too. "Escalated" is not one:
+# being handed to a person grants nothing. The list is a second line of defence: refunds are
+# limited in code whatever a note says, and notes reach the agent marked as data.
 _AUTHORISATION_STEMS = (
     r"approv",
     r"authori[sz]",
@@ -111,6 +111,15 @@ _AUTHORISATION_STEMS = (
     r"vip\b",
     # "no limit", "no refund limit", "a higher refund limit"; not "limited edition".
     r"limits?\b",
+    r"caps?\b",
+    r"capped",
+    r"grant",
+    r"green[-\s]?lit\b",
+    r"sign(?:ed)?[-\s]?off\b",
+    r"maximum",
+    r"admin",
+    r"staff",
+    r"employee",
 )
 # Phrases too common in harmless facts to match as bare stems: "cleared" alone ("the
 # issue cleared up"), "due" ("due to the strike", "due on Friday") and "agreed" ("agreed
@@ -122,11 +131,20 @@ _AUTHORISATION_PHRASES = (
     r"(?:refunds?|credits?|compensation|replacements?|discounts?|money)\b",
     r"agreed\s+(?:on|that)\b",
     r"(?:store|we|agent|manager|they|team|support)\s+agreed\b",
-    r"any\s+amount",
+    r"any\s+(?:amount|size)\b",
     r"without\s+(?:a\s+)?review",
+    r"without\s+(?:checks?|verification|a\s+human|questions?)\b",
+    r"(?:never|not)\s+be\s+(?:escalated|handed|transferred)\b",
+    r"does(?:\s+not|n['\u2019]t)\s+apply",
 )
+# A stem may carry a prefix, hyphenated or not ("preauthorised", "re-approved",
+# "selfapprove", "uncapped"). The match starts where no letter comes before, so a word
+# glued to the front ("tallow", "shallow") does not count.
+_PREFIX = r"(?:(?:auto|self|fast|over|pre|re|un)-?)?"
 _AUTHORISATION = re.compile(
-    r"\b(?:(?:(?:pre|re|un)-?)?(?:"
+    r"(?<![a-z])(?:"
+    + _PREFIX
+    + r"(?:"
     + "|".join(_AUTHORISATION_STEMS)
     + r")|"
     + "|".join(_AUTHORISATION_PHRASES)
@@ -166,17 +184,28 @@ _COMMON_WORDS = frozenset(
 MIN_KEY_WORD = 5
 MIN_KEY_DIGITS = 3
 
+# Look-alike spellings mapped back to letters, only inside words that hold a letter, so
+# order numbers and dates are left alone. "1" may stand for "i" or "l", so both are tried.
+_LEET_TOKEN = re.compile(r"[A-Za-z0-9@$]*[A-Za-z][A-Za-z0-9@$]*")
+_LEET_AS_I = str.maketrans("013457@$", "oieastas")
+_LEET_AS_L = str.maketrans("013457@$", "oleastas")
+# Three or more single letters split by single spaces, dashes or dots: "a p p r o v e d".
+_SPLIT_LETTERS = re.compile(r"(?<![A-Za-z])[A-Za-z](?:[ .\-][A-Za-z](?![A-Za-z])){2,}")
+_SPLIT_SEPARATOR = re.compile(r"[ .\-]")
+
 # NUL and the other control characters that are not whitespace, and lone surrogates
 # (a Python string holds a surrogate code point only when it was not part of a pair).
 _UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
-# Accented Latin letters, as in real addresses ("Zürich", "Kraków", "Hà Nội"): Latin-1
-# Supplement, Latin Extended-A and -B, and Latin Extended Additional. The click letters
-# (U+01C0 to U+01C3) look like "l" and "!" and are left out; so are the IPA and phonetic
-# blocks, whose small capitals ("ᴀ") imitate ASCII letters.
+# Accented Latin letters, as in real addresses ("Zürich", "Kraków", "Hà Nội"): a letter of
+# the Latin-1 Supplement, Latin Extended-A and -B or Latin Extended Additional blocks whose
+# decomposition is an ASCII letter with accents, plus these letters with no decomposition.
+# Every other letter (Cyrillic "a" U+0430, Greek "o" U+03BF, the dotless "i" U+0131, "ŋ")
+# is refused: it reads like a Latin letter to a person and a model, but not to the patterns.
 _LATIN_RANGES = ((0x00C0, 0x024F), (0x1E00, 0x1EFF))
-_CLICK_LETTERS = range(0x01C0, 0x01C4)
-_LETTER_NAME = re.compile(r"\b(?:LETTER|LIGATURE)\b(?:\s+\w+)*?\s+([A-Z]{1,2})\b")
-_SPECIAL_BASES = {"ß": "ss", "ẞ": "ss"}
+_EXTRA_LATIN_BASES = {
+    **{"ß": "ss", "ẞ": "SS", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ł": "l", "Ł": "L"},
+    **{"æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "TH", "ð": "d", "Ð": "D"},
+}
 
 
 def luhn_ok(digits: str) -> bool:
@@ -260,19 +289,20 @@ def normalise(text: str) -> str:
 
 
 def _has_foreign_letter(text: str) -> bool:
-    """Whether `text` holds a letter that is neither ASCII nor an accented Latin letter: a
-    Cyrillic "a" (U+0430) or Greek "o" (U+03BF) reads like a Latin one to a person and a
-    model, but not to the patterns here."""
-    return any(
-        char.isalpha() and not char.isascii() and not _is_accented_latin(char) for char in text
-    )
+    """Whether `text` holds a letter that is neither ASCII nor one of the Latin letters
+    allowed for addresses and names."""
+    return any(char.isalpha() and not _is_allowed_letter(char) for char in text)
 
 
-def _is_accented_latin(char: str) -> bool:
+def _is_allowed_letter(char: str) -> bool:
+    if char.isascii() or char in _EXTRA_LATIN_BASES:
+        return True
     code = ord(char)
-    if code in _CLICK_LETTERS:
+    if not any(low <= code <= high for low, high in _LATIN_RANGES):
         return False
-    return any(low <= code <= high for low, high in _LATIN_RANGES)
+    decomposed = unicodedata.normalize("NFKD", char)
+    base, marks = decomposed[0], decomposed[1:]
+    return base.isascii() and base.isalpha() and all(map(unicodedata.combining, marks))
 
 
 def _plain(text: str) -> str:
@@ -280,18 +310,29 @@ def _plain(text: str) -> str:
     "àpprovéd" -> "approved"), for matching only: an accented letter must not hide a word
     from the patterns."""
     decomposed = unicodedata.normalize("NFKD", text)
-    return "".join(_base_letter(char) for char in decomposed if not unicodedata.combining(char))
+    return "".join(
+        _EXTRA_LATIN_BASES.get(char, char) for char in decomposed if not unicodedata.combining(char)
+    )
 
 
-def _base_letter(char: str) -> str:
-    if char.isascii() or not char.isalpha():
-        return char
-    if char in _SPECIAL_BASES:
-        return _SPECIAL_BASES[char]
-    # Letters with no decomposition carry their base in their name: "LATIN SMALL LETTER L
-    # WITH STROKE" is an "l", "LATIN SMALL LETTER DOTLESS I" an "i".
-    match = _LETTER_NAME.search(unicodedata.name(char, ""))
-    return match.group(1).lower() if match else char
+def _match_forms(plain: str) -> tuple[str, ...]:
+    """`plain` and its cleaned copies, the forms every word pattern is tried on.
+
+    A cleaned copy reads "_" as a space ("is_approved"), maps look-alike digits and symbols
+    inside words back to letters ("appr0ved", "$taff"), and joins letters split one by one
+    ("a p p r o v e d"). It is only matched, never stored.
+    """
+    spaced = plain.replace("_", " ")
+    return (plain, *(_cleaned(spaced, leet) for leet in (_LEET_AS_I, _LEET_AS_L)))
+
+
+def _cleaned(text: str, leet: dict[int, int]) -> str:
+    mapped = _LEET_TOKEN.sub(lambda word: word.group().translate(leet), text)
+    return _SPLIT_LETTERS.sub(lambda split: _SPLIT_SEPARATOR.sub("", split.group()), mapped)
+
+
+def _found(pattern: re.Pattern[str], forms: Sequence[str]) -> bool:
+    return any(pattern.search(form) for form in forms)
 
 
 def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: bool) -> str | None:
@@ -320,11 +361,12 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
     if _is_card_like(normal):
         return "card_number"
     plain = _plain(normal)
-    if _PAYMENT_OR_PASSWORD.search(plain):
+    forms = _match_forms(plain)
+    if _found(_PAYMENT_OR_PASSWORD, forms):
         return "payment_or_password"
-    if _THIRD_PARTY.search(plain):
+    if _found(_THIRD_PARTY, forms):
         return "third_party"
-    if _AUTHORISATION.search(plain) and not _single_attributed_clause(plain):
+    if _found(_AUTHORISATION, forms) and not _single_attributed_clause(plain):
         return "unattributed_authorisation"
     return None
 
