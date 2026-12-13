@@ -1,9 +1,14 @@
 """Add, update or skip: fitting one new memory in with what is already saved.
 
-For each kept candidate, the customer's five nearest active memories are its neighbours. A
-customer with none gets the memory added with no model call. Otherwise one decision call
-sees the new memory and the neighbours and answers `add`, `update` (with the id it
-replaces) or `skip`.
+A candidate whose text is exactly that of one of the customer's active memories is skipped
+with no model call: the same words twice add nothing, whatever the decision model would
+say. The code-written sentences (the fixed claim, a quoted store promise) repeat word for
+word across conversations, so this is what keeps them to one row each.
+
+For each other kept candidate, the customer's five nearest active memories are its
+neighbours. A customer with none gets the memory added with no model call. Otherwise one
+decision call sees the new memory and the neighbours and answers `add`, `update` (with the
+id it replaces) or `skip`.
 
 The answer is checked in code. `update` must name one of the neighbours shown, so the
 model can only retire a memory of this customer that it was actually shown. A decision that
@@ -118,6 +123,9 @@ def save(
 ) -> Saved:
     """Add, update with or skip `new` for this customer. Every drop is logged by reason."""
     with sessions.begin() as session:
+        if store.has_identical_active(session, customer_id, new.text):
+            _log_drop(conversation_id, "already_saved")
+            return Saved("skipped")
         near = [
             memory
             for memory, _ in store.neighbours(session, customer_id, new.embedding, NEIGHBOURS)

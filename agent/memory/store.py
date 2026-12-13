@@ -74,6 +74,18 @@ def has_active(session: Session, customer_id: int) -> bool:
     return bool(session.scalar(query))
 
 
+def has_identical_active(session: Session, customer_id: int, memory_text: str) -> bool:
+    """Whether the customer already has an active memory with exactly this text."""
+    query = select(
+        exists().where(
+            MemoryRow.customer_id == customer_id,
+            MemoryRow.status == ACTIVE,
+            MemoryRow.text == memory_text,
+        )
+    )
+    return bool(session.scalar(query))
+
+
 def count_active(session: Session, customer_id: int) -> int:
     """How many active memories the customer has; superseded ones do not count."""
     query = select(func.count()).where(
