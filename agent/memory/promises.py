@@ -71,7 +71,9 @@ def quoted_promise(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str 
     sentence, line = found
     if not _plainly_commits(sentence) or not _states_plainly(line):
         return "", UNSUPPORTED
-    told = TOLD.format(sentence=sentence)
+    # The stored form's own quotes stay the only double quotes in it, so where the quote
+    # ends can never be in doubt.
+    told = TOLD.format(sentence=sentence.replace('"', "'"))
     reason = quote_rejection_reason(told)
     if reason is None and sweeps(told):
         reason = UNSUPPORTED
