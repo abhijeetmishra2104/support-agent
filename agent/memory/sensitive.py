@@ -9,15 +9,22 @@ number or a neighbour's details is the failure that matters.
 """
 
 import re
+import unicodedata
 
 CUSTOMER_PREFIX = "The customer "
 MIN_LENGTH = 10
 MAX_LENGTH = 300
 CARD_REMOVED = "[card number removed]"
+CARD_MIN_DIGITS = 13
+CARD_MAX_DIGITS = 19
 
-# 13 to 19 digits, optionally split by single spaces or dashes ("4111 1111 1111 1111"), and
-# not part of a longer digit run.
-_CARD_LIKE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+# A run of digits in which any one or two characters other than letters and digits may
+# separate the digits: "4111 1111 1111 1111", "4111.1111.1111.1111", "4111/1111/...", double
+# spaces, a no-break or figure space. `[\W_]` covers every Unicode space and punctuation mark,
+# so the text needs no whitespace normalising first. The run is taken whole, however long,
+# and then examined in code: a card inside a longer run must not slip through.
+_DIGIT_RUN = re.compile(r"\d(?:[\W_]{0,2}\d)*")
+_SEPARATORS = re.compile(r"[\W_]+")
 
 _PAYMENT_OR_PASSWORD_TERMS = (
     r"card\s+numbers?",
@@ -39,6 +46,16 @@ _PAYMENT_OR_PASSWORD_TERMS = (
     r"otps?",
     r"logins?",
     r"credentials",
+    r"cards?",
+    r"visa",
+    r"mastercard",
+    r"amex",
+    r"american\s+express",
+    r"paypal",
+    r"banks?",
+    r"banking",
+    # "ending 4242", "ends in 4242", "ending with 4242": the last digits of a card.
+    r"(?:ending|ends)\s+(?:(?:in|with)\s+)?\d{4}",
 )
 # Whole words only, so "shipping" does not count as "pin".
 _PAYMENT_OR_PASSWORD = re.compile(
@@ -78,17 +95,46 @@ def luhn_ok(digits: str) -> bool:
 
 
 def redact_transcript(text: str) -> str:
-    """`text` with every Luhn-valid card number replaced, before any model reads it.
+    """`text` with every digit run that holds a Luhn-valid card number replaced, before any
+    model reads it.
 
-    Only Luhn-valid runs are replaced so that order references and tracking numbers stay
-    readable; the per-memory filter later rejects every card-like run regardless.
+    Only runs holding a Luhn-valid number are replaced so that order references and
+    tracking numbers stay readable; the per-memory filter later rejects every card-like run
+    regardless.
     """
-    return _CARD_LIKE.sub(_redact_if_card, text)
+    return _DIGIT_RUN.sub(_redact_if_card, text)
 
 
 def _redact_if_card(match: re.Match[str]) -> str:
-    digits = re.sub(r"[ -]", "", match.group())
-    return CARD_REMOVED if luhn_ok(digits) else match.group()
+    return CARD_REMOVED if _holds_luhn_card(match.group()) else match.group()
+
+
+def _holds_luhn_card(run: str) -> bool:
+    """Whether some whole groups of the run, side by side, make a Luhn-valid 13 to 19 digit
+    number: "order 1001, 4111 1111 1111 1111" is one run that still holds a card."""
+    groups = [_ascii_digits(group) for group in _SEPARATORS.split(run) if group]
+    for start in range(len(groups)):
+        digits = ""
+        for group in groups[start:]:
+            digits += group
+            if len(digits) > CARD_MAX_DIGITS:
+                break
+            if len(digits) >= CARD_MIN_DIGITS and luhn_ok(digits):
+                return True
+    return False
+
+
+def _is_card_like(text: str) -> bool:
+    """Whether any digit run in `text` has 13 digits or more, Luhn-valid or not."""
+    return any(
+        len(re.findall(r"\d", match.group())) >= CARD_MIN_DIGITS
+        for match in _DIGIT_RUN.finditer(text)
+    )
+
+
+def _ascii_digits(group: str) -> str:
+    # "\d" also matches other scripts' digits, such as full-width ones; the checksum needs ASCII.
+    return "".join(str(unicodedata.digit(char)) for char in group)
 
 
 def collapse_whitespace(text: str) -> str:
@@ -116,7 +162,7 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
     # customer said, never as a bare fact.
     if not collapsed.startswith(CUSTOMER_PREFIX):
         return "not_customer_statement"
-    if _CARD_LIKE.search(collapsed):
+    if _is_card_like(collapsed):
         return "card_number"
     if _PAYMENT_OR_PASSWORD.search(collapsed):
         return "payment_or_password"
