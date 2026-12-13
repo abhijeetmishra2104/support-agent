@@ -437,7 +437,7 @@ class AgentService:
 
     def _session_memory(self, conversation: Conversation) -> MemoryAccess:
         # A full-history conversation is the "no memory" side of the comparison, so its
-        # tools find and forget nothing.
+        # memory tools report memory as unavailable, as when memory is off.
         if self.memories is None or conversation.memory_mode != "memories":
             return NO_MEMORY
         return SessionMemory(self.memories, conversation.customer_id, conversation.id)

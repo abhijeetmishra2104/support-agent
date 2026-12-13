@@ -99,7 +99,9 @@ FORGET_MEMORY = Tool(
     name="forget_memory",
     description=(
         "Permanently delete one saved note about this customer by its id, or every saved "
-        "note when memory_id is null. Use only when the customer asks you to forget."
+        "note when memory_id is null. Deleting a note also deletes its older versions (the "
+        "notes it replaced); `deleted` counts them all. Use only when the customer asks you "
+        "to forget."
     ),
     parameters={
         "type": "object",

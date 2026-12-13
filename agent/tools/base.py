@@ -112,13 +112,15 @@ class MemoryAccess(Protocol):
 
 
 class _NoMemory:
-    """The memory of a context built without one: it finds nothing and forgets nothing."""
+    """The memory of a context built without one (memory off, or a full-history
+    conversation). Both calls fail as unavailable: answering "nothing saved" or "0 deleted"
+    would tell the customer something untrue about notes that may well exist."""
 
     def search(self, query: str) -> list[MemoryNote]:
-        return []
+        raise MemoryUnavailableError()
 
     def forget(self, memory_id: int | None) -> int:
-        return 0
+        raise MemoryUnavailableError()
 
 
 # The default, so every context built before memory existed (policy tests included) is
