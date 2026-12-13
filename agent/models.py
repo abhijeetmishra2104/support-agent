@@ -89,6 +89,10 @@ class Conversation(Base):
     history_conversation_ids: Mapped[list[int]] = mapped_column(
         ARRAY(Integer), server_default=text("'{}'")
     )
+    # When the customer's memories were last forgotten while this conversation was open.
+    # Extraction reads only what was said after it, so a forgotten fact still in the
+    # transcript is not saved again when the conversation ends.
+    memory_cutoff_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Message(Base):

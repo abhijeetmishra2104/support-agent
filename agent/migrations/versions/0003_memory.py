@@ -38,6 +38,7 @@ CONVERSATION_COLUMNS = (
     "memory_mode",
     "context_memory_ids",
     "history_conversation_ids",
+    "memory_cutoff_at",
 )
 
 
@@ -84,6 +85,9 @@ def _add_conversation_end() -> None:
             nullable=False,
         ),
     )
+    # Set when the customer's memories are forgotten while the conversation is open: only
+    # what was said after it is read when memories are extracted at the end.
+    op.add_column("conversations", sa.Column("memory_cutoff_at", TIMESTAMPTZ, nullable=True))
     # Conversations from before this feature count as ended, so the idle sweep does not
     # extract memories from every old conversation the first time it runs.
     op.execute("UPDATE conversations SET ended_at = now(), end_reason = 'migrated'")

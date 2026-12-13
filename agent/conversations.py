@@ -234,9 +234,11 @@ def idle_conversation_ids(session: Session, minutes: int, limit: int) -> list[in
     return list(session.scalars(query))
 
 
-def transcript_lines(session: Session, conversation_id: int) -> list[TranscriptLine]:
+def transcript_lines(
+    session: Session, conversation_id: int, *, since: datetime | None = None
+) -> list[TranscriptLine]:
     """What the customer and the agent said, in order: the input for memory extraction and
-    for a full-history replay.
+    for a full-history replay. With `since`, only what was saved after that moment.
 
     Tool calls and their output are left out (they hold store data the customer never
     said), and so are handoff records. Empty messages are skipped.
@@ -244,12 +246,27 @@ def transcript_lines(session: Session, conversation_id: int) -> list[TranscriptL
     query = select(Message.kind, Message.item).where(
         Message.conversation_id == conversation_id, Message.kind.in_(("user", "assistant"))
     )
+    if since is not None:
+        query = query.where(Message.created_at > since)
     lines: list[TranscriptLine] = []
     for kind, item in session.execute(query.order_by(Message.id)):
         message = _message_text(item).strip()
         if message:
             lines.append(TranscriptLine("customer" if kind == "user" else "agent", message))
     return lines
+
+
+def set_memory_cutoff(session: Session, customer_id: int) -> None:
+    """Mark now as the memory cutoff of every open conversation of the customer.
+
+    Called after their memories are forgotten: what those conversations said before now
+    may hold the forgotten facts, so extraction must not read it.
+    """
+    session.execute(
+        update(Conversation)
+        .where(Conversation.customer_id == customer_id, Conversation.ended_at.is_(None))
+        .values(memory_cutoff_at=func.now())
+    )
 
 
 def set_context_memory_ids(session: Session, conversation_id: int, ids: Sequence[int]) -> None:

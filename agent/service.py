@@ -39,6 +39,7 @@ from agent.conversations import (
     mark_ended,
     owned_conversation_ids,
     set_context_memory_ids,
+    set_memory_cutoff,
     transcript_lines,
     usage_by_model,
 )
@@ -134,6 +135,7 @@ class SessionMemory:
     """
 
     memories: Memories
+    sessions: sessionmaker[Session]
     customer_id: int
     conversation_id: int
 
@@ -148,7 +150,7 @@ class SessionMemory:
 
     def forget(self, memory_id: int | None) -> int:
         try:
-            return self.memories.forget(self.customer_id, memory_id)
+            return forget_memories(self.memories, self.sessions, self.customer_id, memory_id)
         except MemoryUnavailable as error:
             raise MemoryUnavailableError() from error
 
@@ -255,12 +257,16 @@ class AgentService:
             ended = mark_ended(session, conversation_id, reason)
             if ended is None:
                 return self._already_ended(session, conversation_id)
-            lines = transcript_lines(session, conversation_id)
+            # Nothing said before memories were last forgotten: it may repeat the facts.
+            lines = transcript_lines(session, conversation_id, since=ended.memory_cutoff_at)
         # Committed before extracting: a slow or failed extraction never reopens it.
         assert ended.ended_at is not None  # set by mark_ended
         extraction: Extraction = "skipped"
         saved: list[Memory] = []
-        if self.memories is not None and ended.memory_mode == "memories":
+        if self.memories is not None and ended.memory_mode == "memories" and not lines:
+            # Nothing left to read, so nothing could be learned: no model call is needed.
+            extraction = "ok"
+        elif self.memories is not None and ended.memory_mode == "memories":
             try:
                 saved = self.memories.remember(
                     ended.customer_id, EndedConversation(id=conversation_id, lines=lines)
@@ -307,13 +313,13 @@ class AgentService:
     def delete_memory(self, customer_id: int, memory_id: int) -> None:
         """Delete one of the customer's memories for good. Raises MemoryNotFound when it
         is not theirs or does not exist, and MemoryUnavailable."""
-        if self._require_memories().forget(customer_id, memory_id) == 0:
+        if forget_memories(self._require_memories(), self.sessions, customer_id, memory_id) == 0:
             raise MemoryNotFound()
 
     def delete_memories(self, customer_id: int) -> int:
         """Delete all the customer's memories, superseded ones too; how many rows went.
         Raises MemoryUnavailable."""
-        return self._require_memories().forget(customer_id, None)
+        return forget_memories(self._require_memories(), self.sessions, customer_id, None)
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
         """The conversation with human replies merged in by time, agent steps first on a tie.
@@ -446,7 +452,9 @@ class AgentService:
         # memory tools report memory as unavailable, as when memory is off.
         if self.memories is None or conversation.memory_mode != "memories":
             return NO_MEMORY
-        return SessionMemory(self.memories, conversation.customer_id, conversation.id)
+        return SessionMemory(
+            self.memories, self.sessions, conversation.customer_id, conversation.id
+        )
 
     def _require_memories(self) -> Memories:
         if self.memories is None:
@@ -463,6 +471,26 @@ class AgentService:
             sleep=self.sleep,
             clock=self.clock,
         )
+
+
+def forget_memories(
+    memories: Memories,
+    sessions: sessionmaker[Session],
+    customer_id: int,
+    memory_id: int | None,
+) -> int:
+    """Delete one memory (with the older versions it replaced) or, for None, all of them;
+    how many rows went. Raises MemoryUnavailable.
+
+    When anything was deleted, the customer's open conversations get a memory cutoff, so
+    ending one later does not extract the forgotten facts again from what was said before.
+    The tool and both delete routes come through here, so none can skip it.
+    """
+    deleted = memories.forget(customer_id, memory_id)
+    if deleted:
+        with sessions.begin() as session:
+            set_memory_cutoff(session, customer_id)
+    return deleted
 
 
 def fit_history(lines: Sequence[TranscriptLine]) -> list[TranscriptLine]:
