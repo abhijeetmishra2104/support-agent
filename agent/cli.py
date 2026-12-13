@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 
 from agent.config import ConfigError, load_settings
 from agent.logs import configure_logging
-from agent.loop import ReplyEvent, ToolCallEvent, TurnEvent
+from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, build_service
 from agent.tools.store_client import StoreUnavailable, validate_id
 
@@ -43,8 +43,11 @@ def render_event(event: TurnEvent) -> str | None:
         return terminal_safe(f"[tool] {event.name} {event.arguments}")
     if isinstance(event, ReplyEvent):
         return terminal_safe(event.text)
-    # A tool result: only a failure is worth showing.
-    return None if event.ok else terminal_safe(f"[tool] {event.name} failed: {event.error}")
+    if isinstance(event, ToolResultEvent) and not event.ok:
+        # Of the tool results, only a failure is worth showing.
+        return terminal_safe(f"[tool] {event.name} failed: {event.error}")
+    # A successful tool result, or the saved notes the turn used.
+    return None
 
 
 def chat(

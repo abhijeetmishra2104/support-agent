@@ -7,6 +7,10 @@ be reached. The last three hand the conversation to a person on their own.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
+
+The service may hand the loop context items (the block of saved notes, or past
+transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
+saved, so they cannot pile up in the stored history.
 """
 
 import dataclasses
@@ -38,6 +42,7 @@ from agent.tools.base import (
     TOOL_NOT_RUN,
     EscalationRequest,
     EscalationTrigger,
+    MemoryNote,
     ToolContext,
     ToolResult,
 )
@@ -93,7 +98,15 @@ class ReplyEvent:
     outcome: Outcome
 
 
-TurnEvent = ToolCallEvent | ToolResultEvent | ReplyEvent
+@dataclass(frozen=True)
+class MemoriesEvent:
+    """Saved notes the turn used: those in the context block, or those a search found."""
+
+    source: Literal["context", "search"]
+    memories: tuple[MemoryNote, ...]
+
+
+TurnEvent = ToolCallEvent | ToolResultEvent | ReplyEvent | MemoriesEvent
 
 
 class TurnRecorder(Protocol):
@@ -113,18 +126,24 @@ def run_turn(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.perf_counter,
     recent_history: Sequence[dict[str, Any]] | None = None,
+    context_items: Sequence[dict[str, Any]] = (),
+    context_notes: Sequence[MemoryNote] = (),
 ) -> Iterator[TurnEvent]:
     """`recent_history` is the part of `history` since the last escalation or ticket close,
-    whose tool failures count toward an automatic escalation; by default, all of it."""
+    whose tool failures count toward an automatic escalation; by default, all of it.
+    `context_items` go first in every request of the turn and are never recorded;
+    `context_notes` are the saved notes they hold, reported before anything else."""
     question = user_item(user_text)
     recorder.add_items([question])
+    if context_notes:
+        yield MemoriesEvent("context", tuple(context_notes))
     conversation = [*history, question.item]
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = ModelRequest(instructions, list(conversation), tool_definitions())
+        request = ModelRequest(instructions, [*context_items, *conversation], tool_definitions())
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"
@@ -159,6 +178,8 @@ def run_turn(
                 result = _run_call(index, call, dataclasses.replace(tool_context, pending=pending))
                 outputs.append(result.to_output())
                 yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
+                if result.notes:
+                    yield MemoriesEvent("search", result.notes)
                 if _is_failure(call.name, result.error):
                     failures[call.name] += 1
                     # Exactly the second: a third failure after the handoff adds nothing.
