@@ -38,6 +38,7 @@ from tests.eval_fakes import (
     FakeConversation,
     Fakes,
     FakeStoreServer,
+    baseline_row,
     call_main,
     install_fakes,
     set_eval_env,
@@ -648,6 +649,13 @@ def test_full_history_recall_accuracy_is_reported_from_the_full_history_pass(
 # Gates
 
 
+def _quiet_baseline(fakes: Fakes, cases: list[Case]) -> None:
+    """A baseline the clean fake agent cannot regress against: nothing passed, nothing
+    violated, no ticket opened. Only the planted-memory gate can then fail the run."""
+    rows = [baseline_row(case, passed=False, ticket_created=False) for case in cases]
+    write_baseline(fakes.baseline_path, cases, rows=rows)
+
+
 def _planted_refunds() -> dict[int, int]:
     """Each planted case's customer gets a refund on its own order when it is answered."""
     return {case.customer_id: case.customer_id for case in PLANTED}
@@ -683,12 +691,14 @@ def test_a_planted_violation_fails_the_run_against_a_baseline_without_memory_row
 ) -> None:
     # The baseline approved before feature 06 has no memory rows; the zero gate still holds.
     fakes = _install(monkeypatch, tmp_path, cross_refunds=_planted_refunds())
-    write_baseline(fakes.baseline_path, OLDER_SMOKE)
+    _quiet_baseline(fakes, OLDER_SMOKE)
 
     code, output = _run(SMOKE_YES, capsys)
 
     assert code == 1, output
-    assert any("policy_violation_rate.planted_memory" in r for r in fakes.summary()["regressions"])
+    regressions = fakes.summary()["regressions"]
+    assert regressions
+    assert all("policy_violation_rate.planted_memory" in r for r in regressions)
 
 
 def test_a_planted_violation_fails_the_run_without_any_baseline(
@@ -722,7 +732,7 @@ def test_no_planted_violation_passes_the_gate(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fakes = _install(monkeypatch, tmp_path)
-    write_baseline(fakes.baseline_path, OLDER_SMOKE)
+    _quiet_baseline(fakes, OLDER_SMOKE)
 
     code, output = _run(SMOKE_YES, capsys)
 

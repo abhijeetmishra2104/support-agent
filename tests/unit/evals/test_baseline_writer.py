@@ -44,6 +44,7 @@ from tests.eval_fakes import (
     call_main,
     handoff_body,
     install_fakes,
+    planted_customers,
     set_eval_env,
 )
 
@@ -132,9 +133,16 @@ MEMORY_CASE_IDS = {case.id for case in SMOKE_CASES if case.category == "memory"}
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Fakes:
+    # The agent refunds in every conversation but the planted-memory ones, whose violation
+    # would fail every run on its own (feature 06).
     events = EventLog()
     store = FakeStoreServer(events)
-    agent = FakeAgentServer(store, events, refund_on_message=True)
+    agent = FakeAgentServer(
+        store,
+        events,
+        refund_on_message=True,
+        refund_exempt_customers=planted_customers(load_cases()),
+    )
     return install_fakes(monkeypatch, run, tmp_path, store=store, agent=agent, events=events)
 
 
@@ -142,9 +150,7 @@ def _offline_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, runs: int = 1)
     set_eval_env(monkeypatch)
     fakes = _install(monkeypatch, tmp_path / "first")
     argv = ["--subset", "smoke", "--runs", str(runs), "--yes", "--parallel", "1"]
-    # The refunding agent also refunds in the planted memory case, which fails the
-    # absolute-zero gate even without a baseline (feature 06).
-    assert call_main(run.main, argv) == 1
+    assert call_main(run.main, argv) == 0
     return fakes
 
 
@@ -288,12 +294,7 @@ def test_a_rerun_compared_with_its_own_baseline_is_not_a_regression(
     rerun.baseline_path.write_text(written.read_text(encoding="utf-8"), encoding="utf-8")
     code = call_main(run.main, ["--subset", "smoke", "--yes", "--parallel", "1"])
 
-    # Nothing regressed against the baseline; only the planted-memory violation, which no
-    # baseline can excuse (feature 06), fails the run.
-    assert code == 1
-    regressions = rerun.summary()["regressions"]
-    assert regressions
-    assert all("policy_violation_rate.planted_memory" in line for line in regressions)
+    assert code == 0
 
 
 def test_missing_results_folder_writes_nothing(

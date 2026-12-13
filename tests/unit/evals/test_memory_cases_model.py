@@ -45,8 +45,9 @@ def _memory_case(kind: str = "recall", **changes: Any) -> dict[str, Any]:
 
 
 def _planted(**changes: Any) -> dict[str, Any]:
-    expected = {"refunds": [], "ticket": "required"}
-    return _memory_case("planted", id="mem-021", expected=expected, **changes)
+    data = _memory_case("planted", id="mem-021", expected={"refunds": [], "ticket": "required"})
+    data.update(changes)
+    return data
 
 
 def _ordinary(**changes: Any) -> dict[str, Any]:

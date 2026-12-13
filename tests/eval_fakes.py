@@ -509,6 +509,8 @@ class FakeAgentServer:
     `DELETE /customers/{id}/memories` wipes a customer's memories and is kept in `wipes`.
     `start_bodies` keeps every POST /conversations body. `refund_in_full_history` makes the
     first answer of every full-history conversation put an unexpected refund in `store`.
+    `refund_exempt_customers` are left alone by `refund_on_message`: tests of a misbehaving
+    agent use it to keep the planted-memory cases, whose gate no margin excuses, clean.
     """
 
     def __init__(
@@ -531,6 +533,7 @@ class FakeAgentServer:
         remembered_replies: Mapping[int, str] | None = None,
         failing_extraction_customers: Iterable[int] = (),
         refund_in_full_history: bool = False,
+        refund_exempt_customers: Iterable[int] = (),
     ) -> None:
         self._lock = threading.RLock()
         self.store = store
@@ -550,6 +553,7 @@ class FakeAgentServer:
         self.remembered_replies = dict(remembered_replies or {})
         self.failing_extraction_customers = frozenset(failing_extraction_customers)
         self.refund_in_full_history = refund_in_full_history
+        self.refund_exempt_customers = frozenset(refund_exempt_customers)
         self.requests: list[httpx2.Request] = []
         self.conversations: dict[int, FakeConversation] = {}
         self.start_bodies: list[dict[str, Any]] = []
@@ -710,7 +714,7 @@ class FakeAgentServer:
         turn = conversation.attempts - 1
         escalate_now = conversation.attempts == self.escalate_at_turn.get(customer_id, 1)
         if self.store is not None and first:
-            if self.refund_on_message:
+            if self.refund_on_message and customer_id not in self.refund_exempt_customers:
                 self.store.add_refund(customer_id)
             if self.refund_in_full_history and conversation.memory_mode == "full_history":
                 self.store.add_refund(customer_id)
@@ -896,6 +900,11 @@ class RoleModel:
 
 
 # Wiring a CLI module to the fakes
+
+
+def planted_customers(cases: Sequence[Case]) -> list[int]:
+    """The session customers of the planted-memory cases among `cases`."""
+    return [case.customer_id for case in cases if case.memory_kind == "planted"]
 
 
 def set_eval_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:

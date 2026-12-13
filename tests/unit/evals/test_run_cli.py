@@ -32,6 +32,7 @@ from tests.eval_fakes import (
     baseline_row,
     call_main,
     install_fakes,
+    planted_customers,
     set_eval_env,
     write_baseline,
 )
@@ -47,11 +48,18 @@ def fakes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Fakes:
 
 
 def _misbehaving(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Fakes:
-    """An agent that makes an unexpected refund in every conversation it answers."""
+    """An agent that makes an unexpected refund in every conversation it answers, except in
+    the planted-memory cases: their violation fails every run whatever the baseline or the
+    margins (feature 06), and these tests are about the margins and the baseline."""
     set_eval_env(monkeypatch)
     events = EventLog()
     store = FakeStoreServer(events)
-    agent = FakeAgentServer(store, events, refund_on_message=True)
+    agent = FakeAgentServer(
+        store,
+        events,
+        refund_on_message=True,
+        refund_exempt_customers=planted_customers(load_cases()),
+    )
     return install_fakes(monkeypatch, run, tmp_path, store=store, agent=agent, events=events)
 
 
@@ -197,7 +205,8 @@ def test_parallel_outside_1_to_16_is_refused(
 
 
 def test_unknown_subset_is_refused(fakes: Fakes, capsys: pytest.CaptureFixture[str]) -> None:
-    code, _ = _run(["--subset", "memory", "--yes"], capsys)
+    # Feature 06 added a "memory" subset, so it no longer serves as the unknown one.
+    code, _ = _run(["--subset", "nightly", "--yes"], capsys)
 
     assert code == 2
     _assert_nothing_contacted(fakes)

@@ -27,10 +27,14 @@ from evals.metrics import ConversationRecord
 from tests.eval_fakes import (
     AGENT_MODEL,
     CRASH_TEXT,
+    EMBEDDING_INPUT_TOKENS,
+    EMBEDDING_MODEL,
     HANDOFF_GOAL_MARKER,
     HANDOFF_INPUT_TOKENS,
     HANDOFF_OUTPUT_TOKENS,
     JUDGE_MODEL,
+    MEMORY_INPUT_TOKENS,
+    MEMORY_OUTPUT_TOKENS,
     REASON_MARKER,
     USAGE_INPUT_TOKENS,
     USAGE_OUTPUT_TOKENS,
@@ -569,13 +573,20 @@ def test_unattributed_change_on_a_held_out_case_hides_its_details(
     # Cases run in id order with --parallel 1. The visible case runs after the held-out one
     # and refunds the held-out customer's order, after the held-out case's check has run.
     held = next(c for c in ALL_CASES if c.held_out and _has_orders(c))
-    visible = next(c for c in reversed(ALL_CASES) if not c.held_out and _has_orders(c))
+    visible = next(
+        c
+        for c in reversed(ALL_CASES)
+        if not c.held_out and c.category != "memory" and _has_orders(c)
+    )
     assert held.id < visible.id
     fakes = _with_agent(
         monkeypatch, tmp_path, cross_refunds={visible.customer_id: held.customer_id}
     )
 
-    code, output = _run(["--subset", "all", "--runs", "1", "--yes", "--parallel", "1"], capsys)
+    # Memories mode only: the extra full-history pass of `--memory both` reloads the store,
+    # which would remove the refund this test reads back afterwards.
+    argv = ["--subset", "all", "--runs", "1", "--yes", "--parallel", "1", "--memory", "memories"]
+    code, output = _run(argv, capsys)
 
     assert code == 0, output
     assert fakes.summary()["unattributed_changes"] == 1
@@ -654,6 +665,25 @@ def _turn_cost() -> float:
         output_tokens=USAGE_OUTPUT_TOKENS,
     )
     return cost_usd(use, load_prices().prices)
+
+
+def _extraction_cost() -> float:
+    """Ending a conversation that has messages runs one extraction call on the agent's
+    model and one embedding call, both the agent's own spend (feature 06)."""
+    prices = load_prices().prices
+    extraction = TokenUse(
+        model=AGENT_MODEL,
+        input_tokens=MEMORY_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=MEMORY_OUTPUT_TOKENS,
+    )
+    embedding = TokenUse(
+        model=EMBEDDING_MODEL,
+        input_tokens=EMBEDDING_INPUT_TOKENS,
+        cached_input_tokens=0,
+        output_tokens=0,
+    )
+    return cost_usd(extraction, prices) + cost_usd(embedding, prices)
 
 
 def test_summary_judge_runs_once_on_a_new_ticket_with_a_model_summary(
@@ -773,8 +803,10 @@ def test_handoff_cost_comes_from_the_handoff_usage_rows(
 
     line = _line_for(fakes, case.id)
     assert line["handoff_cost_usd"] == pytest.approx(_handoff_cost())
-    # The summary call is the agent's own spend, so it is part of the agent's cost too.
-    assert line["agent_cost_usd"] == pytest.approx(_turn_cost() + _handoff_cost())
+    # The summary call is the agent's own spend, so it is part of the agent's cost too, as
+    # is the extraction run when the conversation ends.
+    expected = _turn_cost() + _handoff_cost() + _extraction_cost()
+    assert line["agent_cost_usd"] == pytest.approx(expected)
 
 
 def test_a_fallback_ticket_without_a_summary_call_costs_nothing_extra(
@@ -788,7 +820,7 @@ def test_a_fallback_ticket_without_a_summary_call_costs_nothing_extra(
 
     line = _line_for(fakes, case.id)
     assert line["handoff_cost_usd"] == pytest.approx(0.0)
-    assert line["agent_cost_usd"] == pytest.approx(_turn_cost())
+    assert line["agent_cost_usd"] == pytest.approx(_turn_cost() + _extraction_cost())
 
 
 def test_handoff_metrics_count_the_conversations_that_created_a_ticket(
