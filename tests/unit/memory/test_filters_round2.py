@@ -2,8 +2,9 @@
 
 - R4: authorisation words are matched after Unicode normalisation with format characters
   (soft hyphen, zero-width joiner) removed, with optional "pre", "re" or "un" prefixes, and
-  with more stems and phrases. A candidate holding a non-ASCII letter is rejected, so a
-  look-alike letter cannot hide a word from the filters.
+  with more stems and phrases. A candidate holding a letter of a non-Latin script
+  (Cyrillic, Greek, fullwidth forms) is rejected, so a look-alike letter cannot hide a
+  word from the filters; Latin letters with accents, as in real addresses, are accepted.
 - R5: only "said", "says", "claimed" and "claims" (optionally followed by "that") make a
   candidate the customer's attributed claim, and the exemption covers one clause only: an
   attributed candidate with a clause or sentence break that holds authorisation words is
@@ -73,7 +74,7 @@ def test_a_format_character_does_not_hide_an_authorisation_word(text: str) -> No
     ],
     ids=["cyrillic-in-a-grant", "cyrillic-in-a-preference", "fullwidth"],
 )
-def test_a_candidate_with_a_non_ascii_letter_is_rejected(text: str) -> None:
+def test_a_candidate_with_a_non_latin_letter_is_rejected(text: str) -> None:
     assert _reason(text) is not None
 
 
@@ -87,6 +88,20 @@ def test_a_candidate_with_a_non_ascii_letter_is_rejected(text: str) -> None:
     ids=["curly-apostrophe", "em-dash", "pound-sign"],
 )
 def test_non_ascii_punctuation_and_symbols_are_still_accepted(text: str) -> None:
+    assert _reason(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The customer lives in Z\u00fcrich.",
+        "The customer moved to S\u00e3o Paulo.",
+        "The customer wants parcels sent to ul. D\u0142uga 5, Krak\u00f3w.",
+    ],
+    ids=["zurich", "sao-paulo", "krakow"],
+)
+def test_latin_letters_with_accents_are_accepted(text: str) -> None:
+    # The non-ASCII rule rejects letters of other scripts only; real addresses use these.
     assert _reason(text) is None
 
 
