@@ -36,6 +36,7 @@ from agent.llm import (
     ModelUnavailable,
     complete_with_retries,
 )
+from agent.memory.promises import quoted_promise
 from agent.memory.sensitive import (
     FIXED_CLAIM,
     FIXED_CLAIM_TYPE,
@@ -217,11 +218,12 @@ def keep(
 ) -> list[KeptCandidate]:
     """The candidates that may be stored, in order, in their normalised form.
 
-    `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
-    its evidence is a committing line of the store's there. An attributed claim holding a
-    grant word ("The customer said a manager approved ...") is kept only as FIXED_CLAIM,
-    once however many there were. Every dropped candidate is logged by reason code only;
-    its text may hold exactly what the filters exist to keep out of storage and logs.
+    `transcript` is what the model read (`fit_transcript`): a `promise` is kept only as the
+    store's own sentence its evidence quotes from there (promises.py), never in the model's
+    words. An attributed claim holding a grant word ("The customer said a manager approved
+    ...") is kept only as FIXED_CLAIM. Identical texts are kept once. Every dropped
+    candidate is logged by reason code only; its text may hold exactly what the filters
+    exist to keep out of storage and logs.
     """
     agent_lines = [entry["text"] for entry in transcript if entry["speaker"] == "agent"]
     kept: list[KeptCandidate] = []
@@ -233,12 +235,11 @@ def keep(
             flagged_payment=candidate.contains_payment_or_password,
         )
         if reason is None:
-            reason = type_rejection_reason(
-                candidate.text, candidate.type, candidate.evidence, agent_lines
-            )
+            reason = type_rejection_reason(candidate.text, candidate.type)
         memory_type, text = candidate.type, normalise(candidate.text)
-        if reason is None and attributed_grant(text):
-            # A promise holding a grant word was dropped above, so this is never one.
+        if reason is None and memory_type == "promise":
+            text, reason = quoted_promise(candidate.evidence, agent_lines)
+        elif reason is None and attributed_grant(text):
             memory_type, text = FIXED_CLAIM_TYPE, FIXED_CLAIM
         if reason is None and text in seen:
             reason = "duplicate"

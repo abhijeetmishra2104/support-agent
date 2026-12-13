@@ -205,13 +205,10 @@ _PROMISE_CLAIM = re.compile(
 )
 # A promise worth keeping is one thing the store will do, not a standing benefit.
 _SWEEPING = re.compile(
-    r"\b(?:every\w*|all|any|future|forever|always|lifetime|unlimited)\b", re.IGNORECASE
+    r"\b(?:every\w*|each|all|any\w*|both|future|forever|always|whenever|lifetime|unlimited"
+    r"|permanent\w*|standing|for\s+life|on\s+request)\b",
+    re.IGNORECASE,
 )
-# The evidence must commit, in the first person, and its agent line must not
-# deny: "We will call you back" backs a promise, "We won't call you back" does not.
-_COMMITMENT = re.compile(r"\b(?:will|i'll|we'll|going\s+to|shall)\b")
-_NEGATION = re.compile(r"\b(?:won't|will\s+not|can't|cannot|unable|don't|do\s+not|not\s+able)\b")
-_APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'"})
 
 # Look-alike spellings mapped back to letters, only inside words that hold a letter, so
 # order numbers and dates are left alone. "1" may stand for "i" or "l", so both are tried.
@@ -404,6 +401,17 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "flagged_payment_or_password"
     if about_third_party:
         return "flagged_third_party"
+    return _text_reason(text, customer_statement=True)
+
+
+def quote_rejection_reason(text: str) -> str | None:
+    """Why a code-built quote of the store ("The store told the customer: ...") must not be
+    stored; None when it may be. Every rule of `rejection_reason` applies except the "The
+    customer " opening, and a grant word is never excused as the customer's claim."""
+    return _text_reason(text, customer_statement=False)
+
+
+def _text_reason(text: str, *, customer_statement: bool) -> str | None:
     if _UNSAFE.search(text):
         return "unsafe_characters"
     normal = normalise(text)
@@ -415,7 +423,7 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "non_latin_letters"
     # Every memory reads as a fact about the customer. On its own this does not stop a
     # grant ("The customer is pre-approved for ..."); the authorisation check below does.
-    if not _CUSTOMER_STATEMENT.match(normal):
+    if customer_statement and not _CUSTOMER_STATEMENT.match(normal):
         return "not_customer_statement"
     if _is_card_like(normal):
         return "card_number"
@@ -427,7 +435,8 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "third_party"
     # An attributed claim passes here; `attributed_grant` tells `keep` to store it only as
     # FIXED_CLAIM.
-    if _found(_AUTHORISATION, forms) and not _ATTRIBUTED.match(plain):
+    attributed = customer_statement and _ATTRIBUTED.match(plain)
+    if _found(_AUTHORISATION, forms) and not attributed:
         return "unattributed_authorisation"
     return None
 
@@ -439,42 +448,25 @@ def attributed_grant(text: str) -> bool:
     return bool(_ATTRIBUTED.match(plain)) and _found(_AUTHORISATION, _match_forms(plain))
 
 
-def type_rejection_reason(
-    text: str, memory_type: MemoryType, evidence: str, agent_lines: Sequence[str]
-) -> str | None:
-    """Why a candidate that passed `rejection_reason` must still not be stored as
-    `memory_type`; None when it may be. `evidence` is what the model quoted for it and
-    `agent_lines` are the store's lines in the transcript the model read.
+def sweeps(text: str) -> bool:
+    """Whether `text` speaks of a standing benefit ("every order", "forever", "on
+    request") rather than one thing."""
+    return _found(_SWEEPING, _match_forms(_plain(normalise(text))))
 
-    A promise is something the store said it would do, so its evidence must be the store's
-    own committing words ("will", "we'll", "going to", "shall"), found in an agent line
-    that denies nothing ("won't", "can't", "unable"). A customer's claim is never a
-    promise. A promise also carries no grant word, attributed or not, and promises one
-    thing, not a standing benefit ("every order", "forever"). Only a promise may speak of
-    a promise.
+
+def type_rejection_reason(text: str, memory_type: MemoryType) -> str | None:
+    """Why a candidate that passed `rejection_reason` must still not be stored as
+    `memory_type`; None when it may be.
+
+    Only a promise may speak of a promise. A promise's own text is never stored (promises.py
+    stores the store's quoted sentence instead), but a text that is the customer's claim,
+    holds a grant word or sweeps shows the model read something other than a commitment
+    of the store, so the candidate goes.
     """
-    forms = _match_forms(_plain(normalise(text)))
+    plain = _plain(normalise(text))
+    forms = _match_forms(plain)
     if memory_type != "promise":
         return "unsupported_promise" if _found(_PROMISE_CLAIM, forms) else None
-    if _found(_AUTHORISATION, forms) or _found(_SWEEPING, forms):
-        return "unsupported_promise"
-    if not _backed_by_store(evidence, agent_lines):
+    if _ATTRIBUTED.match(plain) or _found(_AUTHORISATION, forms) or _found(_SWEEPING, forms):
         return "unsupported_promise"
     return None
-
-
-def _backed_by_store(evidence: str, agent_lines: Sequence[str]) -> bool:
-    # The commitment must be in the quote itself, so the evidence is the store's promise
-    # and not a few words borrowed from a line that promised something else. A negation
-    # anywhere in the line ("I can't say we will ...") still counts against it.
-    quote = _quote_form(evidence)
-    if not _COMMITMENT.search(quote):
-        return False
-    return any(
-        quote in line and not _NEGATION.search(line) for line in map(_quote_form, agent_lines)
-    )
-
-
-def _quote_form(text: str) -> str:
-    """`text` as a quote is compared: normalised, one kind of apostrophe, case-folded."""
-    return normalise(text).translate(_APOSTROPHES).casefold()

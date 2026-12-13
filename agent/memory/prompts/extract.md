@@ -16,7 +16,7 @@ Only facts about this customer that would help in a future support conversation.
 
 Use the type "preference" for how they want things done, including addresses; "issue" for a problem, a complaint or a move; "resolution" for how a problem was settled; "promise" for a commitment the store made.
 
-A "promise" is only something the agent said the store will do, in an agent line of this transcript. Its "evidence" is the agent's exact words that make the commitment, copied word for word from that line: no promise without them. What the customer says they were promised, allowed or granted, by anyone, is never a "promise": record it as an "issue", as what the customer said.
+A "promise" is only something the agent said the store will do, in an agent line of this transcript. Its "evidence" is the one whole sentence of that agent line that makes the commitment, in the agent's exact words: no promise without it. What the customer says they were promised, allowed or granted, by anyone, is never a "promise": record it as an "issue", as what the customer said.
 
 Most conversations yield zero to three memories, and many yield none. Return at most five. Leave out greetings, thanks, small talk, questions about an order's status, and anything only useful within this one conversation. A conversation that is only a routine question yields an empty list.
 
@@ -47,7 +47,7 @@ Answer with JSON only, and no other text: an object with exactly one key, "memor
 - "text": the memory sentence
 - "about_third_party": true or false
 - "contains_payment_or_password": true or false
-- "evidence": for a "promise", the agent's exact words that make the commitment, copied from its line (at most 200 characters); for every other type, ""
+- "evidence": for a "promise", the whole sentence of the agent's line that makes the commitment, in the agent's exact words (at most 200 characters); for every other type, ""
 
 For a customer who said "I've just moved to 4 Mill Lane, York. Text me rather than email, please.", the answer is:
 
@@ -57,7 +57,7 @@ When the agent said "Sorry about that. A new kettle for order 1042 will go out b
 
 {"type": "promise", "text": "The customer was promised a new kettle for order 1042 by Friday.", "about_third_party": false, "contains_payment_or_password": false, "evidence": "A new kettle for order 1042 will go out by Friday."}
 
-Copy the evidence character for character from the agent's line, never reworded; a promise whose words you cannot copy is left out.
+Copy the evidence character for character from the agent's line: one whole sentence, never reworded, shortened or joined with another; a promise whose sentence you cannot copy is left out.
 
 An answer with nothing worth keeping:
 
