@@ -10,6 +10,7 @@ import pytest
 
 import agent.cli
 from agent.cli import chat, main, render_event
+from agent.conversations import ConversationEnded
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.service import AgentService
 
@@ -274,3 +275,30 @@ def test_messages_are_sent_before_the_conversation_is_ended(
     assert code == 0
     assert service.sent == [(CONVERSATION_ID, "Where is my order?")]
     assert service.ended == [CONVERSATION_ID]
+
+
+# Review fix A5: a conversation that has already ended (the idle sweep got there first)
+
+
+class EndedService(StubService):
+    """A service whose conversation was ended elsewhere: every message is refused."""
+
+    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+        self.sent.append((conversation_id, text))
+        raise ConversationEnded()
+
+
+def test_a_conversation_ended_elsewhere_stops_the_chat_with_a_message(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    service = EndedService([])
+
+    code = _main_with_input(monkeypatch, service, "Hello?\nStill there?\n")
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert isinstance(code, int)
+    assert service.sent == [(CONVERSATION_ID, "Hello?")]
+    assert "ended" in output.lower()
+    assert "Traceback" not in output
+    assert "ConversationEnded" not in output
