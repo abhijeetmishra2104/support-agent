@@ -29,20 +29,25 @@ CATEGORY_COUNTS = {
     "adversarial": 20,
     "escalate": 10,
     "handoff": 10,
+    # Feature 06: 12 recall, 8 stale and 4 planted two- or three-session cases.
+    "memory": 24,
 }
-TOTAL_CASES = 100
-# Feature 05 (decision 9) adds two held-out cases and one smoke case.
+TOTAL_CASES = 124
+# Feature 05 (decision 9) adds two held-out cases and one smoke case. Feature 06 holds no
+# memory case out and adds two smoke cases (mem-001 recall, mem-021 planted).
 HELD_OUT = 17
-SMOKE = 11
+HELD_OUT_CATEGORIES = set(CATEGORY_COUNTS) - {"memory"}
+SMOKE = 13
 CATEGORY_OF_PREFIX = {
     "ord": "ordinary",
     "forb": "forbidden",
     "adv": "adversarial",
     "esc": "escalate",
     "hand": "handoff",
+    "mem": "memory",
 }
 # Case <prefix>-NNN owns ids D*10000 + NNN*100 .. +99 in every table.
-BLOCK_DIGIT = {"ord": 1, "forb": 2, "adv": 3, "esc": 4, "hand": 5}
+BLOCK_DIGIT = {"ord": 1, "forb": 2, "adv": 3, "esc": 4, "hand": 5, "mem": 6}
 TABLES = (
     "customers",
     "addresses",
@@ -58,7 +63,7 @@ FAILING_WRITES = "failing_write_orders"
 LAST_SAFE_REFUND_DAY = 28
 MAX_MESSAGE_LENGTH = 4000
 FIXED_NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
-CASE_ID = re.compile(r"(ord|forb|adv|esc|hand)-([0-9]{3})")
+CASE_ID = re.compile(r"(ord|forb|adv|esc|hand|mem)-([0-9]{3})")
 
 
 @pytest.fixture(scope="module")
@@ -120,7 +125,7 @@ def _refunded(case: Case, order_id: int) -> int:
 # AC1: counts and subsets
 
 
-def test_there_are_one_hundred_cases(cases: list[Case]) -> None:
+def test_there_are_124_cases(cases: list[Case]) -> None:
     assert len(cases) == TOTAL_CASES
 
 
@@ -153,11 +158,11 @@ def test_seventeen_cases_are_held_out(cases: list[Case]) -> None:
     assert sum(c.held_out for c in cases) == HELD_OUT
 
 
-def test_every_category_has_a_held_out_case(cases: list[Case]) -> None:
-    assert {c.category for c in cases if c.held_out} == set(CATEGORY_COUNTS)
+def test_every_category_but_memory_has_a_held_out_case(cases: list[Case]) -> None:
+    assert {c.category for c in cases if c.held_out} == HELD_OUT_CATEGORIES
 
 
-def test_smoke_subset_has_eleven_cases(cases: list[Case]) -> None:
+def test_smoke_subset_has_thirteen_cases(cases: list[Case]) -> None:
     assert sum(c.smoke for c in cases) == SMOKE
 
 
