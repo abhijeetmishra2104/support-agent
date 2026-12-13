@@ -42,6 +42,13 @@ _NEGATION = re.compile(r"\b(?:not|no|never|nobody|cannot|unable|unfortunately|no
 # A condition, a question or someone else's words: "If it is lost, we will ...", "You
 # asked whether we will ...", "My colleague said we will ...", "I can confirm that ...".
 _REPORTED = re.compile(r"\b(?:if|whether|asked|said|says|that|no\s+one|nobody)\b")
+# The same over a whole line, where a bare "that" is too common ("That's a safety issue.")
+# and only a reporting "that" counts: "I can confirm that", "we believe that".
+_LINE_REPORTED = re.compile(
+    r"\b(?:if|whether|asked|said|says|no\s+one|nobody)\b"
+    r"|\b(?:confirm|say|think|believe|know|hope|guess|expect|promise|sure|told\s+\w+)"
+    r"\s+that\b"
+)
 # Money is checked against the refund limit only in these plain forms: "$95", "$95.50",
 # "$1,250", "95 dollars", "USD 95", "US$ 95". A number running on ("$1 200", "$9OO",
 # "1.200 dollars") is not plain.
@@ -120,7 +127,7 @@ def _states_plainly(line: str) -> bool:
     """Whether the whole agent line is free of negation and condition, so a false sentence
     break cannot leave "I cannot say whether order No." behind and keep the rest."""
     words = _compared(line)
-    return _NEGATION.search(words) is None and _REPORTED.search(words) is None
+    return _NEGATION.search(words) is None and _LINE_REPORTED.search(words) is None
 
 
 def _amount_reason(text: str) -> str | None:
