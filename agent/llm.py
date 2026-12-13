@@ -370,8 +370,12 @@ def embed_with_retries(
     clock: Callable[[], float] = time.perf_counter,
     *,
     purpose: str = "embedding",
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> EmbeddingResponse:
-    """Embed `texts`, with the same attempts, backoff, logging and errors as a model call."""
+    """Embed `texts`, with the same attempts, backoff, logging and errors as a model call.
+
+    `max_attempts` below MAX_ATTEMPTS gives up sooner, for a caller that can do without the
+    answer and should not make the customer wait for the retries (1: a single attempt)."""
     return _with_retries(
         client.model,
         lambda: client.embed(texts),
@@ -380,6 +384,7 @@ def embed_with_retries(
         sleep,
         clock,
         purpose,
+        max_attempts,
     )
 
 
@@ -391,9 +396,12 @@ def _with_retries[T](
     sleep: Callable[[float], None],
     clock: Callable[[], float],
     purpose: str,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> T:
     """The retry loop shared by model and embedding calls; see complete_with_retries."""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    # Never more than MAX_ATTEMPTS: BACKOFF_SECONDS has a wait for each retry up to it.
+    max_attempts = max(1, min(max_attempts, MAX_ATTEMPTS))
+    for attempt in range(1, max_attempts + 1):
         start = clock()
         try:
             response = attempt_once()
@@ -401,7 +409,7 @@ def _with_retries[T](
             error_type = str(error.args[0]) if error.args else type(error).__name__
             record = _error_record(model, attempt, error_type, clock() - start)
             _report(on_call, record, purpose)
-            if isinstance(error, PermanentModelError) or attempt == MAX_ATTEMPTS:
+            if isinstance(error, PermanentModelError) or attempt == max_attempts:
                 raise ModelUnavailable(error_type) from error
             sleep(BACKOFF_SECONDS[attempt - 1])
             continue
