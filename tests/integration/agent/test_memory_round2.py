@@ -310,8 +310,9 @@ def test_forgetting_everything_with_nothing_saved_still_cuts_off_this_conversati
     turn(agent_client, conversation_id, "Forget everything about me. I live in Pune.")
 
     assert _cutoff(agent_migrated_engine, conversation_id) is not None
-    # Nothing was deleted, so the customer's other conversations are left alone.
-    assert _cutoff(agent_migrated_engine, other_open) is None
+    # Review fix U5: even with nothing deleted, the customer's other conversations are cut
+    # off too.
+    assert _cutoff(agent_migrated_engine, other_open) is not None
 
 
 def test_forgetting_with_nothing_saved_keeps_that_turn_out_of_the_extraction(
@@ -334,14 +335,17 @@ def test_forgetting_with_nothing_saved_keeps_that_turn_out_of_the_extraction(
     assert memory_rows(agent_migrated_engine, 1) == []
 
 
-def test_deleting_a_missing_memory_by_route_sets_no_cutoff(
+def test_deleting_a_missing_memory_by_route_still_sets_the_cutoff(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
+    # Review fix U5: the route still answers 404, and still cuts off the conversation.
     conversation_id = insert_conversation(agent_migrated_engine, 1)
+    other_customer = insert_conversation(agent_migrated_engine, 2)
 
     assert agent_client.delete("/customers/1/memories/999999").status_code == 404
 
-    assert _cutoff(agent_migrated_engine, conversation_id) is None
+    assert _cutoff(agent_migrated_engine, conversation_id) is not None
+    assert _cutoff(agent_migrated_engine, other_customer) is None
 
 
 # R2: recently ended conversations get the cutoff too

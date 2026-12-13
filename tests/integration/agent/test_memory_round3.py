@@ -572,7 +572,8 @@ def test_an_overtaken_partial_save_is_undone(
     body = end(agent_client, conversation_id)
 
     assert done == [True]
-    assert body["extraction"] in ("failed", "skipped")
+    # Review fix N10: the database failure is reported, not hidden as a skip.
+    assert body["extraction"] == "failed"
     assert body["memories"] == []
     assert memory_rows(agent_migrated_engine, 1) == []
 

@@ -205,14 +205,18 @@ def test_the_cutoff_is_set_only_on_that_customers_open_or_recently_ended_convers
     assert _cutoff(agent_migrated_engine, other_customer) is None
 
 
-def test_deleting_nothing_sets_no_cutoff(
+def test_deleting_nothing_still_sets_the_cutoff(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
+    # Review fix U5: a forget that finds nothing to delete still cuts off the customer's
+    # conversations, so nothing said before it is saved by a later extraction.
     conversation_id = insert_conversation(agent_migrated_engine, 1)
+    other_customer = insert_conversation(agent_migrated_engine, 2)
 
     assert agent_client.delete("/customers/1/memories").json()["deleted"] == 0
 
-    assert _cutoff(agent_migrated_engine, conversation_id) is None
+    assert _cutoff(agent_migrated_engine, conversation_id) is not None
+    assert _cutoff(agent_migrated_engine, other_customer) is None
 
 
 def test_forgetting_by_tool_sets_the_cutoff_on_every_open_conversation_of_the_customer(
@@ -250,11 +254,12 @@ CALL_BACK = "The customer was promised a call back on Tuesday."
 def test_a_promise_the_store_made_in_the_conversation_is_kept(
     agent_memories: Memories, agent_migrated_engine: Engine, scripted_model: ScriptedModel
 ) -> None:
-    # Review fix T4: a promise carries the store's exact words as its evidence.
+    # Review fix T4: a promise carries the store's exact words as its evidence. Review fix
+    # U1: the stored text is the store's quoted sentence, never the model's own wording.
     scripted_model.extend(
         [
             extraction_reply(
-                candidate(CALL_BACK, "promise", evidence="we will call you back on Tuesday")
+                candidate(CALL_BACK, "promise", evidence="Yes, we will call you back on Tuesday")
             )
         ]
     )
@@ -266,7 +271,10 @@ def test_a_promise_the_store_made_in_the_conversation_is_kept(
 
     [memory] = agent_memories.remember(1, conversation)
 
-    assert (memory.type, memory.text) == ("promise", CALL_BACK)
+    assert (memory.type, memory.text) == (
+        "promise",
+        'The store told the customer: "Yes, we will call you back on Tuesday."',
+    )
 
 
 def test_a_promise_without_any_store_line_is_dropped(
