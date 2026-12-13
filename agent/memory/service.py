@@ -1,0 +1,221 @@
+"""`Memories`: the one object the rest of the agent uses to remember, recall and forget.
+
+It holds what the other modules need (database sessions, the agent's model, the embedder,
+the clock) and records every model and embedding call against the conversation it served,
+so `/conversations/{id}/usage` and the eval cost figures include memory work.
+
+    remember: extract.extract -> extract.keep -> embed -> update.save, per candidate
+    recall:   retrieve.recall
+    forget:   store.delete_one / store.delete_all
+    list:     store.list_active
+"""
+
+import logging
+import time
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Literal
+
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+
+from agent.llm import ModelCallRecord, ModelClient
+from agent.memory import retrieve, store, update
+from agent.memory.embeddings import Embedder, EmbeddingFailed
+from agent.memory.extract import extract, keep
+from agent.memory.types import EndedConversation, ExtractionFailed, Memory, MemoryUnavailable
+
+logger = logging.getLogger(__name__)
+
+MemoryCallPurpose = Literal["memory", "embedding"]
+# Saves one model or embedding call attempt under the conversation it was made for.
+CallRecorder = Callable[[int, ModelCallRecord, MemoryCallPurpose], None]
+DEFAULT_RECALL_LIMIT = 5
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Memories:
+    def __init__(
+        self,
+        *,
+        sessions: sessionmaker[Session],
+        model: ModelClient,
+        embedder: Embedder,
+        record_call: CallRecorder,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.perf_counter,
+        now: Callable[[], datetime] = utc_now,
+    ) -> None:
+        self._sessions = sessions
+        self._model = model
+        self._embedder = embedder
+        self._record_call = record_call
+        self._sleep = sleep
+        self._clock = clock
+        self._now = now
+
+    def remember(self, customer_id: int, conversation: EndedConversation) -> list[Memory]:
+        """Extract memories from a finished conversation and save them for this customer.
+
+        Returns the new rows, whether added or replacing an older memory; [] with no model
+        call when the conversation has no lines. Raises ExtractionFailed, whose reason is
+        a code, when the extraction answer is invalid or the model, the embedding or the
+        database fails; nothing from that extraction is saved unless the database failed
+        part way. Every failure is logged with the conversation id and the reason only.
+        """
+        if not conversation.lines:
+            return []
+        start = self._clock()
+        try:
+            saved = self._remember(customer_id, conversation)
+        except ExtractionFailed as error:
+            logger.warning(
+                "memory extraction failed conversation_id=%d reason=%s",
+                conversation.id,
+                error.args[0],
+            )
+            raise
+        logger.info(
+            "memory extraction conversation_id=%d %s latency_ms=%d",
+            conversation.id,
+            " ".join(f"{outcome}={count}" for outcome, count in saved.counts.items()),
+            _milliseconds(self._clock() - start),
+        )
+        return saved.memories
+
+    def _remember(self, customer_id: int, conversation: EndedConversation) -> "_Remembered":
+        candidates = extract(
+            self._model,
+            conversation,
+            self._recorder(conversation.id, "memory"),
+            self._sleep,
+            self._clock,
+        )
+        kept = keep(candidates, conversation.id)
+        result = _Remembered(proposed=len(candidates), filtered=len(candidates) - len(kept))
+        if not kept:
+            return result
+        try:
+            vectors = self._embedder.embed(
+                [candidate.text for candidate in kept],
+                self._recorder(conversation.id, "embedding"),
+                self._sleep,
+                self._clock,
+            )
+        except EmbeddingFailed as error:
+            logger.warning(
+                "memory embedding failed conversation_id=%d reason=%s", conversation.id, error
+            )
+            raise ExtractionFailed("embedding_failed") from error
+        for candidate, vector in zip(kept, vectors, strict=True):
+            new = update.NewMemory(type=candidate.type, text=candidate.text, embedding=vector)
+            try:
+                saved = update.save(
+                    self._sessions,
+                    self._model,
+                    new,
+                    customer_id=customer_id,
+                    conversation_id=conversation.id,
+                    on_call=self._recorder(conversation.id, "memory"),
+                    sleep=self._sleep,
+                    clock=self._clock,
+                )
+            except SQLAlchemyError as error:
+                raise ExtractionFailed("database") from error
+            result.add(saved)
+        return result
+
+    def recall(
+        self,
+        customer_id: int,
+        query: str,
+        limit: int = DEFAULT_RECALL_LIMIT,
+        *,
+        conversation_id: int | None = None,
+    ) -> list[Memory]:
+        """The customer's `limit` most relevant active memories for `query`, best first
+        (at most retrieve.CANDIDATE_POOL). Raises MemoryUnavailable when the embedding or
+        the database fails. The embedding call is recorded under `conversation_id` when
+        one is given; without one, nothing is recorded."""
+        return retrieve.recall(
+            self._sessions,
+            self._embedder,
+            customer_id,
+            query,
+            limit,
+            on_call=self._recorder(conversation_id, "embedding"),
+            sleep=self._sleep,
+            clock=self._clock,
+            now=self._now(),
+        )
+
+    def forget(self, customer_id: int, memory_id: int | None) -> int:
+        """Delete one of the customer's memories (with the older versions it replaced), or
+        with None all of them, superseded included. Returns the rows deleted: 0 when the id
+        is not this customer's. Raises MemoryUnavailable when the database fails."""
+        try:
+            with self._sessions.begin() as session:
+                if memory_id is None:
+                    deleted = store.delete_all(session, customer_id)
+                else:
+                    deleted = store.delete_one(session, customer_id, memory_id)
+        except SQLAlchemyError as error:
+            logger.warning("memory forget failed customer_id=%d reason=database", customer_id)
+            raise MemoryUnavailable("database") from error
+        logger.info(
+            "memory forget customer_id=%d scope=%s deleted=%d",
+            customer_id,
+            "all" if memory_id is None else "one",
+            deleted,
+        )
+        return deleted
+
+    def list_memories(self, customer_id: int, ids: Sequence[int] | None = None) -> list[Memory]:
+        """The customer's active memories, newest first; only those among `ids` when given.
+        Raises MemoryUnavailable when the database fails."""
+        if ids is not None and not ids:
+            return []
+        try:
+            with self._sessions.begin() as session:
+                return store.list_active(session, customer_id, ids)
+        except SQLAlchemyError as error:
+            logger.warning("memory list failed customer_id=%d reason=database", customer_id)
+            raise MemoryUnavailable("database") from error
+
+    def _recorder(
+        self, conversation_id: int | None, purpose: MemoryCallPurpose
+    ) -> Callable[[ModelCallRecord], None]:
+        if conversation_id is None:
+            return _ignore
+        return lambda record: self._record_call(conversation_id, record, purpose)
+
+
+class _Remembered:
+    """What one `remember` produced, for its return value and its log line."""
+
+    def __init__(self, *, proposed: int, filtered: int) -> None:
+        self.memories: list[Memory] = []
+        self.counts: dict[str, int] = {
+            "proposed": proposed,
+            "filtered": filtered,
+            "added": 0,
+            "updated": 0,
+            "skipped": 0,
+            "dropped": 0,
+        }
+
+    def add(self, saved: update.Saved) -> None:
+        self.counts[saved.outcome] += 1
+        if saved.memory is not None:
+            self.memories.append(saved.memory)
+
+
+def _ignore(record: ModelCallRecord) -> None:
+    return None
+
+
+def _milliseconds(seconds: float) -> int:
+    return round(seconds * 1000)
