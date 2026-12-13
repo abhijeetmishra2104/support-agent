@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal, cast
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.config import AgentSettings
@@ -363,8 +364,36 @@ class AgentService:
             # Already logged by the memory module, with its reason code only. A database
             # failure part way leaves what was saved before it, checked below like the rest.
             extraction, saved = "failed", error.saved
-        if not self._overtaken(ended):
+        except Exception:
+            # An error no code expects, raised unchanged once checked: it does not say what
+            # was saved, so this conversation's own memories stand in for it.
+            self._take_back_if_overtaken(memories, ended, self._saved_by(memories, ended))
+            raise
+        taken_back = self._take_back_if_overtaken(memories, ended, saved)
+        if taken_back is None:
             return extraction, saved if extraction == "ok" else []
+        return ("failed" if extraction == "failed" else taken_back), []
+
+    def _take_back_if_overtaken(
+        self, memories: Memories, ended: Conversation, saved: list[Memory]
+    ) -> Extraction | None:
+        """Undo `saved` if memories were forgotten since the conversation ended: "skipped"
+        once undone, "failed" when that cannot be done or checked, None when not overtaken."""
+        if not saved:
+            return None
+        checked = True
+        try:
+            overtaken = self._overtaken(ended)
+        except SQLAlchemyError:
+            # Unknown, so taken back as if overtaken: losing a new memory is cheaper than
+            # keeping a fact the customer asked to forget.
+            logger.warning(
+                "overtaken check failed conversation_id=%d; taking back what was saved",
+                ended.id,
+            )
+            checked, overtaken = False, True
+        if not overtaken:
+            return None
         logger.info("extraction overtaken by a forget conversation_id=%d", ended.id)
         try:
             # Exactly these rows: following their chains, as forgetting does, would also
@@ -372,13 +401,22 @@ class AgentService:
             memories.undo(ended.customer_id, [memory.id for memory in saved])
         except MemoryUnavailable:
             # Logged by the memory module; "failed" so the result does not claim it is gone.
-            return "failed", []
-        return ("failed" if extraction == "failed" else "skipped"), []
+            return "failed"
+        return "skipped" if checked else "failed"
 
     def _overtaken(self, ended: Conversation) -> bool:
         """Whether memories were forgotten since the conversation ended: its cutoff moved."""
         with self.sessions() as session:
             return memory_cutoff(session, ended.id) != ended.memory_cutoff_at
+
+    def _saved_by(self, memories: Memories, ended: Conversation) -> list[Memory]:
+        """The customer's active memories this conversation's extraction saved: it is the
+        only one that can name this conversation as their source."""
+        try:
+            active = memories.list_memories(ended.customer_id)
+        except MemoryUnavailable:
+            return []
+        return [memory for memory in active if memory.source_conversation_id == ended.id]
 
     def end_idle_conversations(
         self, minutes: int = IDLE_MINUTES, limit: int = IDLE_BATCH
