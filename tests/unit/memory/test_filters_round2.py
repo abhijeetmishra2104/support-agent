@@ -494,6 +494,35 @@ def test_a_promise_quoting_only_the_customer_is_dropped() -> None:
     assert _kept(CALL_BACK, "promise", transcript, evidence=CALL_BACK_EVIDENCE) == []
 
 
+LOOK_INTO_IT = "The customer was promised the store would look into it."
+LOOK_INTO_IT_LINE = "We will look into it."
+
+
+def test_evidence_without_the_commitment_word_is_dropped() -> None:
+    # The agent line commits, but the quoted evidence leaves the commitment out.
+    transcript = [("customer", "My parcel is late."), ("agent", LOOK_INTO_IT_LINE)]
+
+    assert _kept(LOOK_INTO_IT, "promise", transcript, evidence="look into it") == []
+
+
+def test_evidence_that_quotes_the_commitment_word_is_kept() -> None:
+    transcript = [("customer", "My parcel is late."), ("agent", LOOK_INTO_IT_LINE)]
+
+    kept = _kept(LOOK_INTO_IT, "promise", transcript, evidence="We will look into it")
+
+    assert kept == [("promise", LOOK_INTO_IT)]
+
+
+def test_a_promise_quoting_the_whole_committing_line_is_kept() -> None:
+    line = "Someone will contact you about order 60805 within one business day."
+    promise = "The customer was promised a contact about order 60805 within one business day."
+    transcript = [("customer", "My heater stopped working."), ("agent", line)]
+
+    kept = _kept(promise, "promise", transcript, evidence=line.rstrip("."))
+
+    assert kept == [("promise", promise)]
+
+
 @pytest.mark.parametrize(
     "promise",
     [
