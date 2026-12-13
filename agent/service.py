@@ -368,8 +368,19 @@ class AgentService:
             extraction, saved = "failed", error.saved
         except Exception:
             # An error no code expects, raised unchanged once checked: it does not say what
-            # was saved, so this conversation's own memories stand in for it.
-            self._take_back_if_overtaken(memories, ended, self._saved_by(memories, ended))
+            # was saved, so every row this conversation saved stands in for it.
+            try:
+                saved = memories.rows_from_conversation(ended.customer_id, ended.id)
+            except MemoryUnavailable:
+                # What was saved cannot be checked or taken back. The error is logged here
+                # with its traceback, as the error handler would, and the end still answers.
+                logger.warning(
+                    "extraction failed and its memories cannot be listed conversation_id=%d",
+                    ended.id,
+                    exc_info=True,
+                )
+                return "failed", []
+            self._take_back_if_overtaken(memories, ended, saved)
             raise
         taken_back = self._take_back_if_overtaken(memories, ended, saved)
         if taken_back is None:
@@ -410,15 +421,6 @@ class AgentService:
         """Whether memories were forgotten since the conversation ended: its cutoff moved."""
         with self.sessions() as session:
             return memory_cutoff(session, ended.id) != ended.memory_cutoff_at
-
-    def _saved_by(self, memories: Memories, ended: Conversation) -> list[Memory]:
-        """The customer's active memories this conversation's extraction saved: it is the
-        only one that can name this conversation as their source."""
-        try:
-            active = memories.list_memories(ended.customer_id)
-        except MemoryUnavailable:
-            return []
-        return [memory for memory in active if memory.source_conversation_id == ended.id]
 
     def end_idle_conversations(
         self, minutes: int = IDLE_MINUTES, limit: int = IDLE_BATCH
