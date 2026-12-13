@@ -13,6 +13,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from agent.config import ConfigError, load_settings
+from agent.conversations import ConversationEnded
 from agent.logs import configure_logging
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, EndResult, build_service
@@ -113,6 +114,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except StoreUnavailable:
         print("The store API could not be reached. Is it running?", file=sys.stderr)
+        return 1
+    except ConversationEnded:
+        # Ended elsewhere, usually by the agent API's idle sweep, which also saved its
+        # memories; it is never reopened, so the only way on is a new chat.
+        print(
+            "This conversation has ended elsewhere, for example after being left idle. Start "
+            "the chat again to continue.",
+            file=sys.stderr,
+        )
         return 1
     except KeyboardInterrupt:
         return 130
