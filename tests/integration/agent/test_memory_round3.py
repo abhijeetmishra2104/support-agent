@@ -155,7 +155,11 @@ def memory_deletes_fail(agent_migrated_engine: Engine) -> Iterator[None]:
 def test_a_failed_extraction_reports_what_it_saved_before_failing(
     agent_memories: Memories, agent_migrated_engine: Engine, scripted_model: ScriptedModel
 ) -> None:
-    scripted_model.extend([extraction_reply(candidate(SMS), candidate(REFUSED_TEXT))])
+    # Once SMS is saved it is REFUSED_TEXT's neighbour, so the second candidate needs an
+    # add/update/skip decision before its insert is refused.
+    scripted_model.extend(
+        [extraction_reply(candidate(SMS), candidate(REFUSED_TEXT)), decision_reply("add")]
+    )
     conversation = _ended(
         agent_migrated_engine,
         ("customer", "Text me, and leave parcels at the back."),
@@ -553,6 +557,8 @@ def test_an_overtaken_partial_save_is_undone(
         [
             text_reply("Noted."),
             extraction_reply(candidate(SMS), candidate(REFUSED_TEXT)),
+            # SMS is REFUSED_TEXT's neighbour by then, so a decision call comes first.
+            decision_reply("add"),
         ]
     )
     conversation_id = start(agent_client, 1)
