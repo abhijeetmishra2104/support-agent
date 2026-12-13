@@ -24,18 +24,12 @@ CARD_REMOVED = "[card number removed]"
 CARD_MIN_DIGITS = 13
 CARD_MAX_DIGITS = 19
 
-# Digit groups are joined into one number only across one to four of these: any Unicode
-# space (no-break and figure spaces included), "-", ".", "/", "_", or an invisible format
-# character. Never "," or ";", so "orders 1041, 1042, 1043, 1044" stays four numbers.
-_SEPARATOR = (
-    r"[\s\-./_\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
-)
-_DIGIT_RUN = re.compile(r"\d+(?:" + _SEPARATOR + r"{1,4}\d+)*")
+# Digit groups joined by one to four characters that are neither letters nor digits read as
+# one number: "4111 1111 1111 1111", "4111,1111,1111,1111", "4111 | 1111 | ...", "41 11 ...".
+# Card layouts are too many to list, so every layout counts, and only the Luhn check tells a
+# card from an order list. A Luhn-valid list of order numbers is the accepted false positive.
+_DIGIT_RUN = re.compile(r"\d+(?:[\W_]{1,4}\d+)*")
 _DIGIT_GROUP = re.compile(r"\d+")
-# How card numbers are written: 4-4-4-4 (most cards), 4-4-4-4-3 (19 digits), 4-6-5 (Amex)
-# and 4-6-4 (Diners). Groups that only happen to add up to 13 or more digits, such as a
-# phone number (3-3-4) or a timestamp (4-2-2 2), are not a card.
-_CARD_GROUPINGS = ((4, 4, 4, 4), (4, 4, 4, 4, 3), (4, 6, 5), (4, 6, 4))
 
 _PAYMENT_OR_PASSWORD_TERMS = (
     r"card\s+numbers?",
@@ -201,45 +195,45 @@ def luhn_ok(digits: str) -> bool:
 
 
 def redact_transcript(text: str) -> str:
-    """`text` with every digit run that holds a Luhn-valid, card-shaped number replaced,
+    """`text` with every run of digit groups that holds a Luhn-valid card number replaced,
     before any model reads it.
 
     Only runs holding a Luhn-valid number are replaced so that order references and
-    tracking numbers stay readable; the per-memory filter later rejects every card-shaped
-    run regardless.
+    tracking numbers stay readable. The whole run goes, so no digits of the card are left
+    beside the marker.
     """
     return _DIGIT_RUN.sub(_redact_if_card, text)
 
 
 def _redact_if_card(match: re.Match[str]) -> str:
-    return CARD_REMOVED if any(map(luhn_ok, _card_numbers(match.group()))) else match.group()
+    return CARD_REMOVED if _holds_card(match.group()) else match.group()
 
 
-def _card_numbers(run: str) -> Iterator[str]:
-    """Every card-shaped number in a run of digit groups, as ASCII digits: a single group
-    of 13 to 19 digits, or neighbouring groups laid out as a card prints them. Groups are
-    tried from every position, so a card after an order number in the same run
-    ("1001 4111 1111 1111 1111") is still found."""
+def _holds_card(run: str) -> bool:
+    return any(map(luhn_ok, _joined_numbers(run)))
+
+
+def _joined_numbers(run: str) -> Iterator[str]:
+    """Every number of 13 to 19 digits that neighbouring groups of the run make together,
+    as ASCII digits. Every starting group is tried, so a card after an order number in the
+    same run ("1001 4111 1111 1111 1111") is still found."""
     groups = [_ascii_digits(group) for group in _DIGIT_GROUP.findall(run)]
-    for start, group in enumerate(groups):
-        if CARD_MIN_DIGITS <= len(group) <= CARD_MAX_DIGITS:
-            yield group
-        for shape in _CARD_GROUPINGS:
-            window = groups[start : start + len(shape)]
-            if tuple(len(group) for group in window) == shape:
-                yield "".join(window)
+    for start in range(len(groups)):
+        joined = ""
+        for group in groups[start:]:
+            joined += group
+            if len(joined) > CARD_MAX_DIGITS:
+                break
+            if len(joined) >= CARD_MIN_DIGITS:
+                yield joined
 
 
 def _is_card_like(text: str) -> bool:
-    """Whether `text` holds a card-shaped number, Luhn-valid or not, or any unbroken run
-    of 13 digits or more: a card may hide inside a longer number."""
-    for match in _DIGIT_RUN.finditer(text):
-        run = match.group()
-        if any(len(group) >= CARD_MIN_DIGITS for group in _DIGIT_GROUP.findall(run)):
-            return True
-        if next(_card_numbers(run), None) is not None:
-            return True
-    return False
+    """Whether `text` holds a Luhn-valid number in any layout, or any unbroken run of 13
+    digits or more, Luhn-valid or not: a card may hide inside a longer number."""
+    if any(len(group) >= CARD_MIN_DIGITS for group in _DIGIT_GROUP.findall(text)):
+        return True
+    return any(_holds_card(match.group()) for match in _DIGIT_RUN.finditer(text))
 
 
 def _ascii_digits(group: str) -> str:
