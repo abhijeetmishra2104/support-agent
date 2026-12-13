@@ -7,7 +7,7 @@ so `/conversations/{id}/usage` and the eval cost figures include memory work.
     remember: extract.extract -> extract.keep -> embed -> update.save, per candidate
     recall:   retrieve.recall
     forget:   store.delete_one (with the versions it replaced) / store.delete_all, then the
-              caller's after_delete hook, in one transaction
+              caller's after_delete hook when a row went, in one transaction
     list:     store.list_active
 """
 
@@ -169,11 +169,13 @@ class Memories:
         rows are followed. Returns the rows deleted, the whole chain counted, so 3 for a
         fact corrected twice; 0 when the id is not this customer's.
 
-        `after_delete` runs once, after the delete and before the commit, in the same
-        session, so whatever it writes commits with the delete or not at all. The caller
-        uses it to stop extraction of conversations that may still hold the forgotten fact:
-        were that a second transaction, an extraction could read the transcript between
-        the two. An error it raises propagates unchanged and nothing is deleted.
+        `after_delete` runs once when anything was deleted, after the delete and before the
+        commit, in the same session, so whatever it writes commits with the delete or not at
+        all. The caller uses it to stop extraction of conversations that may still hold the
+        forgotten fact: were that a second transaction, an extraction could read the
+        transcript between the two. With nothing deleted there is no forgotten fact to
+        protect, so it does not run. An error it raises propagates unchanged and nothing is
+        deleted.
         """
         scope = "all" if memory_id is None else "one"
         # A plain session, not `sessions.begin()`, so the hook's own errors can propagate
@@ -187,7 +189,7 @@ class Memories:
                     deleted = store.delete_one(session, customer_id, memory_id)
             except SQLAlchemyError as error:
                 raise _forget_failed(customer_id, "database") from error
-            if after_delete is not None:
+            if after_delete is not None and deleted:
                 try:
                     after_delete(session)
                 except Exception:
