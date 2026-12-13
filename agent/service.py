@@ -60,7 +60,9 @@ from agent.memory import (
     Memories,
     Memory,
     MemoryUnavailable,
+    TranscriptLine,
 )
+from agent.memory.sensitive import redact_transcript
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
 from agent.schemas import MemoryMode, TranscriptOut, UsageOut
@@ -81,6 +83,10 @@ logger = logging.getLogger(__name__)
 CONTEXT_MEMORY_LIMIT = 5
 IDLE_MINUTES = 30
 IDLE_BATCH = 5
+# Each replayed past conversation gets the same budget as memory extraction reads, so the
+# full-history side of the comparison never sends the model more than the memory side saw.
+HISTORY_MAX_LINES = 40
+HISTORY_MAX_CHARS = 12_000
 
 Extraction = Literal["ok", "failed", "skipped"]
 
@@ -429,7 +435,7 @@ class AgentService:
                 PastConversation(
                     conversation_id=past_id,
                     started_at=_started_at(session, past_id),
-                    lines=transcript_lines(session, past_id),
+                    lines=fit_history(transcript_lines(session, past_id)),
                 )
                 for past_id in owned
             ]
@@ -457,6 +463,33 @@ class AgentService:
             sleep=self.sleep,
             clock=self.clock,
         )
+
+
+def fit_history(lines: Sequence[TranscriptLine]) -> list[TranscriptLine]:
+    """A past conversation's lines as replayed: card numbers removed, then the first
+    customer line plus the newest lines, at most HISTORY_MAX_LINES lines and
+    HISTORY_MAX_CHARS characters of text, in order.
+
+    The first customer line says why the customer came, so it is kept even when it alone
+    is over the budget. A newer line that does not fit stops the walk back, so no gap
+    opens among the newest lines.
+    """
+    redacted = [TranscriptLine(line.speaker, redact_transcript(line.text)) for line in lines]
+    first = next((i for i, line in enumerate(redacted) if line.speaker == "customer"), None)
+    chars = HISTORY_MAX_CHARS - (len(redacted[first].text) if first is not None else 0)
+    room = HISTORY_MAX_LINES - (1 if first is not None else 0)
+    kept: list[int] = []
+    for index in reversed(range(len(redacted))):
+        if index == first:
+            continue
+        size = len(redacted[index].text)
+        if len(kept) == room or size > chars:
+            break
+        chars -= size
+        kept.append(index)
+    if first is not None:
+        kept.append(first)
+    return [redacted[index] for index in sorted(kept)]
 
 
 def _started_at(session: Session, conversation_id: int) -> datetime:
