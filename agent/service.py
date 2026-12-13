@@ -9,8 +9,9 @@ Whether a person closed the conversation's ticket is asked of the store at the s
 each turn and on each transcript read, and only while a ticket is open.
 
 Memory: on a conversation's first message the customer's best saved notes are chosen once
-and their ids stored; every turn then sends those that still exist as a marked block ahead
-of the conversation. Ending a conversation (on request or after 30 idle minutes) extracts
+and their ids stored (a recall that fails is tried again on the next turn); every turn then
+sends those that still exist as a marked block ahead of the conversation, and offers
+search_memory whenever the customer has notes as the turn starts. Ending a conversation (on request or after 30 idle minutes) extracts
 new notes from it. This is the only module that calls the memory system; a few others
 import plain types from it (a transcript line, a note type, the unavailable error), and
 the policy, the tools and the loop never import it at all.
@@ -117,9 +118,10 @@ class EndResult:
     memories: list[Memory]
 
 
-# Which memory tools a turn offers, with the instructions to match: both with a block of
-# notes, only forget_memory without one (so a customer can still ask to forget what they
-# say now), neither when memory is off or the conversation replays full history.
+# Which memory tools a turn offers, with the instructions to match: both when the customer
+# has notes as the turn starts, only forget_memory when they have none (so a customer can
+# still ask to forget what they say now), neither when memory is off or the conversation
+# replays full history.
 MemoryOffer = Literal["none", "forget", "notes"]
 _LEFT_OUT: dict[MemoryOffer, frozenset[str]] = {
     "none": frozenset({SEARCH_MEMORY.name, FORGET_MEMORY.name}),
@@ -478,17 +480,30 @@ class AgentService:
             return TurnContext(self._history_items(conversation), [], "none")
         if self.memories is None:
             return TurnContext([], [], "none")
+        has_notes = self._has_notes(self.memories, conversation)
         chosen_ids = conversation.context_memory_ids
         if chosen_ids is None:
-            notes = self._choose_notes(self.memories, conversation, text)
-            chosen = bool(notes)
+            notes = self._choose_notes(self.memories, conversation, text, has_notes)
         else:
             notes = self._still_active(self.memories, conversation, chosen_ids)
-            chosen = bool(chosen_ids)
-        # Decided by the first turn's choice, so the tools and the section stay the same for
-        # the whole conversation, even after its notes are forgotten.
-        offer: MemoryOffer = "notes" if chosen else "forget"
+        # Decided afresh each turn, so the turn never claims there are no notes when there
+        # are: one saved since the first turn, or one recall could not read, still brings
+        # search_memory and the section. The block itself stays as the first turn chose it.
+        offer: MemoryOffer = "notes" if has_notes or notes else "forget"
         return TurnContext([memory_block(notes)] if notes else [], notes, offer)
+
+    def _has_notes(self, memories: Memories, conversation: Conversation) -> bool:
+        """Whether the customer has an active memory as this turn starts."""
+        try:
+            return memories.has_active(conversation.customer_id)
+        except MemoryUnavailable:
+            # Unknown, so the turn must not say there are none: search_memory is offered,
+            # and reports memory as unavailable if it still is.
+            logger.warning(
+                "memory check unavailable conversation_id=%d; offering search_memory",
+                conversation.id,
+            )
+            return True
 
     def _still_active(
         self, memories: Memories, conversation: Conversation, chosen_ids: Sequence[int]
@@ -510,24 +525,27 @@ class AgentService:
         return [_note(memory) for memory in still_active]
 
     def _choose_notes(
-        self, memories: Memories, conversation: Conversation, text: str
+        self, memories: Memories, conversation: Conversation, text: str, has_notes: bool
     ) -> list[MemoryNote]:
-        """Recall once, on the conversation's first message, and store the choice."""
-        try:
-            chosen = memories.recall(
-                conversation.customer_id,
-                text,
-                CONTEXT_MEMORY_LIMIT,
-                conversation_id=conversation.id,
-            )
-        except MemoryUnavailable:
-            # Stored as "none" rather than retried each turn: the block must not appear
-            # half way through a conversation.
-            logger.warning(
-                "memory recall unavailable conversation_id=%d; answering without notes",
-                conversation.id,
-            )
-            chosen = []
+        """Recall on the conversation's first message and store the choice, which later
+        turns keep. Without notes there is nothing to recall: the empty choice is stored
+        with no embedding call. A failed recall stores nothing, so the next turn tries again.
+        """
+        chosen: list[Memory] = []
+        if has_notes:
+            try:
+                chosen = memories.recall(
+                    conversation.customer_id,
+                    text,
+                    CONTEXT_MEMORY_LIMIT,
+                    conversation_id=conversation.id,
+                )
+            except MemoryUnavailable:
+                logger.warning(
+                    "memory recall unavailable conversation_id=%d; trying again next turn",
+                    conversation.id,
+                )
+                return []
         with self.sessions.begin() as session:
             set_context_memory_ids(session, conversation.id, [memory.id for memory in chosen])
         return [_note(memory) for memory in chosen]
