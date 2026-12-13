@@ -53,9 +53,11 @@ For a customer who said "I've just moved to 4 Mill Lane, York. Text me rather th
 
 {"memories": [{"type": "preference", "text": "The customer lives at 4 Mill Lane, York.", "about_third_party": false, "contains_payment_or_password": false, "evidence": ""}, {"type": "preference", "text": "The customer prefers to be contacted by SMS.", "about_third_party": false, "contains_payment_or_password": false, "evidence": ""}]}
 
-When the agent said "Sorry about that. I'll call you back about order 1042 tomorrow.", the promise is:
+When the agent said "Sorry about that. A new kettle for order 1042 will go out by Friday.", the promise is:
 
-{"type": "promise", "text": "The customer was promised a call back about order 1042.", "about_third_party": false, "contains_payment_or_password": false, "evidence": "I'll call you back about order 1042 tomorrow."}
+{"type": "promise", "text": "The customer was promised a new kettle for order 1042 by Friday.", "about_third_party": false, "contains_payment_or_password": false, "evidence": "A new kettle for order 1042 will go out by Friday."}
+
+Copy the evidence character for character from the agent's line, never reworded; a promise whose words you cannot copy is left out.
 
 An answer with nothing worth keeping:
 
