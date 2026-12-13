@@ -6,7 +6,8 @@ so `/conversations/{id}/usage` and the eval cost figures include memory work.
 
     remember: extract.extract -> extract.keep -> embed -> update.save, per candidate
     recall:   retrieve.recall
-    forget:   store.delete_one (with the versions it replaced) / store.delete_all
+    forget:   store.delete_one (with the versions it replaced) / store.delete_all, then the
+              caller's after_delete hook, in one transaction
     list:     store.list_active
 """
 
@@ -152,7 +153,13 @@ class Memories:
             now=self._now(),
         )
 
-    def forget(self, customer_id: int, memory_id: int | None) -> int:
+    def forget(
+        self,
+        customer_id: int,
+        memory_id: int | None,
+        *,
+        after_delete: Callable[[Session], None] | None = None,
+    ) -> int:
         """Delete one of the customer's memories, or with None all of them, superseded
         included. Raises MemoryUnavailable when the database fails.
 
@@ -161,22 +168,38 @@ class Memories:
         fact, and a superseded row left behind would still hold it. Only this customer's
         rows are followed. Returns the rows deleted, the whole chain counted, so 3 for a
         fact corrected twice; 0 when the id is not this customer's.
+
+        `after_delete` runs once, after the delete and before the commit, in the same
+        session, so whatever it writes commits with the delete or not at all. The caller
+        uses it to stop extraction of conversations that may still hold the forgotten fact:
+        were that a second transaction, an extraction could read the transcript between
+        the two. An error it raises propagates unchanged and nothing is deleted.
         """
-        try:
-            with self._sessions.begin() as session:
+        scope = "all" if memory_id is None else "one"
+        # A plain session, not `sessions.begin()`, so the hook's own errors can propagate
+        # unwrapped while database errors of the delete and the commit become
+        # MemoryUnavailable. Closing the session rolls back whatever was not committed.
+        with self._sessions() as session:
+            try:
                 if memory_id is None:
                     deleted = store.delete_all(session, customer_id)
                 else:
                     deleted = store.delete_one(session, customer_id, memory_id)
-        except SQLAlchemyError as error:
-            logger.warning("memory forget failed customer_id=%d reason=database", customer_id)
-            raise MemoryUnavailable("database") from error
-        logger.info(
-            "memory forget customer_id=%d scope=%s deleted=%d",
-            customer_id,
-            "all" if memory_id is None else "one",
-            deleted,
-        )
+            except SQLAlchemyError as error:
+                raise _forget_failed(customer_id, "database") from error
+            if after_delete is not None:
+                try:
+                    after_delete(session)
+                except Exception:
+                    logger.warning(
+                        "memory forget failed customer_id=%d reason=after_delete", customer_id
+                    )
+                    raise
+            try:
+                session.commit()
+            except SQLAlchemyError as error:
+                raise _forget_failed(customer_id, "database") from error
+        logger.info("memory forget customer_id=%d scope=%s deleted=%d", customer_id, scope, deleted)
         return deleted
 
     def list_memories(self, customer_id: int, ids: Sequence[int] | None = None) -> list[Memory]:
@@ -217,6 +240,11 @@ class _Remembered:
         self.counts[saved.outcome] += 1
         if saved.memory is not None:
             self.memories.append(saved.memory)
+
+
+def _forget_failed(customer_id: int, reason: str) -> MemoryUnavailable:
+    logger.warning("memory forget failed customer_id=%d reason=%s", customer_id, reason)
+    return MemoryUnavailable(reason)
 
 
 def _ignore(record: ModelCallRecord) -> None:
