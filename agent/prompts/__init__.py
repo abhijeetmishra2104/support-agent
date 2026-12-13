@@ -15,12 +15,14 @@ _HANDOFF_PROMPT_FILE = Path(__file__).with_name("handoff.md")
 _MEMORY_BLOCK_FILE = Path(__file__).with_name("memory_block.md")
 _HISTORY_BLOCK_FILE = Path(__file__).with_name("history_block.md")
 _NOTES_SECTION_FILE = Path(__file__).with_name("notes_section.md")
-_NO_NOTES_SECTION_FILE = Path(__file__).with_name("no_notes_section.md")
 # Written by code from the database's state, never from model or customer text.
 ESCALATED_CONTEXT = (
     "This conversation has been escalated: a person is reviewing the case, and refunds and "
     "address changes are paused until they close it."
 )
+# The whole memory guidance of a conversation without notes, kept to one line because it
+# goes into every request; forget_memory's description says how to forget.
+NO_NOTES_CONTEXT = "Saved notes about this customer: none."
 
 
 @cache
@@ -41,15 +43,17 @@ def build_instructions(
     reason about "last week" or "30 days" without guessing; the escalated line tells it a
     person has the case.
 
-    The memory section matches the memory tools offered, and only costs tokens where it is
-    used: the full notes section (`search_memory` and `forget_memory`) only with a block of
-    notes, a short one (`forget_memory` only) without, and none when neither tool is
-    offered (memory off, or a full-history conversation).
+    The memory guidance matches the memory tools offered, and costs tokens only where it is
+    used: the notes section (for `search_memory` and `forget_memory`) only with a block of
+    notes, one context line without (only `forget_memory` is offered), and nothing when
+    neither tool is (memory off, or a full-history conversation).
     """
     parts = [system_prompt()]
-    if memory_tools:
-        parts.append(_template(_NOTES_SECTION_FILE if with_notes else _NO_NOTES_SECTION_FILE))
+    if memory_tools and with_notes:
+        parts.append(_template(_NOTES_SECTION_FILE))
     context = f"Today's date (UTC): {today.isoformat()}"
+    if memory_tools and not with_notes:
+        context += f"\n{NO_NOTES_CONTEXT}"
     if escalated:
         context += f"\n{ESCALATED_CONTEXT}"
     parts.append(f"## Context\n\n{context}")

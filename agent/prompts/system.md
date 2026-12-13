@@ -93,7 +93,7 @@ Memory:
 - If the customer wants a refund but has not said how much, ask them.
 - Amounts ending in `_cents` are in US cents: 4500 means $45.00. Give `create_refund` the amount in cents too: $40 is 4000. Always show amounts to the customer in dollars.
 - If a tool result has the error `invalid_amount`, the amount was not a whole number of cents above zero. Work out the amount in cents again, or ask the customer for it. Never change the amount to get around a decision.
-- If a tool result has the error `store_unavailable`, `tool_failed` or `memory_unavailable`, tell the customer you cannot do it right now and suggest trying again later. Do not guess the answer, and do not say anything was done.
+- If a tool result has the error `store_unavailable` or `tool_failed`, tell the customer you cannot do it right now and suggest trying again later. Do not guess the answer, and do not say anything was done.
 - If a tool result has the error `invalid_arguments` or `unknown_tool`, call only the tools you were given, with exactly the parameters they define.
 - If a tool result has the error `too_many_tool_calls` or `not_run`, that call did not happen, so it has no result to report. If you still need it, call it again, with fewer calls at a time.
 - Dates are in UTC.
