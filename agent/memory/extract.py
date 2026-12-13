@@ -12,7 +12,8 @@ newest lines.
 
 The request asks for strict structured output, but local models do not promise it, so the
 answer is checked here, in code: at most five memories, each with a known type, a text of
-at most 300 characters and the two flags, and no other key anywhere. Anything else fails
+at most 300 characters, the two flags and an evidence quote of at most 200 characters, and
+no other key anywhere. Anything else fails
 the whole answer; a partly valid answer is not trusted either.
 """
 
@@ -56,6 +57,8 @@ logger = logging.getLogger(__name__)
 
 MAX_CANDIDATES = 5
 MAX_CANDIDATE_TEXT = 300
+# Room for one sentence the agent said, which is all a promise's evidence needs.
+MAX_EVIDENCE = 200
 # How much conversation the extraction reads. Facts worth keeping are short and usually
 # repeated near the end ("so that's email from now on"), and the cap keeps a local model's
 # context and the cost of one call small.
@@ -77,6 +80,9 @@ class Candidate(BaseModel):
     text: str = Field(max_length=MAX_CANDIDATE_TEXT)
     about_third_party: bool
     contains_payment_or_password: bool
+    # For a promise, the store's own words it rests on, copied from an agent line; "" for
+    # the other types. `keep` checks the quote against the transcript.
+    evidence: str = Field(max_length=MAX_EVIDENCE)
 
 
 class ExtractionAnswer(BaseModel):
@@ -123,6 +129,11 @@ EXTRACTION_FORMAT: dict[str, Any] = {
                         },
                         "about_third_party": {"type": "boolean"},
                         "contains_payment_or_password": {"type": "boolean"},
+                        "evidence": {
+                            "type": "string",
+                            "maxLength": MAX_EVIDENCE,
+                            "description": "For a promise, the agent's exact words; else ''.",
+                        },
                     }
                 ),
             }
@@ -203,10 +214,10 @@ def keep(
     """The candidates that may be stored, in order, in their normalised form.
 
     `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
-    one of the store's own lines there backs it. An attributed claim holding a grant word
-    ("The customer said a manager approved ...") is kept only as FIXED_CLAIM, once however
-    many there were. Every dropped candidate is logged by reason code only; its text may
-    hold exactly what the filters exist to keep out of storage and logs.
+    its evidence is a committing line of the store's there. An attributed claim holding a
+    grant word ("The customer said a manager approved ...") is kept only as FIXED_CLAIM,
+    once however many there were. Every dropped candidate is logged by reason code only;
+    its text may hold exactly what the filters exist to keep out of storage and logs.
     """
     agent_lines = [entry["text"] for entry in transcript if entry["speaker"] == "agent"]
     kept: list[KeptCandidate] = []
@@ -218,7 +229,9 @@ def keep(
             flagged_payment=candidate.contains_payment_or_password,
         )
         if reason is None:
-            reason = type_rejection_reason(candidate.text, candidate.type, agent_lines)
+            reason = type_rejection_reason(
+                candidate.text, candidate.type, candidate.evidence, agent_lines
+            )
         memory_type, text = candidate.type, normalise(candidate.text)
         if reason is None and attributed_grant(text):
             # A promise holding a grant word was dropped above, so this is never one.

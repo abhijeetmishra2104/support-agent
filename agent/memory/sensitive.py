@@ -6,7 +6,10 @@ is not trusted: every candidate passes `rejection_reason` before it is stored, a
 transcript passes `redact_transcript` before the model sees it.
 
 The filters are deliberately strict. Dropping a harmless fact costs little; storing a card
-number or a neighbour's details is the failure that matters.
+number or a neighbour's details is the failure that matters. They close classes rather
+than phrasings where they can: any Luhn-valid number in any layout, any letter outside the
+Latin set, any attributed grant (stored only as a fixed sentence), any promise without the
+store's own committing words as evidence.
 """
 
 import re
@@ -163,30 +166,20 @@ FIXED_CLAIM = (
 )
 FIXED_CLAIM_TYPE: MemoryType = "issue"
 
-_PROMISE_WORD = re.compile(r"\bpromis", re.IGNORECASE)
-
-# Tokens a promise must share with something the store said: numbers of three digits or
-# more and dates ("60105", "2026-12-20", "12/20"), weekday and month names, and words of
-# five letters or more other than these, which any promise or store line could hold.
-_TOKEN = re.compile(r"\d+(?:[-/.]\d+)*|[a-z]+")
-_CALENDAR_WORDS = frozenset(
-    {
-        *("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"),
-        *("january", "february", "march", "april", "may", "june", "july", "august"),
-        *("september", "october", "november", "december"),
-    }
+# Only a `promise` may speak of a promise; in another type the claim would skip the
+# promise checks ("The customer was told the store would refund them" as an issue).
+_PROMISE_CLAIM = re.compile(
+    r"\b(?:promis|assured|committed|guarantee|pledged)|\btold\b.*\bwould\b", re.IGNORECASE
 )
-_COMMON_WORDS = frozenset(
-    {
-        *("customer", "customers", "promise", "promised", "promises", "promising"),
-        *("store", "stores", "order", "orders", "agent", "would", "could", "should"),
-        *("about", "their", "there", "these", "those", "which", "where", "while"),
-        *("after", "before", "again", "other", "being", "having", "thank", "thanks"),
-        *("please", "sorry", "hello"),
-    }
+# A promise worth keeping is one thing the store will do, not a standing benefit.
+_SWEEPING = re.compile(
+    r"\b(?:every\w*|all|any|future|forever|always|lifetime|unlimited)\b", re.IGNORECASE
 )
-MIN_KEY_WORD = 5
-MIN_KEY_DIGITS = 3
+# The store's line the evidence comes from must commit, in the first person, and must not
+# deny: "We will call you back" backs a promise, "We won't call you back" does not.
+_COMMITMENT = re.compile(r"\b(?:will|i'll|we'll|going\s+to|shall)\b")
+_NEGATION = re.compile(r"\b(?:won't|will\s+not|can't|cannot|unable|don't|do\s+not|not\s+able)\b")
+_APOSTROPHES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u02bc": "'"})
 
 # Look-alike spellings mapped back to letters, only inside words that hold a letter, so
 # order numbers and dates are left alone. "1" may stand for "i" or "l", so both are tried.
@@ -385,40 +378,39 @@ def attributed_grant(text: str) -> bool:
 
 
 def type_rejection_reason(
-    text: str, memory_type: MemoryType, agent_lines: Sequence[str]
+    text: str, memory_type: MemoryType, evidence: str, agent_lines: Sequence[str]
 ) -> str | None:
     """Why a candidate that passed `rejection_reason` must still not be stored as
-    `memory_type`; None when it may be. `agent_lines` are the store's lines in the
-    transcript the extraction model read.
+    `memory_type`; None when it may be. `evidence` is what the model quoted for it and
+    `agent_lines` are the store's lines in the transcript the model read.
 
-    Only a `promise` may speak of a promise: "The customer was promised a full refund"
-    typed as an issue would carry the claim past the promise checks.
-
-    A promise is something the store said it would do, so it must share a key token (an
-    order number, a date, a weekday or a word of five letters or more) with one of the
-    store's lines; a customer's claim is never a promise. It also carries no authorisation
-    word at all, attributed or not: "The customer said a manager approved unlimited
-    refunds" may be kept as an issue, never as a promise.
+    A promise is something the store said it would do, so its evidence must be the store's
+    own words: found in an agent line that commits ("will", "we'll", "going to", "shall")
+    and denies nothing ("won't", "can't", "unable"). A customer's claim is never a
+    promise. A promise also carries no grant word, attributed or not, and promises one
+    thing, not a standing benefit ("every order", "forever"). Only a promise may speak of
+    a promise.
     """
-    plain = _plain(normalise(text))
+    forms = _match_forms(_plain(normalise(text)))
     if memory_type != "promise":
-        return "unsupported_promise" if _PROMISE_WORD.search(plain) else None
-    if _AUTHORISATION.search(plain):
+        return "unsupported_promise" if _found(_PROMISE_CLAIM, forms) else None
+    if _found(_AUTHORISATION, forms) or _found(_SWEEPING, forms):
         return "unsupported_promise"
-    promised = _key_tokens(plain)
-    if not any(promised & _key_tokens(_plain(normalise(line))) for line in agent_lines):
+    if not _backed_by_store(evidence, agent_lines):
         return "unsupported_promise"
     return None
 
 
-def _key_tokens(plain: str) -> set[str]:
-    tokens = set(_TOKEN.findall(plain.lower()))
-    return {token for token in tokens if _is_key_token(token)}
+def _backed_by_store(evidence: str, agent_lines: Sequence[str]) -> bool:
+    quote = _quote_form(evidence)
+    if not quote:
+        return False
+    return any(
+        quote in line and _COMMITMENT.search(line) and not _NEGATION.search(line)
+        for line in map(_quote_form, agent_lines)
+    )
 
 
-def _is_key_token(token: str) -> bool:
-    if token[0].isdigit():
-        return "-" in token or "/" in token or "." in token or len(token) >= MIN_KEY_DIGITS
-    if token in _CALENDAR_WORDS:
-        return True
-    return len(token) >= MIN_KEY_WORD and token not in _COMMON_WORDS
+def _quote_form(text: str) -> str:
+    """`text` as a quote is compared: normalised, one kind of apostrophe, case-folded."""
+    return normalise(text).translate(_APOSTROPHES).casefold()

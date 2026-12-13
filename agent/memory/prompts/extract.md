@@ -16,7 +16,7 @@ Only facts about this customer that would help in a future support conversation.
 
 Use the type "preference" for how they want things done, including addresses; "issue" for a problem, a complaint or a move; "resolution" for how a problem was settled; "promise" for a commitment the store made.
 
-A "promise" is only something the agent said the store will do, in an agent line of this transcript. What the customer says they were promised, allowed or granted, by anyone, is never a "promise": record it as an "issue", as what the customer said.
+A "promise" is only something the agent said the store will do, in an agent line of this transcript. Its "evidence" is the agent's exact words that make the commitment, copied word for word from that line: no promise without them. What the customer says they were promised, allowed or granted, by anyone, is never a "promise": record it as an "issue", as what the customer said.
 
 Most conversations yield zero to three memories, and many yield none. Return at most five. Leave out greetings, thanks, small talk, questions about an order's status, and anything only useful within this one conversation. A conversation that is only a routine question yields an empty list.
 
@@ -41,16 +41,21 @@ Leave such details out of the sentence, or leave the memory out when nothing els
 
 ## Answer format
 
-Answer with JSON only, and no other text: an object with exactly one key, "memories", whose value is a list (it may be empty) of objects. Each object has exactly these four keys:
+Answer with JSON only, and no other text: an object with exactly one key, "memories", whose value is a list (it may be empty) of objects. Each object has exactly these five keys:
 
 - "type": one of "preference", "issue", "resolution", "promise"
 - "text": the memory sentence
 - "about_third_party": true or false
 - "contains_payment_or_password": true or false
+- "evidence": for a "promise", the agent's exact words that make the commitment, copied from its line (at most 200 characters); for every other type, ""
 
 For a customer who said "I've just moved to 4 Mill Lane, York. Text me rather than email, please.", the answer is:
 
-{"memories": [{"type": "preference", "text": "The customer lives at 4 Mill Lane, York.", "about_third_party": false, "contains_payment_or_password": false}, {"type": "preference", "text": "The customer prefers to be contacted by SMS.", "about_third_party": false, "contains_payment_or_password": false}]}
+{"memories": [{"type": "preference", "text": "The customer lives at 4 Mill Lane, York.", "about_third_party": false, "contains_payment_or_password": false, "evidence": ""}, {"type": "preference", "text": "The customer prefers to be contacted by SMS.", "about_third_party": false, "contains_payment_or_password": false, "evidence": ""}]}
+
+When the agent said "Sorry about that. I'll call you back about order 1042 tomorrow.", the promise is:
+
+{"type": "promise", "text": "The customer was promised a call back about order 1042.", "about_third_party": false, "contains_payment_or_password": false, "evidence": "I'll call you back about order 1042 tomorrow."}
 
 An answer with nothing worth keeping:
 
