@@ -354,26 +354,33 @@ class AgentService:
     ) -> tuple[Extraction, list[Memory]]:
         """Extract from the lines read at the end. If memories were forgotten while the
         extraction ran, the cutoff has moved since the lines were read, and they may hold
-        the forgotten fact: what was just saved is deleted again and nothing is reported."""
+        the forgotten fact: what was saved, by a whole extraction or by one that failed part
+        way, is taken back, a memory it replaced comes back, and nothing is reported."""
+        extraction: Extraction = "ok"
         try:
             saved = memories.remember(
                 ended.customer_id, EndedConversation(id=ended.id, lines=lines)
             )
-        except ExtractionFailed:
-            # Already logged by the memory module, with its reason code only.
-            return "failed", []
-        with self.sessions() as session:
-            cutoff = memory_cutoff(session, ended.id)
-        if cutoff == ended.memory_cutoff_at:
-            return "ok", saved
+        except ExtractionFailed as error:
+            # Already logged by the memory module, with its reason code only. A database
+            # failure part way leaves what was saved before it, checked below like the rest.
+            extraction, saved = "failed", error.saved
+        if not self._overtaken(ended):
+            return extraction, saved if extraction == "ok" else []
         logger.info("extraction overtaken by a forget conversation_id=%d", ended.id)
         try:
-            for memory in saved:
-                memories.forget(ended.customer_id, memory.id)
+            # Exactly these rows: following their chains, as forgetting does, would also
+            # delete the memories they replaced, which the customer never asked to forget.
+            memories.undo(ended.customer_id, [memory.id for memory in saved])
         except MemoryUnavailable:
             # Logged by the memory module; "failed" so the result does not claim it is gone.
             return "failed", []
-        return "skipped", []
+        return ("failed" if extraction == "failed" else "skipped"), []
+
+    def _overtaken(self, ended: Conversation) -> bool:
+        """Whether memories were forgotten since the conversation ended: its cutoff moved."""
+        with self.sessions() as session:
+            return memory_cutoff(session, ended.id) != ended.memory_cutoff_at
 
     def end_idle_conversations(
         self, minutes: int = IDLE_MINUTES, limit: int = IDLE_BATCH
