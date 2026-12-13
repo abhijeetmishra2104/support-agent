@@ -71,3 +71,33 @@ def test_service_builds_its_embedding_client_with_the_model_key_and_768_dimensio
     [(args, kwargs)] = calls
     assert args == (FAKE_KEY, EMBEDDING_MODEL)
     assert kwargs == {"base_url": "http://localhost:11434/v1", "dimensions": 768}
+
+
+# Review fix A2: full-history mode is for the evals only, behind ENABLE_EVAL_MODES
+
+
+def test_eval_modes_are_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ENABLE_EVAL_MODES", raising=False)
+
+    assert load_settings().enable_eval_modes is False
+
+
+@pytest.mark.parametrize(("value", "enabled"), [("true", True), ("false", False), ("", False)])
+def test_eval_modes_follow_the_setting(
+    monkeypatch: pytest.MonkeyPatch, value: str, enabled: bool
+) -> None:
+    # The same rule as the backend's ENABLE_ADMIN_ROUTES: only "true" turns it on.
+    monkeypatch.setenv("ENABLE_EVAL_MODES", value)
+
+    assert load_settings().enable_eval_modes is enabled
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_service_is_built_with_the_eval_modes_setting(enabled: bool) -> None:
+    import agent.service
+
+    settings = dataclasses.replace(_settings(EMBEDDING_MODEL), enable_eval_modes=enabled)
+
+    service = agent.service.build_service(settings)
+
+    assert service.enable_eval_modes is enabled

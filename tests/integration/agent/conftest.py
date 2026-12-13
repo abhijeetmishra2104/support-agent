@@ -195,6 +195,7 @@ class AgentClientFactory(Protocol):
         *,
         raise_server_exceptions: bool = True,
         embedder: EmbeddingClient | None = None,
+        enable_eval_modes: bool = True,
     ) -> TestClient: ...
 
 
@@ -204,7 +205,11 @@ def build_agent_service(
     store_transport: httpx2.BaseTransport,
     sleep: RecordingSleep,
     embedder: EmbeddingClient | None = None,
+    *,
+    enable_eval_modes: bool = True,
 ) -> AgentService:
+    """The service under test. Eval modes (full-history conversations) are on by default
+    here, as on the local eval stack; tests of the switch itself turn them off."""
     from agent.service import AgentService
 
     memories = build_memories(
@@ -218,6 +223,7 @@ def build_agent_service(
         clock=StepClock(),
         today=lambda: TODAY,
         memories=memories,
+        enable_eval_modes=enable_eval_modes,
     )
 
 
@@ -262,6 +268,7 @@ def agent_client_factory(
             *,
             raise_server_exceptions: bool = True,
             embedder: EmbeddingClient | None = None,
+            enable_eval_modes: bool = True,
         ) -> TestClient:
             from agent.api import create_app
 
@@ -271,6 +278,7 @@ def agent_client_factory(
                 store_transport,
                 model_sleep,
                 embedder if embedder is not None else hashing_embedder,
+                enable_eval_modes=enable_eval_modes,
             )
             app = create_app(agent_settings, service=service)
             client = TestClient(

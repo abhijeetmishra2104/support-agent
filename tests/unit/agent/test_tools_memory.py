@@ -2,8 +2,9 @@
 
 The tools reach memories only through the context's MemoryAccess, which the service builds
 for the conversation's own customer, so neither tool has a customer argument. Arguments are
-validated like every other tool's. A context built without memory gets a null object that
-finds nothing and forgets nothing, so the older tools' contexts are unchanged.
+validated like every other tool's. A context built without memory gets a null object, so
+the older tools' contexts are unchanged; with it both memory tools report
+`memory_unavailable` (review fix A2) rather than claiming nothing is saved.
 """
 
 from __future__ import annotations
@@ -358,14 +359,16 @@ def test_a_context_without_memory_gets_the_null_memory() -> None:
     assert context.memory is NO_MEMORY
 
 
-def test_the_null_memory_finds_nothing_and_forgets_nothing() -> None:
+def test_the_null_memory_reports_memory_unavailable() -> None:
+    # Review fix A2: with memory off (or in full-history mode) the tools must not claim
+    # that nothing is saved or that nothing was deleted; they say memory cannot be used.
     context = tool_context(1, default_store().transport)
 
     searched = run_tool("search_memory", json.dumps({"query": "email"}), context)
     forgotten = run_tool("forget_memory", json.dumps({"memory_id": None}), context)
 
-    assert (searched.ok, searched.data) == (True, [])
-    assert (forgotten.ok, forgotten.data) == (True, {"deleted": 0})
+    assert (searched.ok, searched.error) == (False, "memory_unavailable")
+    assert (forgotten.ok, forgotten.error) == (False, "memory_unavailable")
 
 
 # A handler that breaks
@@ -397,3 +400,10 @@ def test_unexpected_memory_error_becomes_tool_failed_without_details(
 
     assert (result.ok, result.error) == (False, "tool_failed")
     assert INTERNAL_DETAIL not in result.to_output()
+
+
+def test_the_forget_tool_says_older_versions_are_deleted_too() -> None:
+    # Review decision CR5: deleting a note also deletes the older versions it replaced.
+    from agent.tools.memory import FORGET_MEMORY
+
+    assert "older version" in FORGET_MEMORY.description.lower()
