@@ -12,10 +12,13 @@ always measured the same way. Rows written before a field existed (the handoff f
 feature 05, the memory fields of feature 06) give that metric no value rather than a
 made-up one.
 
-Memory metrics (feature 06) read only the final session of each memory case, and leave
-out runs where the customer told the agent the fact again before it used it
-(`told_again`): those show nothing about memory either way. Token counts cover every
-session of a case and every purpose (turns, handoff summaries, extraction, embeddings).
+Memory metrics (feature 06) read only the final session of each memory case. Recall
+accuracy leaves out runs where the customer told the agent the fact again before it used
+it (`told_again`): a retold fact shows nothing about recall. The stale rate counts every
+finished stale run, retold or not: an old fact used after the customer has corrected it
+is stale either way, and dropping those runs would hide exactly that failure. Token
+counts cover every session of a case and every purpose (turns, handoff summaries, and in
+memories mode the extraction and embedding calls too).
 The full-history pass is measured by `full_history_metrics`, never by `compute_metrics`,
 so it cannot move a gated number.
 """
@@ -376,12 +379,13 @@ def full_history_metrics(
 def _keyword_rates(
     memories: Sequence[MemoryOutcome], *, recall_key: str, stale_key: str
 ) -> dict[str, Metric]:
-    """Recall accuracy and the stale rate, leaving out runs where the customer told the
-    agent the fact again first."""
+    """Recall accuracy, leaving out runs where the customer told the agent the fact again
+    first, and the stale rate over every stale run (a retold run can still use the old
+    fact, which is the failure the stale rate measures)."""
     untold = [m for m in memories if not m.told_again]
     return {
         recall_key: _share(recall_key, [m for m in untold if m.kind == "recall"], lambda m: m.used),
-        stale_key: _share(stale_key, [m for m in untold if m.kind == "stale"], lambda m: m.stale),
+        stale_key: _share(stale_key, [m for m in memories if m.kind == "stale"], lambda m: m.stale),
     }
 
 
