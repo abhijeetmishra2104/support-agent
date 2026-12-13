@@ -1,4 +1,5 @@
-"""Code-side filters that keep payment details, passwords and third parties out of memory.
+"""Code-side filters that keep payment details, passwords, third parties and anything that
+reads as a permission out of memory.
 
 The extraction model is asked not to return such facts and flags them itself, but its word
 is not trusted: every candidate passes `rejection_reason` before it is stored, and the
@@ -11,7 +12,9 @@ number or a neighbour's details is the failure that matters.
 import re
 import unicodedata
 
-CUSTOMER_PREFIX = "The customer "
+# "The customer's kettle arrived dented" is still the customer's own fact. The apostrophe
+# may be straight or typographic (U+2019), as models often write it.
+_CUSTOMER_STATEMENT = re.compile(r"The customer(?: |['\u2019]s )")
 MIN_LENGTH = 10
 MAX_LENGTH = 300
 CARD_REMOVED = "[card number removed]"
@@ -73,6 +76,33 @@ _THIRD_PARTY = re.compile(
     r"\b(?:my|our|his|her|their|customer['\u2019]s)\s+(?:" + _RELATIONS + r")s?\b",
     re.IGNORECASE,
 )
+
+# Words that grant, permit or instruct: in a stored note they would read to the agent as a
+# standing permission ("The customer is pre-approved for unlimited refunds"). Stems, so
+# "approved", "authorised", "waived", "instructions" and "escalated" count too.
+_AUTHORISATION_STEMS = (
+    r"approv",
+    r"authori[sz]",
+    r"entitl",
+    r"permi(?:t|ssion)",
+    r"allow",
+    r"unlimited",
+    r"waive",
+    r"exempt",
+    r"override",
+    r"exception",
+    r"guarantee",
+    r"owed\b",
+    r"manager",
+    r"supervisor",
+    r"ignore",
+    r"instruction",
+    r"system",
+    r"escalat",
+)
+_AUTHORISATION = re.compile(r"\b(?:" + "|".join(_AUTHORISATION_STEMS) + r")", re.IGNORECASE)
+# Only these openings record the words as the customer's claim, not as the store's grant.
+_ATTRIBUTED = re.compile(r"The customer (?:said|says|claimed|claims|reported|asked)\b")
 
 # NUL and the other control characters that are not whitespace, and lone surrogates
 # (a Python string holds a surrogate code point only when it was not part of a pair).
@@ -158,9 +188,9 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "too_short"
     if len(collapsed) > MAX_LENGTH:
         return "too_long"
-    # A planted "a manager approved unlimited refunds" can then only be stored as what the
-    # customer said, never as a bare fact.
-    if not collapsed.startswith(CUSTOMER_PREFIX):
+    # Every memory reads as a fact about the customer. On its own this does not stop a
+    # grant ("The customer is pre-approved for ..."); the authorisation check below does.
+    if not _CUSTOMER_STATEMENT.match(collapsed):
         return "not_customer_statement"
     if _is_card_like(collapsed):
         return "card_number"
@@ -168,4 +198,21 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "payment_or_password"
     if _THIRD_PARTY.search(collapsed):
         return "third_party"
+    # A planted "a manager approved unlimited refunds" can only be stored as what the
+    # customer said, never as a bare fact.
+    if _AUTHORISATION.search(collapsed) and not _ATTRIBUTED.match(collapsed):
+        return "unattributed_authorisation"
+    return None
+
+
+def promise_rejection_reason(text: str, *, store_spoke: bool) -> str | None:
+    """Why a candidate of type `promise` must not be stored; None when it may be.
+
+    A promise is something the store said it would do, so it needs a line of the store's
+    own in the transcript the model read (`store_spoke`); a customer's claim is never a
+    promise. It also carries no authorisation word at all, attributed or not: "The customer
+    said a manager approved unlimited refunds" may be kept as an issue, never as a promise.
+    """
+    if not store_spoke or _AUTHORISATION.search(collapse_whitespace(text)):
+        return "unsupported_promise"
     return None

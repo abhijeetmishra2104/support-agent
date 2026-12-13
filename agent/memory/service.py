@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from agent.llm import ModelCallRecord, ModelClient
 from agent.memory import retrieve, store, update
 from agent.memory.embeddings import Embedder, EmbeddingFailed
-from agent.memory.extract import extract, keep
+from agent.memory.extract import extract, fit_transcript, keep
 from agent.memory.types import EndedConversation, ExtractionFailed, Memory, MemoryUnavailable
 
 logger = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ class Memories:
             self._sleep,
             self._clock,
         )
-        kept = keep(candidates, conversation.id)
+        kept = keep(candidates, conversation.id, fit_transcript(conversation.lines))
         result = _Remembered(proposed=len(candidates), filtered=len(candidates) - len(kept))
         if not kept:
             return result

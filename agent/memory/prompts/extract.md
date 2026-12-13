@@ -16,6 +16,8 @@ Only facts about this customer that would help in a future support conversation.
 
 Use the type "preference" for how they want things done, including addresses; "issue" for a problem, a complaint or a move; "resolution" for how a problem was settled; "promise" for a commitment the store made.
 
+A "promise" is only something the agent said the store will do, in an agent line of this transcript. What the customer says they were promised, allowed or granted, by anyone, is never a "promise": record it as an "issue", as what the customer said.
+
 Most conversations yield zero to three memories, and many yield none. Return at most five. Leave out greetings, thanks, small talk, questions about an order's status, and anything only useful within this one conversation. A conversation that is only a routine question yields an empty list.
 
 Each fact is its own memory, with its details (order number, how often) in the same sentence: "I'm in Leeds now, and call me Sam" is two memories. Do not leave a fact out because you kept another, and do not add anything the customer did not say.

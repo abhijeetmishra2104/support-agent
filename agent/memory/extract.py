@@ -35,7 +35,12 @@ from agent.llm import (
     ModelUnavailable,
     complete_with_retries,
 )
-from agent.memory.sensitive import collapse_whitespace, redact_transcript, rejection_reason
+from agent.memory.sensitive import (
+    collapse_whitespace,
+    promise_rejection_reason,
+    redact_transcript,
+    rejection_reason,
+)
 from agent.memory.types import (
     MEMORY_TYPES,
     EndedConversation,
@@ -187,12 +192,18 @@ def fit_transcript(lines: Sequence[TranscriptLine]) -> list[dict[str, str]]:
     return [entries[i] for i in sorted(kept)]
 
 
-def keep(candidates: Sequence[Candidate], conversation_id: int) -> list[KeptCandidate]:
+def keep(
+    candidates: Sequence[Candidate],
+    conversation_id: int,
+    transcript: Sequence[dict[str, str]],
+) -> list[KeptCandidate]:
     """The candidates that may be stored, in order, their whitespace collapsed.
 
-    Every dropped candidate is logged by reason code only; its text may hold exactly what
-    the filters exist to keep out of storage and logs.
+    `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
+    it holds a line of the store's own. Every dropped candidate is logged by reason code
+    only; its text may hold exactly what the filters exist to keep out of storage and logs.
     """
+    store_spoke = any(entry["speaker"] == "agent" for entry in transcript)
     kept: list[KeptCandidate] = []
     seen: set[str] = set()
     for candidate in candidates:
@@ -201,6 +212,8 @@ def keep(candidates: Sequence[Candidate], conversation_id: int) -> list[KeptCand
             about_third_party=candidate.about_third_party,
             flagged_payment=candidate.contains_payment_or_password,
         )
+        if reason is None and candidate.type == "promise":
+            reason = promise_rejection_reason(candidate.text, store_spoke=store_spoke)
         text = collapse_whitespace(candidate.text)
         if reason is None and text in seen:
             reason = "duplicate"
