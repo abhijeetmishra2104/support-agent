@@ -11,6 +11,7 @@ escalations take, so the conversation cannot be escalated halfway through it.
 
 import json
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from agent.tools.addresses import CHANGE_SHIPPING_ADDRESS
@@ -48,8 +49,11 @@ MAX_ARGUMENTS_LENGTH = 10_000
 _BY_NAME = {tool.name: tool for tool in TOOLS}
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    return [tool.definition() for tool in TOOLS]
+def tool_definitions(leave_out: Collection[str] = ()) -> list[dict[str, Any]]:
+    """The definitions sent to the model. Leaving a tool out only saves its tokens where it
+    is of no use: run_tool still runs every registered tool, so a call to one left out gets
+    the tool's own answer (such as memory_unavailable), not unknown_tool."""
+    return [tool.definition() for tool in TOOLS if tool.name not in leave_out]
 
 
 def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:

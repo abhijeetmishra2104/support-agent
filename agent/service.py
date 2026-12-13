@@ -72,6 +72,7 @@ from agent.memory.types import Speaker
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
 from agent.schemas import MemoryMode, TranscriptOut, UsageOut
+from agent.tools import tool_definitions
 from agent.tools.base import (
     NO_MEMORY,
     MemoryAccess,
@@ -80,7 +81,7 @@ from agent.tools.base import (
     ToolContext,
     utc_now,
 )
-from agent.tools.memory import MAX_SEARCH_NOTES
+from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
 
 logger = logging.getLogger(__name__)
@@ -113,6 +114,26 @@ class EndResult:
     already_ended: bool
     extraction: Extraction
     memories: list[Memory]
+
+
+# Which memory tools a turn offers, with the instructions to match: both with a block of
+# notes, only forget_memory without one (so a customer can still ask to forget what they
+# say now), neither when memory is off or the conversation replays full history.
+MemoryOffer = Literal["none", "forget", "notes"]
+_LEFT_OUT: dict[MemoryOffer, frozenset[str]] = {
+    "none": frozenset({SEARCH_MEMORY.name, FORGET_MEMORY.name}),
+    "forget": frozenset({SEARCH_MEMORY.name}),
+    "notes": frozenset(),
+}
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """What a turn sends ahead of the conversation, the notes among it, and its tools."""
+
+    items: list[dict[str, Any]]
+    notes: list[MemoryNote]
+    offer: MemoryOffer
 
 
 def _utc_today() -> date:
@@ -221,7 +242,7 @@ class AgentService:
             history = load_history(session, conversation_id)
             # Read after sync, which may just have closed the ticket.
             recent_history = load_recent_history(session, conversation_id)
-        context_items, context_notes = self._context(conversation, text)
+        context = self._context(conversation, text)
         return run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
@@ -234,15 +255,21 @@ class AgentService:
             ),
             # A code-written line from the database's state. Human replies are not passed
             # to the model.
-            instructions=build_instructions(self.today(), escalated=handoff.is_escalated()),
+            instructions=build_instructions(
+                self.today(),
+                escalated=handoff.is_escalated(),
+                with_notes=context.offer == "notes",
+                memory_tools=context.offer != "none",
+            ),
             history=history,
             recent_history=recent_history,
             user_text=text,
             recorder=DbTurnRecorder(self.sessions, conversation_id),
             sleep=self.sleep,
             clock=self.clock,
-            context_items=context_items,
-            context_notes=context_notes,
+            context_items=context.items,
+            context_notes=context.notes,
+            tools=tool_definitions(leave_out=_LEFT_OUT[context.offer]),
         )
 
     def end_conversation(self, conversation_id: int) -> EndResult:
@@ -383,27 +410,36 @@ class AgentService:
             memories=[],
         )
 
-    def _context(
-        self, conversation: Conversation, text: str
-    ) -> tuple[list[dict[str, Any]], list[MemoryNote]]:
-        """The items to send ahead of the conversation this turn, and the notes among them.
+    def _context(self, conversation: Conversation, text: str) -> TurnContext:
+        """The items to send ahead of the conversation this turn, the notes among them, and
+        which memory tools to offer.
 
         Nothing at all when there is nothing to show, so the model input is exactly what it
         was before memory existed.
         """
         if conversation.memory_mode == "full_history":
-            return self._history_items(conversation), []
-        notes = self._context_notes(conversation, text)
-        return ([memory_block(notes)] if notes else []), notes
-
-    def _context_notes(self, conversation: Conversation, text: str) -> list[MemoryNote]:
+            return TurnContext(self._history_items(conversation), [], "none")
         if self.memories is None:
-            return []
+            return TurnContext([], [], "none")
         chosen_ids = conversation.context_memory_ids
         if chosen_ids is None:
-            return self._choose_notes(self.memories, conversation, text)
+            notes = self._choose_notes(self.memories, conversation, text)
+            chosen = bool(notes)
+        else:
+            notes = self._still_active(self.memories, conversation, chosen_ids)
+            chosen = bool(chosen_ids)
+        # Decided by the first turn's choice, so the tools and the section stay the same for
+        # the whole conversation, even after its notes are forgotten.
+        offer: MemoryOffer = "notes" if chosen else "forget"
+        return TurnContext([memory_block(notes)] if notes else [], notes, offer)
+
+    def _still_active(
+        self, memories: Memories, conversation: Conversation, chosen_ids: Sequence[int]
+    ) -> list[MemoryNote]:
+        if not chosen_ids:
+            return []
         try:
-            still_active = self.memories.list_memories(conversation.customer_id, chosen_ids)
+            still_active = memories.list_memories(conversation.customer_id, chosen_ids)
         except MemoryUnavailable:
             logger.warning(
                 "memory block unavailable conversation_id=%d; answering without it",

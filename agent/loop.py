@@ -128,11 +128,13 @@ def run_turn(
     recent_history: Sequence[dict[str, Any]] | None = None,
     context_items: Sequence[dict[str, Any]] = (),
     context_notes: Sequence[MemoryNote] = (),
+    tools: Sequence[dict[str, Any]] | None = None,
 ) -> Iterator[TurnEvent]:
     """`recent_history` is the part of `history` since the last escalation or ticket close,
     whose tool failures count toward an automatic escalation; by default, all of it.
     `context_items` go first in every request of the turn and are never recorded;
-    `context_notes` are the saved notes they hold, reported before anything else."""
+    `context_notes` are the saved notes they hold, reported before anything else. `tools`
+    are the definitions offered to the model, by default every tool."""
     question = user_item(user_text)
     recorder.add_items([question])
     if context_notes:
@@ -140,10 +142,11 @@ def run_turn(
     conversation = [*history, question.item]
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
+    offered = tool_definitions() if tools is None else list(tools)
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = ModelRequest(instructions, [*context_items, *conversation], tool_definitions())
+        request = ModelRequest(instructions, [*context_items, *conversation], offered)
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"

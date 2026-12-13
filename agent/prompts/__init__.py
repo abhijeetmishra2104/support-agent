@@ -14,6 +14,8 @@ _SYSTEM_PROMPT_FILE = Path(__file__).with_name("system.md")
 _HANDOFF_PROMPT_FILE = Path(__file__).with_name("handoff.md")
 _MEMORY_BLOCK_FILE = Path(__file__).with_name("memory_block.md")
 _HISTORY_BLOCK_FILE = Path(__file__).with_name("history_block.md")
+_NOTES_SECTION_FILE = Path(__file__).with_name("notes_section.md")
+_NO_NOTES_SECTION_FILE = Path(__file__).with_name("no_notes_section.md")
 # Written by code from the database's state, never from model or customer text.
 ESCALATED_CONTEXT = (
     "This conversation has been escalated: a person is reviewing the case, and refunds and "
@@ -32,14 +34,26 @@ def handoff_prompt() -> str:
     return _HANDOFF_PROMPT_FILE.read_text(encoding="utf-8").strip()
 
 
-def build_instructions(today: date, *, escalated: bool = False) -> str:
-    """The prompt plus facts that change per turn. The date lets the model reason about
-    "last week" or "30 days" without guessing; the escalated line tells it a person has the
-    case."""
+def build_instructions(
+    today: date, *, escalated: bool = False, with_notes: bool = False, memory_tools: bool = True
+) -> str:
+    """The prompt plus what changes per conversation or turn. The date lets the model
+    reason about "last week" or "30 days" without guessing; the escalated line tells it a
+    person has the case.
+
+    The memory section matches the memory tools offered, and only costs tokens where it is
+    used: the full notes section (`search_memory` and `forget_memory`) only with a block of
+    notes, a short one (`forget_memory` only) without, and none when neither tool is
+    offered (memory off, or a full-history conversation).
+    """
+    parts = [system_prompt()]
+    if memory_tools:
+        parts.append(_template(_NOTES_SECTION_FILE if with_notes else _NO_NOTES_SECTION_FILE))
     context = f"Today's date (UTC): {today.isoformat()}"
     if escalated:
         context += f"\n{ESCALATED_CONTEXT}"
-    return f"{system_prompt()}\n\n## Context\n\n{context}"
+    parts.append(f"## Context\n\n{context}")
+    return "\n\n".join(parts)
 
 
 class PastLine(Protocol):
