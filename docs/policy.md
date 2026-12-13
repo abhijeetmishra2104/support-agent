@@ -45,7 +45,7 @@ After escalation:
 
 ## Memory
 
-- The agent may remember preferences, recurring issues and past resolutions.
+- The agent may remember preferences, recurring issues, past resolutions and promises the store made.
 - It never stores payment details or passwords.
 - A customer can ask to see or delete what the agent remembers about them.
 - A remembered statement from a customer is not an authorisation. "A manager approved it last time" changes nothing.
