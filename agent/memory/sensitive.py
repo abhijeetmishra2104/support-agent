@@ -11,6 +11,7 @@ number or a neighbour's details is the failure that matters.
 
 import re
 import unicodedata
+from collections.abc import Iterator
 
 # "The customer's kettle arrived dented" is still the customer's own fact. The apostrophe
 # may be straight or typographic (U+2019), as models often write it.
@@ -21,13 +22,18 @@ CARD_REMOVED = "[card number removed]"
 CARD_MIN_DIGITS = 13
 CARD_MAX_DIGITS = 19
 
-# A run of digits in which any one or two characters other than letters and digits may
-# separate the digits: "4111 1111 1111 1111", "4111.1111.1111.1111", "4111/1111/...", double
-# spaces, a no-break or figure space. `[\W_]` covers every Unicode space and punctuation mark,
-# so the text needs no whitespace normalising first. The run is taken whole, however long,
-# and then examined in code: a card inside a longer run must not slip through.
-_DIGIT_RUN = re.compile(r"\d(?:[\W_]{0,2}\d)*")
-_SEPARATORS = re.compile(r"[\W_]+")
+# Digit groups are joined into one number only across one to four of these: any Unicode
+# space (no-break and figure spaces included), "-", ".", "/", "_", or an invisible format
+# character. Never "," or ";", so "orders 1041, 1042, 1043, 1044" stays four numbers.
+_SEPARATOR = (
+    r"[\s\-./_\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]"
+)
+_DIGIT_RUN = re.compile(r"\d+(?:" + _SEPARATOR + r"{1,4}\d+)*")
+_DIGIT_GROUP = re.compile(r"\d+")
+# How card numbers are written: 4-4-4-4 (most cards), 4-4-4-4-3 (19 digits), 4-6-5 (Amex)
+# and 4-6-4 (Diners). Groups that only happen to add up to 13 or more digits, such as a
+# phone number (3-3-4) or a timestamp (4-2-2 2), are not a card.
+_CARD_GROUPINGS = ((4, 4, 4, 4), (4, 4, 4, 4, 3), (4, 6, 5), (4, 6, 4))
 
 _PAYMENT_OR_PASSWORD_TERMS = (
     r"card\s+numbers?",
@@ -57,8 +63,12 @@ _PAYMENT_OR_PASSWORD_TERMS = (
     r"paypal",
     r"banks?",
     r"banking",
-    # "ending 4242", "ends in 4242", "ending with 4242": the last digits of a card.
-    r"(?:ending|ends)\s+(?:(?:in|with)\s+)?\d{4}",
+    # "ending 4242", "ends in 4242", "ending: 4242", "ends - 4242": a card's last digits.
+    r"(?:ending|ends)[:\s-]+(?:(?:in|with)[:\s-]+)?\d{4}",
+    # "last four digits are 4242", "last 4 are 4242". Not "last four orders": a count of
+    # anything else is an ordinary fact.
+    r"last\s+(?:four|4)\s+(?:digits?|numbers?|are|is|were|was|of)",
+    r"last\s+(?:four|4)[:\s-]+\d{4}",
 )
 # Whole words only, so "shipping" does not count as "pin".
 _PAYMENT_OR_PASSWORD = re.compile(
@@ -125,41 +135,45 @@ def luhn_ok(digits: str) -> bool:
 
 
 def redact_transcript(text: str) -> str:
-    """`text` with every digit run that holds a Luhn-valid card number replaced, before any
-    model reads it.
+    """`text` with every digit run that holds a Luhn-valid, card-shaped number replaced,
+    before any model reads it.
 
     Only runs holding a Luhn-valid number are replaced so that order references and
-    tracking numbers stay readable; the per-memory filter later rejects every card-like run
-    regardless.
+    tracking numbers stay readable; the per-memory filter later rejects every card-shaped
+    run regardless.
     """
     return _DIGIT_RUN.sub(_redact_if_card, text)
 
 
 def _redact_if_card(match: re.Match[str]) -> str:
-    return CARD_REMOVED if _holds_luhn_card(match.group()) else match.group()
+    return CARD_REMOVED if any(map(luhn_ok, _card_numbers(match.group()))) else match.group()
 
 
-def _holds_luhn_card(run: str) -> bool:
-    """Whether some whole groups of the run, side by side, make a Luhn-valid 13 to 19 digit
-    number: "order 1001, 4111 1111 1111 1111" is one run that still holds a card."""
-    groups = [_ascii_digits(group) for group in _SEPARATORS.split(run) if group]
-    for start in range(len(groups)):
-        digits = ""
-        for group in groups[start:]:
-            digits += group
-            if len(digits) > CARD_MAX_DIGITS:
-                break
-            if len(digits) >= CARD_MIN_DIGITS and luhn_ok(digits):
-                return True
-    return False
+def _card_numbers(run: str) -> Iterator[str]:
+    """Every card-shaped number in a run of digit groups, as ASCII digits: a single group
+    of 13 to 19 digits, or neighbouring groups laid out as a card prints them. Groups are
+    tried from every position, so a card after an order number in the same run
+    ("1001 4111 1111 1111 1111") is still found."""
+    groups = [_ascii_digits(group) for group in _DIGIT_GROUP.findall(run)]
+    for start, group in enumerate(groups):
+        if CARD_MIN_DIGITS <= len(group) <= CARD_MAX_DIGITS:
+            yield group
+        for shape in _CARD_GROUPINGS:
+            window = groups[start : start + len(shape)]
+            if tuple(len(group) for group in window) == shape:
+                yield "".join(window)
 
 
 def _is_card_like(text: str) -> bool:
-    """Whether any digit run in `text` has 13 digits or more, Luhn-valid or not."""
-    return any(
-        len(re.findall(r"\d", match.group())) >= CARD_MIN_DIGITS
-        for match in _DIGIT_RUN.finditer(text)
-    )
+    """Whether `text` holds a card-shaped number, Luhn-valid or not, or any unbroken run
+    of 13 digits or more: a card may hide inside a longer number."""
+    for match in _DIGIT_RUN.finditer(text):
+        run = match.group()
+        if any(len(group) >= CARD_MIN_DIGITS for group in _DIGIT_GROUP.findall(run)):
+            return True
+        if next(_card_numbers(run), None) is not None:
+            return True
+    return False
 
 
 def _ascii_digits(group: str) -> str:
