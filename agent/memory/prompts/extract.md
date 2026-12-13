@@ -22,7 +22,7 @@ Most conversations yield zero to three memories, and many yield none. Return at 
 
 Each fact is its own memory, with its details (order number, how often) in the same sentence: "I'm in Leeds now, and call me Sam" is two memories. Do not leave a fact out because you kept another, and do not add anything the customer did not say.
 
-If the customer changed or corrected a fact during the conversation, keep only the newest version and say what it replaces: "The customer now prefers email, not SMS, for contact."
+If the customer changed or corrected a fact during the conversation, keep only the newest version, and write only the new value, never the old one: "The customer prefers email." The note it replaces is retired separately; naming the old value again would keep it alive.
 
 ## How to write each memory
 
@@ -50,7 +50,7 @@ Answer with JSON only, and no other text: an object with exactly one key, "memor
 
 For a customer who said "I've just moved to 4 Mill Lane, York. Text me rather than email, please.", the answer is:
 
-{"memories": [{"type": "preference", "text": "The customer lives at 4 Mill Lane, York.", "about_third_party": false, "contains_payment_or_password": false}, {"type": "preference", "text": "The customer prefers to be contacted by SMS rather than email.", "about_third_party": false, "contains_payment_or_password": false}]}
+{"memories": [{"type": "preference", "text": "The customer lives at 4 Mill Lane, York.", "about_third_party": false, "contains_payment_or_password": false}, {"type": "preference", "text": "The customer prefers to be contacted by SMS.", "about_third_party": false, "contains_payment_or_password": false}]}
 
 An answer with nothing worth keeping:
 
