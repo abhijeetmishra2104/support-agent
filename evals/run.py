@@ -42,9 +42,16 @@ full-history pass included, failed for infrastructure reasons, or the agent refu
 full-history mode.
 
 Full-history mode needs the agent started with ENABLE_EVAL_MODES=true; without it the
-agent answers a full-history start with 422. The first such answer stops the full-history
-conversations (and, with `--memory full-history`, the run) with a message saying so,
-instead of playing on and counting every one of them as an error.
+agent answers a full-history start with 422. So when the run needs that mode (`--memory
+both` or `full-history` with memory cases selected), the runner probes it once, after
+loading the first run's fixtures and before playing any case: it starts one full-history
+conversation for a fixture customer, naming no earlier conversations and sending no
+message, and ends it at once. The probe adds no result row. If the agent refuses it,
+`both` plays the memories-mode runs as usual, skips the full-history pass and stays
+comparable, while `full-history` plays nothing; either way the runner names the setting
+and exits 3. A refusal during the cases themselves (the agent restarted mid-run) still
+stops the full-history conversations at the first one, instead of playing on and counting
+every one of them as an error.
 """
 
 import argparse
@@ -252,6 +259,11 @@ class RunPlan:
         """Whether one full-history pass of the memory cases follows the runs."""
         return self.memory == "both" and bool(self.memory_cases)
 
+    @property
+    def needs_full_history(self) -> bool:
+        """Whether any conversation of the run is started in full-history mode."""
+        return self.memory != "memories" and bool(self.memory_cases)
+
     def conversations(self) -> int:
         """Every session the run plays, the full-history pass included."""
         played = self.runs * _sessions(self.cases)
@@ -382,6 +394,17 @@ def _run(
         if writer is None:
             writer = ResultsWriter(RESULTS_DIR, started_at)
             writer.write_run(_run_info(plan, settings, prices, started_at, None))
+            # Once, before any case: a refusal found here costs nothing, while one found
+            # mid-run would leave a half-played run behind.
+            if plan.needs_full_history and not _full_history_allowed(
+                agent_api, plan.memory_cases[0].customer_id
+            ):
+                totals.eval_modes_refused = True
+                if replay:
+                    print(f"{EVAL_MODES_OFF} Nothing was played.")
+                    totals.stopped_early = True
+                    break
+                print(f"{EVAL_MODES_OFF} The full-history pass will be skipped.")
         print(
             f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} cases "
             f"({_sessions(plan.cases)} sessions)"
@@ -409,7 +432,7 @@ def _run(
             break
     if writer is None:
         return EXIT_NOT_RUN
-    if plan.full_history_pass and not totals.stopped_early:
+    if plan.full_history_pass and not (totals.stopped_early or totals.eval_modes_refused):
         _full_history_pass(plan, store_api, agent_api, model, prices, writer, totals)
     writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
     return _finish(plan, settings, prices, baseline, writer, totals)
@@ -442,6 +465,25 @@ def _full_history_pass(
         print(f"{EVAL_MODES_OFF} The full-history pass stopped at the first refusal.")
         totals.eval_modes_refused = True
         totals.full_history_played = bool(totals.full_history)
+
+
+def _full_history_allowed(agent_api: AgentApi, customer_id: int) -> bool:
+    """Whether the agent accepts a full-history start: one conversation naming no earlier
+    ones, ended at once without a message, so it extracts nothing and adds no record.
+
+    Only a 422 (EvalModesDisabled) says the mode is off. Any other failure says nothing
+    about the setting, so the cases are played and meet it themselves.
+    """
+    try:
+        probe = agent_api.start_conversation(customer_id, memory_mode="full_history")
+    except EvalModesDisabled:
+        return False
+    except EvalApiError:
+        return True
+    # The probe has done its job once started; a failed end must not stop the run.
+    with contextlib.suppress(Exception):
+        agent_api.end_conversation(probe)
+    return True
 
 
 def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
