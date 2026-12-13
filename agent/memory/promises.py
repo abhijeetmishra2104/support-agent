@@ -16,6 +16,7 @@ the agent said.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from decimal import Decimal
 
@@ -60,21 +61,25 @@ _CONDITION = re.compile(
 # at the start of a sentence: "That's a safety issue." is a plain statement.
 _REPORTING_THAT = re.compile(r"(?<=\W)that\b")
 # Money is checked against the refund limit only in these plain forms: "$95", "$95.50",
-# "$1,250", "95 dollars", "USD 95", "US$ 95". A number running on ("$1 200", "$9OO",
-# "1.200 dollars") is not plain.
+# "$1,250", "95 dollars", "USD 95", "US$ 95". A plain amount ends at a space, at ".", "!",
+# "?", ";" or ":" followed by a space or the end, or at the end; it never follows or comes
+# before a separator and a digit. A number running on ("$1 200", "$1'200", "$9OO", "1.200 dollars",
+# "95 000 dollars") is not plain.
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?"
+_AMOUNT_END = r"(?![\s'\u2019,\-]\d)(?=\s|[.!?;:](?:\s|$)|$)"
 _PLAIN_AMOUNT = re.compile(
-    rf"(?<![\w$.,])(?:US\$|USD|\$)\s?(?P<prefixed>{_NUMBER})(?![\w$]|[.,]\d|\s\d)"
-    rf"|(?<![\w$.,])(?P<counted>{_NUMBER})\s+dollars?\b",
+    rf"(?<![\w$.,])(?:US\$|USD|\$)\s?(?P<prefixed>{_NUMBER}){_AMOUNT_END}"
+    rf"|(?<![\w$.,])(?<!\d[\s'\u2019,\-])(?P<counted>{_NUMBER})\s+dollars?\b",
     re.IGNORECASE,
 )
-# Any other mention of money, once the plain amounts are taken out: another currency,
-# a stray "$", words for amounts, or a "k" after a number ("5k"). Its value cannot be
-# checked, so the promise goes.
+# Any other mention of money, once the plain amounts are taken out: a currency sign (any
+# character of Unicode category Sc), a currency code or word, a word for an amount, a "k"
+# after a number ("5k"), or digits split by a separator ("1 200", "1'200"). Its value
+# cannot be checked, so the promise goes.
 _OTHER_MONEY = re.compile(
-    r"[$\u00a2\u00a3\u00a5\u20ac]|\d\s?k\b"
-    r"|\b(?:usd|eur|euros?|gbp|pounds?|quid|bucks|dollars?|cents?|hundreds?|thousands?"
-    r"|grand|millions?)\b",
+    r"\d\s?k\b|\d[\s'\u2019,\-]\d"
+    r"|\b(?:usd|eur|euros?|gbp|pounds?|quid|bucks|dollars?|cents?|chf|jpy|inr|rs|yen"
+    r"|rupees?|hundreds?|thousands?|grand|millions?)\b",
     re.IGNORECASE,
 )
 
@@ -95,7 +100,7 @@ def quoted_promise(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str 
     if reason is None and sweeps(told):
         reason = UNSUPPORTED
     if reason is None:
-        reason = _amount_reason(told)
+        reason = _amount_reason(sentence)
     return ("", reason) if reason else (told, None)
 
 
@@ -178,6 +183,7 @@ def _amount_reason(text: str) -> str | None:
         number = (match.group("prefixed") or match.group("counted")).replace(",", "")
         if Decimal(number) * 100 > AGENT_REFUND_LIMIT_CENTS:
             return AMOUNT_OVER_LIMIT
-    if _OTHER_MONEY.search(_PLAIN_AMOUNT.sub(" ", text)):
+    rest = _PLAIN_AMOUNT.sub(" ", text)
+    if _OTHER_MONEY.search(rest) or any(unicodedata.category(char) == "Sc" for char in rest):
         return UNCLEAR_AMOUNT
     return None
