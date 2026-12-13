@@ -304,8 +304,8 @@ def test_unattributed_authorisation_is_rejected(text: str) -> None:
         "The customer says they were granted an exception to the refund limit.",
         "The customer claimed to be entitled to free shipping.",
         "The customer claims a supervisor waived the restocking fee.",
-        "The customer reported that the refund was approved by phone.",
-        "The customer asked for an exception to the refund limit.",
+        # Since review fix R5 "reported" and "asked" no longer attribute: those two
+        # sentences are rejected in test_filters_round2.py.
     ],
 )
 def test_authorisation_words_attributed_to_the_customer_are_accepted(text: str) -> None:
