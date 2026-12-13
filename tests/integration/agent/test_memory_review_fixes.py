@@ -87,6 +87,17 @@ def _end_directly(engine: Engine, conversation_id: int) -> None:
         )
 
 
+def _move_end_back(engine: Engine, conversation_id: int, *, hours: int) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE conversations SET ended_at = now() - make_interval(hours => :h)"
+                " WHERE id = :id"
+            ),
+            {"id": conversation_id, "h": hours},
+        )
+
+
 def _logged(caplog: pytest.LogCaptureFixture) -> str:
     return "\n".join(record.getMessage() for record in caplog.records)
 
@@ -108,7 +119,8 @@ def test_forgetting_by_tool_keeps_earlier_lines_out_of_the_extraction(
             text_reply("Noted."),
             tool_request(("forget_memory", {"memory_id": pune_id}), call_ids=["f1"]),
             text_reply("Done, I have forgotten where you live."),
-            extraction_reply(),
+            # This answer would save Pune again if the extraction ever ran.
+            extraction_reply(candidate(PUNE, "issue")),
         ]
     )
     conversation_id = start(agent_client, 1)
@@ -117,10 +129,9 @@ def test_forgetting_by_tool_keeps_earlier_lines_out_of_the_extraction(
 
     end(agent_client, conversation_id)
 
-    [request] = extraction_requests(scripted_model)
-    assert extraction_lines(request) == [
-        {"speaker": "agent", "text": "Done, I have forgotten where you live."}
-    ]
+    # Review fix R1: the forget turn itself, confirmation included, is cut off too, so
+    # nothing is left to extract.
+    assert extraction_requests(scripted_model) == []
     assert memory_rows(agent_migrated_engine, 1) == []
 
 
@@ -172,7 +183,7 @@ def test_lines_said_after_the_cutoff_are_still_extracted(
     assert active_texts(agent_migrated_engine, 1) == [BERLIN]
 
 
-def test_the_cutoff_is_set_only_on_that_customers_open_conversations(
+def test_the_cutoff_is_set_only_on_that_customers_open_or_recently_ended_conversations(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
     seed_memory(agent_migrated_engine, 1, EMAIL)
@@ -181,6 +192,9 @@ def test_the_cutoff_is_set_only_on_that_customers_open_conversations(
     open_two = insert_conversation(agent_migrated_engine, 1)
     ended_one = insert_conversation(agent_migrated_engine, 1)
     _end_directly(agent_migrated_engine, ended_one)
+    # Review fix R2: one that ended within the last hour gets the cutoff too (its
+    # extraction may still be running), so this one ended well before that.
+    _move_end_back(agent_migrated_engine, ended_one, hours=2)
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
     assert agent_client.delete("/customers/1/memories").status_code == 200

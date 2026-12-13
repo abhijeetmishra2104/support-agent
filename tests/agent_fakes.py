@@ -69,6 +69,9 @@ class ScriptedModel:
         self._steps: list[ModelResponse | Exception] = list(steps)
         self._model = model
         self.requests: list[ModelRequest] = []
+        # Called with each request before its step is returned, so a test can act while
+        # the service waits on the model (for example, forget memories mid-extraction).
+        self.before_call: Callable[[ModelRequest], None] | None = None
 
     @property
     def model(self) -> str:
@@ -90,6 +93,8 @@ class ScriptedModel:
                 tools=copy.deepcopy(list(request.tools)),
             )
         )
+        if self.before_call is not None:
+            self.before_call(self.requests[-1])
         if not self._steps:
             raise AssertionError("ScriptedModel was called more times than it was scripted for")
         step = self._steps.pop(0)
