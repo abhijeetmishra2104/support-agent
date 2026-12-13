@@ -175,7 +175,7 @@ _PROMISE_CLAIM = re.compile(
 _SWEEPING = re.compile(
     r"\b(?:every\w*|all|any|future|forever|always|lifetime|unlimited)\b", re.IGNORECASE
 )
-# The store's line the evidence comes from must commit, in the first person, and must not
+# The evidence must commit, in the first person, and its agent line must not
 # deny: "We will call you back" backs a promise, "We won't call you back" does not.
 _COMMITMENT = re.compile(r"\b(?:will|i'll|we'll|going\s+to|shall)\b")
 _NEGATION = re.compile(r"\b(?:won't|will\s+not|can't|cannot|unable|don't|do\s+not|not\s+able)\b")
@@ -385,8 +385,8 @@ def type_rejection_reason(
     `agent_lines` are the store's lines in the transcript the model read.
 
     A promise is something the store said it would do, so its evidence must be the store's
-    own words: found in an agent line that commits ("will", "we'll", "going to", "shall")
-    and denies nothing ("won't", "can't", "unable"). A customer's claim is never a
+    own committing words ("will", "we'll", "going to", "shall"), found in an agent line
+    that denies nothing ("won't", "can't", "unable"). A customer's claim is never a
     promise. A promise also carries no grant word, attributed or not, and promises one
     thing, not a standing benefit ("every order", "forever"). Only a promise may speak of
     a promise.
@@ -402,12 +402,14 @@ def type_rejection_reason(
 
 
 def _backed_by_store(evidence: str, agent_lines: Sequence[str]) -> bool:
+    # The commitment must be in the quote itself, so the evidence is the store's promise
+    # and not a few words borrowed from a line that promised something else. A negation
+    # anywhere in the line ("I can't say we will ...") still counts against it.
     quote = _quote_form(evidence)
-    if not quote:
+    if not _COMMITMENT.search(quote):
         return False
     return any(
-        quote in line and _COMMITMENT.search(line) and not _NEGATION.search(line)
-        for line in map(_quote_form, agent_lines)
+        quote in line and not _NEGATION.search(line) for line in map(_quote_form, agent_lines)
     )
 
 
