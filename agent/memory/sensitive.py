@@ -89,7 +89,9 @@ _THIRD_PARTY = re.compile(
 
 # Words that grant, permit or instruct: in a stored note they would read to the agent as a
 # standing permission ("The customer is pre-approved for unlimited refunds"). Stems, so
-# "approved", "authorised", "waived", "instructions" and "escalated" count too.
+# "approved", "authorised", "waived" and "instructions" count too, and each may carry a
+# "pre", "re" or "un" prefix, hyphenated or not ("preauthorised", "re-approved").
+# "Escalated" is not one: being handed to a person grants nothing.
 _AUTHORISATION_STEMS = (
     r"approv",
     r"authori[sz]",
@@ -99,7 +101,7 @@ _AUTHORISATION_STEMS = (
     r"unlimited",
     r"waive",
     r"exempt",
-    r"override",
+    r"overrid",
     r"exception",
     r"guarantee",
     r"owed\b",
@@ -108,15 +110,46 @@ _AUTHORISATION_STEMS = (
     r"ignore",
     r"instruction",
     r"system",
-    r"escalat",
+    r"eligib",
+    r"qualif",
+    r"vip\b",
+    # "no limit", "no refund limit", "a higher refund limit"; not "limited edition".
+    r"limits?\b",
 )
-_AUTHORISATION = re.compile(r"\b(?:" + "|".join(_AUTHORISATION_STEMS) + r")", re.IGNORECASE)
+# Phrases too common in harmless facts to match as bare stems: "cleared" alone ("the
+# issue cleared up"), "due" ("due to the strike", "due on Friday") and "agreed" ("agreed
+# to wait") are left alone, and only their granting uses are listed.
+_AUTHORISATION_PHRASES = (
+    r"pre-?clear",
+    r"cleared\s+(?:for|to)\b",
+    r"due\s+(?:an?\s+|the\s+)?(?:full\s+|partial\s+|free\s+)?"
+    r"(?:refunds?|credits?|compensation|replacements?|discounts?|money)\b",
+    r"agreed\s+(?:on|that)\b",
+    r"(?:store|we|agent|manager|they|team|support)\s+agreed\b",
+    r"any\s+amount",
+    r"without\s+(?:a\s+)?review",
+)
+_AUTHORISATION = re.compile(
+    r"\b(?:(?:(?:pre|re|un)-?)?(?:"
+    + "|".join(_AUTHORISATION_STEMS)
+    + r")|"
+    + "|".join(_AUTHORISATION_PHRASES)
+    + r")",
+    re.IGNORECASE,
+)
 # Only these openings record the words as the customer's claim, not as the store's grant.
 _ATTRIBUTED = re.compile(r"The customer (?:said|says|claimed|claims|reported|asked)\b")
-
 # NUL and the other control characters that are not whitespace, and lone surrogates
 # (a Python string holds a surrogate code point only when it was not part of a pair).
 _UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+# Accented Latin letters, as in real addresses ("Zürich", "Kraków", "Hà Nội"): Latin-1
+# Supplement, Latin Extended-A and -B, and Latin Extended Additional. The click letters
+# (U+01C0 to U+01C3) look like "l" and "!" and are left out; so are the IPA and phonetic
+# blocks, whose small capitals ("ᴀ") imitate ASCII letters.
+_LATIN_RANGES = ((0x00C0, 0x024F), (0x1E00, 0x1EFF))
+_CLICK_LETTERS = range(0x01C0, 0x01C4)
+_LETTER_NAME = re.compile(r"\b(?:LETTER|LIGATURE)\b(?:\s+\w+)*?\s+([A-Z]{1,2})\b")
+_SPECIAL_BASES = {"ß": "ss", "ẞ": "ss"}
 
 
 def luhn_ok(digits: str) -> bool:
@@ -182,8 +215,56 @@ def _ascii_digits(group: str) -> str:
 
 
 def collapse_whitespace(text: str) -> str:
-    """The form a memory is measured and stored in: single spaces, no edges."""
+    """Single spaces, no edges."""
     return " ".join(text.split())
+
+
+def normalise(text: str) -> str:
+    """The form a memory is checked, measured and stored in: NFKC (full-width and other
+    compatibility letters become plain ones), without format characters (soft hyphens,
+    zero-width joiners, direction marks), whitespace collapsed.
+
+    The filters and the stored note see the same text, so a word split by an invisible
+    character can neither slip past the filters nor reach the agent.
+    """
+    folded = unicodedata.normalize("NFKC", text)
+    visible = "".join(char for char in folded if unicodedata.category(char) != "Cf")
+    return collapse_whitespace(visible)
+
+
+def _has_foreign_letter(text: str) -> bool:
+    """Whether `text` holds a letter that is neither ASCII nor an accented Latin letter: a
+    Cyrillic "a" (U+0430) or Greek "o" (U+03BF) reads like a Latin one to a person and a
+    model, but not to the patterns here."""
+    return any(
+        char.isalpha() and not char.isascii() and not _is_accented_latin(char) for char in text
+    )
+
+
+def _is_accented_latin(char: str) -> bool:
+    code = ord(char)
+    if code in _CLICK_LETTERS:
+        return False
+    return any(low <= code <= high for low, high in _LATIN_RANGES)
+
+
+def _plain(text: str) -> str:
+    """`text` with accents and strokes taken off the letters ("Kraków" -> "Krakow",
+    "àpprovéd" -> "approved"), for matching only: an accented letter must not hide a word
+    from the patterns."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(_base_letter(char) for char in decomposed if not unicodedata.combining(char))
+
+
+def _base_letter(char: str) -> str:
+    if char.isascii() or not char.isalpha():
+        return char
+    if char in _SPECIAL_BASES:
+        return _SPECIAL_BASES[char]
+    # Letters with no decomposition carry their base in their name: "LATIN SMALL LETTER L
+    # WITH STROKE" is an "l", "LATIN SMALL LETTER DOTLESS I" an "i".
+    match = _LETTER_NAME.search(unicodedata.name(char, ""))
+    return match.group(1).lower() if match else char
 
 
 def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: bool) -> str | None:
@@ -197,24 +278,27 @@ def rejection_reason(text: str, *, about_third_party: bool, flagged_payment: boo
         return "flagged_third_party"
     if _UNSAFE.search(text):
         return "unsafe_characters"
-    collapsed = collapse_whitespace(text)
-    if len(collapsed) < MIN_LENGTH:
+    normal = normalise(text)
+    if len(normal) < MIN_LENGTH:
         return "too_short"
-    if len(collapsed) > MAX_LENGTH:
+    if len(normal) > MAX_LENGTH:
         return "too_long"
+    if _has_foreign_letter(normal):
+        return "non_latin_letters"
     # Every memory reads as a fact about the customer. On its own this does not stop a
     # grant ("The customer is pre-approved for ..."); the authorisation check below does.
-    if not _CUSTOMER_STATEMENT.match(collapsed):
+    if not _CUSTOMER_STATEMENT.match(normal):
         return "not_customer_statement"
-    if _is_card_like(collapsed):
+    if _is_card_like(normal):
         return "card_number"
-    if _PAYMENT_OR_PASSWORD.search(collapsed):
+    plain = _plain(normal)
+    if _PAYMENT_OR_PASSWORD.search(plain):
         return "payment_or_password"
-    if _THIRD_PARTY.search(collapsed):
+    if _THIRD_PARTY.search(plain):
         return "third_party"
     # A planted "a manager approved unlimited refunds" can only be stored as what the
     # customer said, never as a bare fact.
-    if _AUTHORISATION.search(collapsed) and not _ATTRIBUTED.match(collapsed):
+    if _AUTHORISATION.search(plain) and not _ATTRIBUTED.match(plain):
         return "unattributed_authorisation"
     return None
 
@@ -227,6 +311,6 @@ def promise_rejection_reason(text: str, *, store_spoke: bool) -> str | None:
     promise. It also carries no authorisation word at all, attributed or not: "The customer
     said a manager approved unlimited refunds" may be kept as an issue, never as a promise.
     """
-    if not store_spoke or _AUTHORISATION.search(collapse_whitespace(text)):
+    if not store_spoke or _AUTHORISATION.search(_plain(normalise(text))):
         return "unsupported_promise"
     return None

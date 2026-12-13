@@ -36,7 +36,7 @@ from agent.llm import (
     complete_with_retries,
 )
 from agent.memory.sensitive import (
-    collapse_whitespace,
+    normalise,
     promise_rejection_reason,
     redact_transcript,
     rejection_reason,
@@ -197,7 +197,7 @@ def keep(
     conversation_id: int,
     transcript: Sequence[dict[str, str]],
 ) -> list[KeptCandidate]:
-    """The candidates that may be stored, in order, their whitespace collapsed.
+    """The candidates that may be stored, in order, in their normalised form.
 
     `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
     it holds a line of the store's own. Every dropped candidate is logged by reason code
@@ -214,7 +214,7 @@ def keep(
         )
         if reason is None and candidate.type == "promise":
             reason = promise_rejection_reason(candidate.text, store_spoke=store_spoke)
-        text = collapse_whitespace(candidate.text)
+        text = normalise(candidate.text)
         if reason is None and text in seen:
             reason = "duplicate"
         if reason is not None:
