@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
 from agent.llm import HistoryItem, ModelCallRecord
@@ -28,6 +28,10 @@ StoredItem = tuple[int, str, dict[str, Any], datetime]
 # read them from here.
 IDLE_MINUTES = 30
 IDLE_BATCH = 5
+# Forgetting memories also cuts off conversations that ended this recently: an extraction
+# starts as a conversation ends and takes seconds to minutes, so an hour covers one still
+# running with room to spare.
+RECENTLY_ENDED = timedelta(hours=1)
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
@@ -278,14 +282,23 @@ def transcript_lines(
 
 
 def set_memory_cutoff(session: Session, customer_id: int) -> None:
-    """Mark now as the memory cutoff of every open conversation of the customer.
+    """Mark now as the memory cutoff of the customer's open conversations and of those that
+    ended within RECENTLY_ENDED.
 
-    Called after their memories are forgotten: what those conversations said before now
-    may hold the forgotten facts, so extraction must not read it.
+    Called in the transaction that forgets their memories: what those conversations said
+    before now may hold the forgotten facts, so extraction must not read it. One that
+    ended recently may have an extraction still running, which sees the changed cutoff
+    when it finishes and drops what it saved.
     """
     session.execute(
         update(Conversation)
-        .where(Conversation.customer_id == customer_id, Conversation.ended_at.is_(None))
+        .where(
+            Conversation.customer_id == customer_id,
+            or_(
+                Conversation.ended_at.is_(None),
+                Conversation.ended_at > func.now() - RECENTLY_ENDED,
+            ),
+        )
         .values(memory_cutoff_at=func.now())
     )
 
