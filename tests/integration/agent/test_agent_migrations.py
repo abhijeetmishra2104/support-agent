@@ -449,7 +449,7 @@ def test_memories_are_indexed_by_customer_and_status_and_by_embedding(
     agent_migrated_engine: Engine,
 ) -> None:
     with agent_migrated_engine.connect() as connection:
-        definitions = dict(
+        definitions: dict[str, str] = dict(
             connection.execute(
                 text("SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'memories'")
             ).all()

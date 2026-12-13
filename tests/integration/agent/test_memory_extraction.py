@@ -372,18 +372,29 @@ def test_a_dropped_candidate_does_not_drop_the_others(
 
 
 @pytest.mark.parametrize(
-    "flags",
-    [{"contains_payment_or_password": True}, {"about_third_party": True}],
+    ("payment", "third_party"),
+    [(True, False), (False, True)],
     ids=["payment-flag", "third-party-flag"],
 )
 def test_a_candidate_the_model_flags_is_never_stored(
     agent_client: TestClient,
     agent_migrated_engine: Engine,
     scripted_model: ScriptedModel,
-    flags: dict[str, bool],
+    payment: bool,
+    third_party: bool,
 ) -> None:
     conversation_id = _talk(agent_client, scripted_model, "Some details.")
-    scripted_model.extend([extraction_reply(candidate("The customer prefers email.", **flags))])
+    scripted_model.extend(
+        [
+            extraction_reply(
+                candidate(
+                    "The customer prefers email.",
+                    about_third_party=third_party,
+                    contains_payment_or_password=payment,
+                )
+            )
+        ]
+    )
 
     end(agent_client, conversation_id)
 

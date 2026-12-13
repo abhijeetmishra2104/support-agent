@@ -90,7 +90,7 @@ def test_the_context_item_is_sent_before_the_customer_message() -> None:
 
 def test_the_context_item_comes_before_earlier_turns() -> None:
     block = _block(EMAIL_NOTE)
-    history = [
+    history: list[dict[str, Any]] = [
         {"role": "user", "content": "Hello"},
         {
             "type": "message",
