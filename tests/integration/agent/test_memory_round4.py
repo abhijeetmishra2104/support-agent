@@ -10,10 +10,12 @@
 - The fixed claim sentence is never stored twice for one customer.
 - W4: undoing a chain together brings back the memory before it; the rows an extraction
   saved are found in any status, so an unexpected failure can undo all of them.
+- Z3: when those rows cannot be listed either, the end still answers, extraction "failed".
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,7 +25,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from agent.llm import ModelRequest
-from agent.memory import Memories
+from agent.memory import Memories, MemoryUnavailable
 from agent.service import AgentService
 from tests.agent_fakes import (
     FailingEmbedder,
@@ -577,3 +579,40 @@ def test_an_overtaken_chain_failing_unexpectedly_is_undone_and_the_first_memory_
 
     assert len(scripted_model.requests) == 5
     assert _rows(agent_migrated_engine) == [(PUNE, "active", None)]
+
+
+# Z3: an unexpected failure whose saved rows cannot be listed still ends the conversation
+
+
+def test_an_unexpected_failure_whose_rows_cannot_be_listed_ends_with_extraction_failed(
+    agent_client_factory: AgentClientFactory,
+    fake_store: FakeStore,
+    agent_migrated_engine: Engine,
+    scripted_model: ScriptedModel,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seed_memory(agent_migrated_engine, 1, EMAIL)
+    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    scripted_model.extend(
+        [
+            text_reply("Noted."),
+            extraction_reply(candidate(SMS)),
+            # SMS has EMAIL as a neighbour, so a decision call comes, and it fails.
+            RuntimeError("unexpected failure in the decision call"),
+        ]
+    )
+
+    def unavailable(self: Memories, customer_id: int, conversation_id: int) -> list[Any]:
+        raise MemoryUnavailable("database")
+
+    monkeypatch.setattr(Memories, "rows_from_conversation", unavailable)
+    conversation_id = start(client, 1)
+    turn(client, conversation_id, "Text me from now on.")
+
+    with caplog.at_level(logging.WARNING):
+        response = client.post(f"/conversations/{conversation_id}/end")
+
+    assert response.status_code == 200
+    assert (response.json()["extraction"], response.json()["memories"]) == ("failed", [])
+    assert "cannot be listed" in caplog.text

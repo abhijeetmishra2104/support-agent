@@ -832,12 +832,14 @@ def test_a_false_sentence_break_never_hides_a_negation_or_condition(
     assert _dropped_reason(line, evidence, caplog) == UNSUPPORTED_PROMISE
 
 
-def test_a_plain_line_with_an_abbreviation_still_keeps_its_promise(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_a_plain_line_with_an_abbreviation_still_keeps_its_promise() -> None:
+    # Review fix Z1: "p.m." does not end the sentence, so the evidence is the whole of it.
     line = "We will call you back by 5 p.m. on Tuesday."
+    transcript = [("customer", "When will you call?"), ("agent", line)]
 
-    assert _dropped_reason(line, "We will call you back by 5 p.m.", caplog) is None
+    kept = _kept(CALL_BACK, "promise", transcript, evidence=line)
+
+    assert kept == [("promise", _told(line))]
 
 
 @pytest.mark.parametrize(
@@ -900,6 +902,116 @@ def test_a_double_quote_inside_the_sentence_is_stored_as_a_single_quote() -> Non
     assert kept == [
         ("promise", "The store told the customer: \"We will send the 'Deluxe' kettle on Tuesday.\"")
     ]
+
+
+# Z1 and Z2: a quoted sentence must really start a sentence; more unclear money
+
+_REFUND_95 = "we will refund $95 for order 60805 today"
+_LEE_SENDS = "Lee will send a replacement today"
+
+
+@pytest.mark.parametrize(
+    ("line", "evidence"),
+    [
+        (
+            "Unless the parcel arrives by 5 p.m. we will refund $95 for order 60805 today.",
+            _REFUND_95,
+        ),
+        (
+            "Once the courier confirms by 5 p.m. we will refund $95 for order 60805 today.",
+            _REFUND_95,
+        ),
+        (
+            "Should the parcel be lost by 5 p.m. we will refund $95 for order 60805 today.",
+            _REFUND_95,
+        ),
+        (
+            "Provided the courier confirms by 9 a.m. we will refund $95 for order 60805 today.",
+            _REFUND_95,
+        ),
+        ("Hypothetically, e.g. we will refund $95 for order 60805 today.", _REFUND_95),
+        ("I wish, e.g. we will refund $95 for order 60805 today.", _REFUND_95),
+        (
+            "Maybe Mr. Smith will refund $95 for order 60805 today.",
+            "Smith will refund $95 for order 60805 today",
+        ),
+        ("Perhaps Dr. Lee will send a replacement today.", _LEE_SENDS),
+        (
+            "I refuse to say: 1. We will refund $95 for order 60805 today.",
+            "We will refund $95 for order 60805 today",
+        ),
+        ("I was told that Mr. Smith will refund you in full.", "Smith will refund you in full"),
+        ("We were informed that Dr. Lee will send a replacement today.", _LEE_SENDS),
+        ("It seems that Dr. Lee will send a replacement today.", _LEE_SENDS),
+        ("I understand that Dr. Lee will send a replacement today.", _LEE_SENDS),
+        (
+            "Unless Dr. Lee objects we will send a replacement today.",
+            "Lee objects we will send a replacement today",
+        ),
+    ],
+    ids=[
+        "unless",
+        "once",
+        "should",
+        "provided",
+        "hypothetically",
+        "wish",
+        "maybe",
+        "perhaps",
+        "refuse-numbered",
+        "told-that",
+        "informed-that",
+        "seems-that",
+        "understand-that",
+        "unless-dr",
+    ],
+)
+def test_a_quote_that_does_not_start_a_real_sentence_is_dropped(
+    line: str, evidence: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review fix Z1: a sentence starts with an upper-case letter after a real sentence
+    # end, not after an abbreviation, initialism or list number; conditions and
+    # hypotheticals on the line drop the promise too.
+    assert _dropped_reason(line, evidence, caplog) == UNSUPPORTED_PROMISE
+
+
+def test_a_sentence_starting_with_that_after_a_real_sentence_end_is_kept() -> None:
+    line = "That's a safety issue. We will send a replacement today."
+    transcript = [("customer", "The kettle sparks."), ("agent", line)]
+
+    kept = _kept(CALL_BACK, "promise", transcript, evidence="We will send a replacement today.")
+
+    assert kept == [("promise", _told("We will send a replacement today."))]
+
+
+@pytest.mark.parametrize(
+    "amount",
+    [
+        "$1'200",
+        "$1, 200",
+        "$1-200",
+        "95 000 dollars",
+        "\u20b990000",
+        "Rs 90000",
+        "CHF 900",
+        "JPY 90000",
+        "900 yen",
+        "90000 rupees",
+    ],
+)
+def test_a_quote_naming_money_with_odd_separators_or_currencies_is_dropped(
+    amount: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Review fix Z2.
+    line = f"We will refund {amount} for order 60105."
+
+    assert _dropped_reason(line, line, caplog) == UNCLEAR_AMOUNT
+
+
+def test_a_plain_95_dollars_is_still_kept(caplog: pytest.LogCaptureFixture) -> None:
+    line = "We will refund $95 for order 60105."
+
+    assert _dropped_reason(line, line, caplog) is None
 
 
 @pytest.mark.parametrize(
