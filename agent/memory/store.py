@@ -171,12 +171,18 @@ def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
 
     The reactivation runs first, since deleting a row clears `superseded_by` on the row it
     replaced. A row in `memory_ids` is never reactivated, so undoing an addition and the
-    update that replaced it together removes both.
+    update that replaced it together removes both. Only a row that is still active brings
+    its predecessor back: if a newer memory has replaced it since, that newer one is the
+    current fact, and reviving the older one would leave two active versions of it.
     """
     ids = list(memory_ids)
     if not ids:
         return 0
-    undone = select(MemoryRow.id).where(MemoryRow.customer_id == customer_id, MemoryRow.id.in_(ids))
+    undone = select(MemoryRow.id).where(
+        MemoryRow.customer_id == customer_id,
+        MemoryRow.id.in_(ids),
+        MemoryRow.status == ACTIVE,
+    )
     session.execute(
         update(MemoryRow)
         .where(
