@@ -28,7 +28,9 @@ UNSUPPORTED = "unsupported_promise"
 AMOUNT_OVER_LIMIT = "amount_over_limit"
 
 # A sentence ends at ".", "!" or "?" followed by a space, so "$100.00" and "60805." stay
-# whole; "Mr. Smith" splits, which can only drop a promise, never invent one.
+# whole. Abbreviations split falsely ("No. 60805", "e.g. we will", "5 p.m. we will", "Mr.
+# Smith"), cutting a sentence off from the negation or condition before it; that is why
+# the negation and condition checks also run on the whole line.
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _CLOSING = re.compile(r"[\s.!?]+$")
 _QUOTES = "\"'\u2018\u2019\u201c\u201d"
@@ -49,8 +51,11 @@ _AMOUNT = re.compile(
 def quoted_promise(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str | None]:
     """The text to store for a promise quoting `evidence`, and None; or "" and the reason
     code it is dropped for. `agent_lines` are the store's lines the model read."""
-    sentence = _sentence_quoted(evidence, agent_lines)
-    if sentence is None or not _plainly_commits(sentence):
+    found = _sentence_quoted(evidence, agent_lines)
+    if found is None:
+        return "", UNSUPPORTED
+    sentence, line = found
+    if not _plainly_commits(sentence) or not _states_plainly(line):
         return "", UNSUPPORTED
     told = TOLD.format(sentence=sentence)
     reason = quote_rejection_reason(told)
@@ -61,17 +66,19 @@ def quoted_promise(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str 
     return ("", reason) if reason else (told, None)
 
 
-def _sentence_quoted(evidence: str, agent_lines: Sequence[str]) -> str | None:
-    """The whole agent sentence `evidence` quotes, as the agent wrote it (normalised), or
-    None. Case, spacing, the kind of apostrophe and the closing punctuation may differ; a
-    part of a sentence, or two sentences, do not match."""
+def _sentence_quoted(evidence: str, agent_lines: Sequence[str]) -> tuple[str, str] | None:
+    """The whole agent sentence `evidence` quotes, as the agent wrote it (normalised), and
+    the line it is in; None when there is none. Case, spacing, the kind of apostrophe and
+    the closing punctuation may differ; a part of a sentence, or two sentences, do not
+    match."""
     quote = _compared(evidence.strip().strip(_QUOTES))
     if not quote:
         return None
     for line in agent_lines:
-        for sentence in _SENTENCE_END.split(normalise(line)):
+        normal = normalise(line)
+        for sentence in _SENTENCE_END.split(normal):
             if _compared(sentence) == quote:
-                return sentence
+                return sentence, normal
     return None
 
 
@@ -91,6 +98,13 @@ def _plainly_commits(sentence: str) -> bool:
         and _NEGATION.search(words) is None
         and _REPORTED.search(words) is None
     )
+
+
+def _states_plainly(line: str) -> bool:
+    """Whether the whole agent line is free of negation and condition, so a false sentence
+    break cannot leave "I cannot say whether order No." behind and keep the rest."""
+    words = _compared(line)
+    return _NEGATION.search(words) is None and _REPORTED.search(words) is None
 
 
 def _over_refund_limit(text: str) -> bool:
