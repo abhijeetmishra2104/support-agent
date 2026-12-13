@@ -12,6 +12,9 @@
   nothing was deleted.
 - T8: an extraction overtaken by a forget undoes what it saved, a replacement included
   (the replaced memory comes back) and a partial save before a failure included.
+- A non-streamed turn that asked to forget has its cutoff written before the response
+  goes out, and a failure writing it is an `internal_error` response, as the streamed
+  turn's closing `error` event already is; nothing is left to garbage collection.
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from tests.integration.agent.memory_helpers import (
     turn,
     turn_requests,
 )
+from tests.sse_parsing import parse_sse
 
 SECTION = "Notes from past conversations"
 NO_NOTES_LINE = "No saved notes were found for this customer when this turn started."
@@ -571,3 +575,100 @@ def test_an_overtaken_partial_save_is_undone(
     assert body["extraction"] in ("failed", "skipped")
     assert body["memories"] == []
     assert memory_rows(agent_migrated_engine, 1) == []
+
+
+# The cutoff after a forget is written before a non-streamed reply goes out
+
+
+@pytest.fixture
+def conversation_cutoffs_fail(agent_migrated_engine: Engine) -> Iterator[None]:
+    """Makes every change to `conversations.memory_cutoff_at` fail, for one test."""
+    with agent_migrated_engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE OR REPLACE FUNCTION test_refuse_turn_cutoff() RETURNS trigger"
+                " LANGUAGE plpgsql AS $$ BEGIN"
+                " IF NEW.memory_cutoff_at IS DISTINCT FROM OLD.memory_cutoff_at THEN"
+                " RAISE EXCEPTION 'cutoff refused by the test'; END IF;"
+                " RETURN NEW; END $$"
+            )
+        )
+        connection.execute(
+            text(
+                "CREATE TRIGGER test_refuse_turn_cutoff BEFORE UPDATE ON conversations"
+                " FOR EACH ROW EXECUTE FUNCTION test_refuse_turn_cutoff()"
+            )
+        )
+    try:
+        yield
+    finally:
+        with agent_migrated_engine.begin() as connection:
+            connection.execute(
+                text("DROP TRIGGER IF EXISTS test_refuse_turn_cutoff ON conversations")
+            )
+            connection.execute(text("DROP FUNCTION IF EXISTS test_refuse_turn_cutoff()"))
+
+
+def _forget_everything_script(model: ScriptedModel) -> None:
+    model.extend(
+        [
+            tool_request(("forget_memory", {"memory_id": None}), call_ids=["f1"]),
+            text_reply("Nothing was saved about you."),
+        ]
+    )
+
+
+def test_a_non_streamed_forget_turn_has_its_cutoff_when_the_reply_returns(
+    agent_client: TestClient, agent_migrated_engine: Engine, scripted_model: ScriptedModel
+) -> None:
+    _forget_everything_script(scripted_model)
+    conversation_id = start(agent_client, 1)
+
+    turn(agent_client, conversation_id, "Forget everything about me.")
+
+    assert _cutoff(agent_migrated_engine, conversation_id) is not None
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.usefixtures("conversation_cutoffs_fail")
+def test_a_non_streamed_turn_whose_cutoff_fails_answers_with_an_error(
+    agent_client_factory: AgentClientFactory,
+    fake_store: FakeStore,
+    scripted_model: ScriptedModel,
+) -> None:
+    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    _forget_everything_script(scripted_model)
+    conversation_id = start(client, 1)
+
+    response = client.post(
+        f"/conversations/{conversation_id}/messages",
+        params={"stream": "false"},
+        json={"content": "Forget everything about me."},
+    )
+
+    assert response.status_code == 500
+    assert response.json()["code"] == "internal_error"
+    assert "cutoff refused" not in response.text
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.usefixtures("conversation_cutoffs_fail")
+def test_a_streamed_turn_whose_cutoff_fails_ends_with_an_error_event(
+    agent_client_factory: AgentClientFactory,
+    fake_store: FakeStore,
+    scripted_model: ScriptedModel,
+) -> None:
+    # The streamed path already reports this; the non-streamed one must match it.
+    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    _forget_everything_script(scripted_model)
+    conversation_id = start(client, 1)
+
+    response = client.post(
+        f"/conversations/{conversation_id}/messages",
+        json={"content": "Forget everything about me."},
+    )
+
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["code"] == "internal_error"
+    assert "cutoff refused" not in response.text
