@@ -74,6 +74,8 @@ services:
       AGENT_DATABASE_URL: postgresql+psycopg://agent:agent@db:5432/agent
       BACKEND_URL: http://backend:8000
       AGENT_MODEL: ${AGENT_MODEL:-}
+      # Embeds the customer memories (feature 06); the agent refuses to start without it.
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # For local models. The container needs its own URL: inside Docker the Mac's Ollama
       # is host.docker.internal, which the Mac itself does not resolve, so the host's

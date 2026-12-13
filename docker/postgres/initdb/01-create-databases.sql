@@ -1,6 +1,6 @@
 -- Runs once, when the data volume is first initialised (as the postgres superuser).
 -- One Postgres server holds both services' databases; each service owns its own schema
--- and migrations. The pgvector extension is created by the agent's migrations (feature 06).
+-- and migrations. The pgvector extension for the agent is created in 02-agent-vector.sql.
 
 -- Each service connects as its own role, not as the superuser, so a bug or injection in
 -- one service can reach only that service's data. The passwords are local-development
