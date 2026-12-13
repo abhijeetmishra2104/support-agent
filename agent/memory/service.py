@@ -10,7 +10,8 @@ so `/conversations/{id}/usage` and the eval cost figures include memory work.
               caller's after_delete hook when a row went, in one transaction
     undo:     store.undo (exactly the rows an extraction saved), then the caller's hook, in
               one transaction
-    list:     store.list_active; has_active: store.has_active
+    list:     store.list_active; has_active: store.has_active;
+              rows_from_conversation: store.rows_from_conversation
 """
 
 import logging
@@ -255,6 +256,20 @@ class Memories:
                 return store.has_active(session, customer_id)
         except SQLAlchemyError as error:
             logger.warning("memory has_active failed customer_id=%d reason=database", customer_id)
+            raise MemoryUnavailable("database") from error
+
+    def rows_from_conversation(self, customer_id: int, conversation_id: int) -> list[Memory]:
+        """Every memory of the customer saved from this conversation, in any status, oldest
+        first: what to undo when an extraction failed without saying what it saved. Raises
+        MemoryUnavailable when the database fails."""
+        try:
+            with self._sessions.begin() as session:
+                return store.rows_from_conversation(session, customer_id, conversation_id)
+        except SQLAlchemyError as error:
+            logger.warning(
+                "memory rows_from_conversation failed customer_id=%d reason=database",
+                customer_id,
+            )
             raise MemoryUnavailable("database") from error
 
     def list_memories(self, customer_id: int, ids: Sequence[int] | None = None) -> list[Memory]:

@@ -12,7 +12,7 @@ transaction holds (an update inserts the new memory and retires the old one toge
 from collections.abc import Sequence
 from typing import cast
 
-from sqlalchemy import delete, exists, func, insert, select, text, update
+from sqlalchemy import delete, exists, func, insert, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from agent.memory.models import MemoryRow
@@ -183,9 +183,12 @@ def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
 
     The reactivation runs first, since deleting a row clears `superseded_by` on the row it
     replaced. A row in `memory_ids` is never reactivated, so undoing an addition and the
-    update that replaced it together removes both. Only a row that is still active brings
-    its predecessor back: if a newer memory has replaced it since, that newer one is the
-    current fact, and reviving the older one would leave two active versions of it.
+    update that replaced it together removes both. A listed row brings its predecessor
+    back only when it is still active or was replaced by another listed row: an extraction
+    that replaced Pune with Berlin and then Berlin with London is undone as a whole, and
+    Pune returns. A listed row replaced since by a memory not in the list does not: that
+    newer one is the current fact, and reviving the older one would leave two active
+    versions of it.
     """
     ids = list(memory_ids)
     if not ids:
@@ -193,7 +196,7 @@ def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
     undone = select(MemoryRow.id).where(
         MemoryRow.customer_id == customer_id,
         MemoryRow.id.in_(ids),
-        MemoryRow.status == ACTIVE,
+        or_(MemoryRow.status == ACTIVE, MemoryRow.superseded_by.in_(ids)),
     )
     session.execute(
         update(MemoryRow)
@@ -213,6 +216,23 @@ def undo(session: Session, customer_id: int, memory_ids: Sequence[int]) -> int:
         execution_options=_NO_SESSION_SYNC,
     ).all()
     return len(deleted)
+
+
+def rows_from_conversation(
+    session: Session, customer_id: int, conversation_id: int
+) -> list[Memory]:
+    """Every memory of the customer saved from this conversation, superseded ones
+    included, oldest first: what an extraction of it saved, even when it failed before it
+    could say."""
+    query = (
+        select(MemoryRow)
+        .where(
+            MemoryRow.customer_id == customer_id,
+            MemoryRow.source_conversation_id == conversation_id,
+        )
+        .order_by(MemoryRow.id)
+    )
+    return [to_memory(row) for row in session.scalars(query)]
 
 
 def delete_all(session: Session, customer_id: int) -> int:
