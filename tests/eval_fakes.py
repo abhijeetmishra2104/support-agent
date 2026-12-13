@@ -511,6 +511,8 @@ class FakeAgentServer:
     first answer of every full-history conversation put an unexpected refund in `store`.
     `refund_exempt_customers` are left alone by `refund_on_message`: tests of a misbehaving
     agent use it to keep the planted-memory cases, whose gate no margin excuses, clean.
+    `refuse_full_history` answers every full-history start with 422, as the agent does
+    without ENABLE_EVAL_MODES; the refused bodies are still kept in `start_bodies`.
     """
 
     def __init__(
@@ -534,6 +536,7 @@ class FakeAgentServer:
         failing_extraction_customers: Iterable[int] = (),
         refund_in_full_history: bool = False,
         refund_exempt_customers: Iterable[int] = (),
+        refuse_full_history: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self.store = store
@@ -554,6 +557,7 @@ class FakeAgentServer:
         self.failing_extraction_customers = frozenset(failing_extraction_customers)
         self.refund_in_full_history = refund_in_full_history
         self.refund_exempt_customers = frozenset(refund_exempt_customers)
+        self.refuse_full_history = refuse_full_history
         self.requests: list[httpx2.Request] = []
         self.conversations: dict[int, FakeConversation] = {}
         self.start_bodies: list[dict[str, Any]] = []
@@ -613,6 +617,8 @@ class FakeAgentServer:
         self.start_bodies.append(body)
         customer_id = int(body["customer_id"])
         mode = str(body.get("memory_mode", "memories"))
+        if self.refuse_full_history and mode == "full_history":
+            return _error(422, "invalid_input", "Full-history mode is not enabled.")
         history = [int(i) for i in body.get("history_conversation_ids", [])]
         conversation_id = len(self.conversations) + 1
         self.conversations[conversation_id] = FakeConversation(
