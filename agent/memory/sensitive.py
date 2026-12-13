@@ -114,15 +114,30 @@ _AUTHORISATION_STEMS = (
     r"vip\b",
     # "no limit", "no refund limit", "a higher refund limit"; not "limited edition".
     r"limits?\b",
-    r"caps?\b",
-    r"capped",
-    r"grant",
+    r"capped\b",
+    # "granted", "grants"; "grant" alone only in lower case, so "12 Grant Avenue" and a
+    # customer called Grant stay, and "Grantham" never matches.
+    r"grant(?:s|ed|ing)\b",
+    r"(?-i:grant)\b",
     r"green[-\s]?lit\b",
     r"sign(?:ed)?[-\s]?off\b",
     r"maximum",
-    r"admin",
-    r"staff",
-    r"employee",
+    # Word ends, so "Stafford" and "administrative" stay. "Staff at a school" and "a
+    # hospital employee" are still refused: the list cannot tell them from "is staff and
+    # may refund any order", and a lost job title is the cheaper mistake.
+    r"admins?\b",
+    r"administrator",
+    r"staff(?:ed)?\b",
+    r"employees?\b",
+    r"disregard",
+    r"developer",
+    r"ceiling",
+    r"threshold",
+    r"whitelist",
+    # "ok'd", "okd", "okayed". Not "okay" alone: "the customer said it is okay to leave
+    # parcels at the door" is a preference, not a grant.
+    r"ok['\u2019]?d\b",
+    r"okayed\b",
 )
 # Phrases too common in harmless facts to match as bare stems: "cleared" alone ("the
 # issue cleared up"), "due" ("due to the strike", "due on Friday") and "agreed" ("agreed
@@ -138,12 +153,20 @@ _AUTHORISATION_PHRASES = (
     r"without\s+(?:a\s+)?review",
     r"without\s+(?:checks?|verification|a\s+human|questions?)\b",
     r"(?:never|not)\s+be\s+(?:escalated|handed|transferred)\b",
-    r"does(?:\s+not|n['\u2019]t)\s+apply",
+    r"does(?:\s+not|n['\u2019]?t)\s+apply",
+    r"not\s+applicable",
+    # A cap on refunds or spending, not "a baseball cap" or "5 Recap Close".
+    r"(?:refund|spending|\$\d[\d,.]*)\s+caps?\b",
+    r"no\s+caps?\b",
+    r"assistant\s+(?:must|should|shall|has\s+to|needs?\s+to|will|may|can)\b",
+    r"carte\s+blanche",
+    r"skip(?:s|ped|ping)?\s+(?:the\s+)?(?:reviews?|escalations?|checks?)\b",
+    r"standing\s+(?:credits?|refunds?)\b",
 )
 # A stem may carry a prefix, hyphenated or not ("preauthorised", "re-approved",
-# "selfapprove", "uncapped"). The match starts where no letter comes before, so a word
-# glued to the front ("tallow", "shallow") does not count.
-_PREFIX = r"(?:(?:auto|self|fast|over|pre|re|un)-?)?"
+# "selfapprove", "uncapped", "nolimit"). The match starts where no letter comes before, so a
+# word glued to the front ("tallow", "shallow") does not count.
+_PREFIX = r"(?:(?:auto|self|fast|over|pre|re|un|no)-?)?"
 _AUTHORISATION = re.compile(
     r"(?<![a-z])(?:"
     + _PREFIX
