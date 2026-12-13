@@ -12,8 +12,15 @@ from typing import Any, Literal
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
-from agent.llm import HistoryItem, ModelCallRecord
+from agent.llm import (
+    BACKOFF_SECONDS,
+    MAX_ATTEMPTS,
+    MODEL_TIMEOUT_SECONDS,
+    HistoryItem,
+    ModelCallRecord,
+)
 from agent.memory import TranscriptLine
+from agent.memory.extract import MAX_CANDIDATES
 from agent.models import Conversation, ConversationTicket, Message, ModelCall
 from agent.schemas import MemoryMode, ModelUsageOut, TranscriptEntry
 
@@ -28,10 +35,17 @@ StoredItem = tuple[int, str, dict[str, Any], datetime]
 # read them from here.
 IDLE_MINUTES = 30
 IDLE_BATCH = 5
-# Forgetting memories also cuts off conversations that ended this recently: an extraction
-# starts as a conversation ends and takes seconds to minutes, so an hour covers one still
-# running with room to spare.
-RECENTLY_ENDED = timedelta(hours=1)
+# Forgetting memories also cuts off conversations that ended this recently, so that an
+# extraction still running then drops what it saved. The window must outlast the slowest
+# extraction, so it is derived from the limits that bound one rather than guessed: one
+# extraction call, one batch of embeddings and one add-or-update decision per candidate,
+# each tried MAX_ATTEMPTS times for up to the timeout, with the backoff waits between
+# (about 21 minutes with today's limits). Doubled for the database work between the calls
+# and for a busy host; a longer window costs nothing but cutting off conversations whose
+# extraction has long finished, which changes nothing for them.
+_EXTRACTION_CALLS = 1 + 1 + MAX_CANDIDATES
+_SLOWEST_CALL_SECONDS = MAX_ATTEMPTS * MODEL_TIMEOUT_SECONDS + sum(BACKOFF_SECONDS)
+RECENTLY_ENDED = 2 * timedelta(seconds=_EXTRACTION_CALLS * _SLOWEST_CALL_SECONDS)
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
