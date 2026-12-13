@@ -6,7 +6,7 @@ so `/conversations/{id}/usage` and the eval cost figures include memory work.
 
     remember: extract.extract -> extract.keep -> embed -> update.save, per candidate
     recall:   retrieve.recall
-    forget:   store.delete_one / store.delete_all
+    forget:   store.delete_one (with the versions it replaced) / store.delete_all
     list:     store.list_active
 """
 
@@ -153,9 +153,15 @@ class Memories:
         )
 
     def forget(self, customer_id: int, memory_id: int | None) -> int:
-        """Delete one of the customer's memories (with the older versions it replaced), or
-        with None all of them, superseded included. Returns the rows deleted: 0 when the id
-        is not this customer's. Raises MemoryUnavailable when the database fails."""
+        """Delete one of the customer's memories, or with None all of them, superseded
+        included. Raises MemoryUnavailable when the database fails.
+
+        Deleting one memory also deletes the chain of older versions it replaced ("lives in
+        Berlin" takes "lives in Pune" behind it with it): the customer asked to forget the
+        fact, and a superseded row left behind would still hold it. Only this customer's
+        rows are followed. Returns the rows deleted, the whole chain counted, so 3 for a
+        fact corrected twice; 0 when the id is not this customer's.
+        """
         try:
             with self._sessions.begin() as session:
                 if memory_id is None:

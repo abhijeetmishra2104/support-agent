@@ -136,8 +136,11 @@ def delete_one(session: Session, customer_id: int, memory_id: int) -> int:
     """Delete one of the customer's memories and the older versions it replaced.
 
     Forgetting "lives in Berlin" also removes the superseded "lives in Pune" behind it:
-    the customer asked to forget the fact, not only its latest wording. Returns the rows
-    deleted, 0 when the id is not this customer's.
+    the customer asked to forget the fact, not only its latest wording. The chain is
+    followed through `superseded_by` by a recursive query, and both the walk and the delete
+    name the customer, so a row of another customer is never reached even if it pointed at
+    this one. Returns the rows deleted, the whole chain counted; 0 when the id is not this
+    customer's.
     """
     chain = (
         select(MemoryRow.id)
