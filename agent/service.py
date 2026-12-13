@@ -55,6 +55,7 @@ from agent.conversations import (
 from agent.db import make_engine, make_sessionmaker
 from agent.handoff import ConversationHandoff
 from agent.llm import (
+    MAX_ATTEMPTS,
     ModelCallRecord,
     ModelClient,
     make_openai_embedding_client,
@@ -255,7 +256,8 @@ class AgentService:
             history = load_history(session, conversation_id)
             # Read after sync, which may just have closed the ticket.
             recent_history = load_recent_history(session, conversation_id)
-        context = self._context(conversation, text)
+        # A conversation's first turn starts with no history.
+        context = self._context(conversation, text, first_turn=not history)
         memory = self._session_memory(conversation)
         events = run_turn(
             model=self.model,
@@ -503,7 +505,7 @@ class AgentService:
             memories=[],
         )
 
-    def _context(self, conversation: Conversation, text: str) -> TurnContext:
+    def _context(self, conversation: Conversation, text: str, *, first_turn: bool) -> TurnContext:
         """The items to send ahead of the conversation this turn, the notes among them, and
         which memory tools to offer.
 
@@ -517,7 +519,7 @@ class AgentService:
         has_notes = self._has_notes(self.memories, conversation)
         chosen_ids = conversation.context_memory_ids
         if chosen_ids is None:
-            notes = self._choose_notes(self.memories, conversation, text, has_notes)
+            notes = self._choose_notes(self.memories, conversation, text, has_notes, first_turn)
         else:
             notes = self._still_active(self.memories, conversation, chosen_ids)
         # Decided afresh each turn, so the turn never claims there are no notes when there
@@ -559,11 +561,18 @@ class AgentService:
         return [_note(memory) for memory in still_active]
 
     def _choose_notes(
-        self, memories: Memories, conversation: Conversation, text: str, has_notes: bool
+        self,
+        memories: Memories,
+        conversation: Conversation,
+        text: str,
+        has_notes: bool,
+        first_turn: bool,
     ) -> list[MemoryNote]:
         """Recall on the conversation's first message and store the choice, which later
         turns keep. Without notes there is nothing to recall: the empty choice is stored
-        with no embedding call. A failed recall stores nothing, so the next turn tries again.
+        with no embedding call. A failed recall stores nothing, so the next turn tries again,
+        with a single attempt: the embedding service was just failing, and the customer
+        should not wait through the retries and their pauses on every turn until it is back.
         """
         chosen: list[Memory] = []
         if has_notes:
@@ -573,6 +582,7 @@ class AgentService:
                     text,
                     CONTEXT_MEMORY_LIMIT,
                     conversation_id=conversation.id,
+                    max_attempts=MAX_ATTEMPTS if first_turn else 1,
                 )
             except MemoryUnavailable:
                 logger.warning(
