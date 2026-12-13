@@ -37,9 +37,9 @@ from agent.llm import (
 )
 from agent.memory.sensitive import (
     normalise,
-    promise_rejection_reason,
     redact_transcript,
     rejection_reason,
+    type_rejection_reason,
 )
 from agent.memory.types import (
     MEMORY_TYPES,
@@ -200,10 +200,11 @@ def keep(
     """The candidates that may be stored, in order, in their normalised form.
 
     `transcript` is what the model read (`fit_transcript`): a `promise` is kept only when
-    it holds a line of the store's own. Every dropped candidate is logged by reason code
-    only; its text may hold exactly what the filters exist to keep out of storage and logs.
+    one of the store's own lines there backs it. Every dropped candidate is logged by
+    reason code only; its text may hold exactly what the filters exist to keep out of
+    storage and logs.
     """
-    store_spoke = any(entry["speaker"] == "agent" for entry in transcript)
+    agent_lines = [entry["text"] for entry in transcript if entry["speaker"] == "agent"]
     kept: list[KeptCandidate] = []
     seen: set[str] = set()
     for candidate in candidates:
@@ -212,8 +213,8 @@ def keep(
             about_third_party=candidate.about_third_party,
             flagged_payment=candidate.contains_payment_or_password,
         )
-        if reason is None and candidate.type == "promise":
-            reason = promise_rejection_reason(candidate.text, store_spoke=store_spoke)
+        if reason is None:
+            reason = type_rejection_reason(candidate.text, candidate.type, agent_lines)
         text = normalise(candidate.text)
         if reason is None and text in seen:
             reason = "duplicate"
