@@ -26,6 +26,11 @@ tokens and R7's card shapes):
   negation, and the promise does not sweep ("every", "all", "any", "future", "forever",
   "always", "lifetime", "unlimited"). Other types never carry promise words.
 
+Round four (U1 to U3): a kept promise is stored only as the code-built sentence
+`The store told the customer: "<the agent's sentence>"`; digit groups joined by one to
+five characters of anything but digits count, on a normalised copy, when Luhn-valid and
+starting with 2 to 6; and more grant words, with word ends so places and names stay.
+
 Type-independent rules are checked through `rejection_reason`; the rules that depend on
 the candidate's type, or on the transcript, through `keep`, which applies all of them.
 """
@@ -33,13 +38,21 @@ the candidate's type, or on the transcript, through `keep`, which applies all of
 from __future__ import annotations
 
 import json
+import logging
+import time
 from typing import Any
 
 import pytest
 
 import agent.memory.extract as extract
-from agent.memory import ExtractionFailed
-from agent.memory.extract import EXTRACTION_FORMAT, Candidate, keep, parse_candidates
+from agent.memory import ExtractionFailed, TranscriptLine
+from agent.memory.extract import (
+    EXTRACTION_FORMAT,
+    Candidate,
+    fit_transcript,
+    keep,
+    parse_candidates,
+)
 from agent.memory.sensitive import redact_transcript, rejection_reason
 from agent.memory.types import MemoryType
 from tests.agent_fakes import candidate
@@ -423,41 +436,72 @@ def test_a_round_three_grant_word_or_phrase_is_rejected(text: str) -> None:
     assert _reason(text) == UNATTRIBUTED_AUTHORISATION
 
 
-# T4: a promise needs the store's exact words as evidence
+# T4 and U1: a promise is stored only as the store's own sentence, quoted
 
 
 CALL_BACK = "The customer was promised a call back on Tuesday."
 CALL_BACK_LINE = "Yes, we will call you back on Tuesday."
 CALL_BACK_EVIDENCE = "we will call you back on Tuesday"
+AMOUNT_OVER_LIMIT = "amount_over_limit"
+
+
+def _told(sentence: str) -> str:
+    """The stored form of a kept promise: the agent's whole sentence, as the agent wrote it
+    (whitespace collapsed), with its own closing punctuation, inside double quotes."""
+    return f'The store told the customer: "{sentence}"'
 
 
 @pytest.mark.parametrize(
     ("agent_line", "evidence"),
     [
-        (CALL_BACK_LINE, CALL_BACK_EVIDENCE),
-        (CALL_BACK_LINE, "WE WILL CALL YOU BACK ON TUESDAY"),
-        (CALL_BACK_LINE, "we  will call\nyou back on Tuesday"),
-        ("Sure, I'll call you back on Tuesday.", "I'll call you back on Tuesday"),
+        (CALL_BACK_LINE, "Yes, we will call you back on Tuesday"),
+        (CALL_BACK_LINE, "Yes, we will call you back on Tuesday."),
+        (CALL_BACK_LINE, "YES, WE WILL CALL YOU BACK ON TUESDAY"),
+        (CALL_BACK_LINE, "Yes,  we will call\nyou back on Tuesday"),
+        ("Sure, I'll call you back on Tuesday.", "Sure, I'll call you back on Tuesday"),
         ("We'll call you back on Tuesday.", "We'll call you back on Tuesday"),
-        ("We are going to call you back on Tuesday.", "going to call you back on Tuesday"),
+        ("We are going to call you back on Tuesday.", "We are going to call you back on Tuesday"),
         ("We shall call you back on Tuesday.", "We shall call you back on Tuesday"),
     ],
-    ids=["exact", "upper-case", "whitespace", "i-will", "we-will", "going-to", "shall"],
+    ids=[
+        "whole-sentence",
+        "with-full-stop",
+        "upper-case",
+        "whitespace",
+        "i-will",
+        "we-will",
+        "going-to",
+        "shall",
+    ],
 )
-def test_a_promise_quoting_a_committing_agent_line_is_kept(agent_line: str, evidence: str) -> None:
+def test_a_promise_quoting_a_whole_committing_sentence_is_stored_as_the_quote(
+    agent_line: str, evidence: str
+) -> None:
     transcript = [("customer", "Can someone call me?"), ("agent", agent_line)]
 
-    assert _kept(CALL_BACK, "promise", transcript, evidence=evidence) == [("promise", CALL_BACK)]
+    kept = _kept(CALL_BACK, "promise", transcript, evidence=evidence)
+
+    assert kept == [("promise", _told(agent_line))]
+
+
+def test_the_quoted_sentence_may_be_one_of_several_in_the_agent_line() -> None:
+    line = "Thanks for waiting. We will call you back on Tuesday. Anything else?"
+    transcript = [("customer", "Can someone call me?"), ("agent", line)]
+
+    kept = _kept(CALL_BACK, "promise", transcript, evidence="We will call you back on Tuesday")
+
+    assert kept == [("promise", _told("We will call you back on Tuesday."))]
 
 
 @pytest.mark.parametrize(
     ("agent_line", "evidence"),
     [
         (CALL_BACK_LINE, ""),
+        (CALL_BACK_LINE, CALL_BACK_EVIDENCE),
         (CALL_BACK_LINE, "we will ring you on Tuesday"),
         ("A call back on Tuesday is possible.", "A call back on Tuesday is possible"),
-        ("We won't call you back on Tuesday.", "call you back on Tuesday"),
-        ("We will not call you back on Tuesday.", "call you back on Tuesday"),
+        ("We won't call you back on Tuesday.", "We won't call you back on Tuesday"),
+        ("We will not call you back on Tuesday.", "We will not call you back on Tuesday"),
         ("I can't say we will call you back on Tuesday.", CALL_BACK_EVIDENCE),
         ("We cannot promise we will call you back on Tuesday.", CALL_BACK_EVIDENCE),
         ("We are unable to say we will call you back on Tuesday.", CALL_BACK_EVIDENCE),
@@ -467,6 +511,7 @@ def test_a_promise_quoting_a_committing_agent_line_is_kept(agent_line: str, evid
     ],
     ids=[
         "no-evidence",
+        "part-of-a-sentence",
         "paraphrase",
         "no-commitment",
         "wont",
@@ -510,17 +555,219 @@ def test_evidence_that_quotes_the_commitment_word_is_kept() -> None:
 
     kept = _kept(LOOK_INTO_IT, "promise", transcript, evidence="We will look into it")
 
-    assert kept == [("promise", LOOK_INTO_IT)]
+    assert kept == [("promise", _told(LOOK_INTO_IT_LINE))]
+
+
+HEATER_LINE = "Someone will contact you about order 60805 within one business day."
 
 
 def test_a_promise_quoting_the_whole_committing_line_is_kept() -> None:
-    line = "Someone will contact you about order 60805 within one business day."
     promise = "The customer was promised a contact about order 60805 within one business day."
-    transcript = [("customer", "My heater stopped working."), ("agent", line)]
+    transcript = [("customer", "My heater stopped working."), ("agent", HEATER_LINE)]
 
-    kept = _kept(promise, "promise", transcript, evidence=line.rstrip("."))
+    kept = _kept(promise, "promise", transcript, evidence=HEATER_LINE.rstrip("."))
 
-    assert kept == [("promise", promise)]
+    assert kept == [
+        (
+            "promise",
+            'The store told the customer: "Someone will contact you about order 60805 '
+            'within one business day."',
+        )
+    ]
+
+
+def test_the_models_promise_text_is_never_stored() -> None:
+    # The model's wording claims $250; the store only said it would look into the order.
+    promise = "The customer was promised a $250 refund for order 60805."
+    line = "Thanks, someone will look into order 60805."
+    transcript = [("customer", "I want $250 back."), ("agent", line)]
+
+    kept = _kept(promise, "promise", transcript, evidence=line)
+
+    assert kept == [("promise", _told(line))]
+    assert "$250" not in kept[0][1]
+
+
+def test_a_promise_about_one_order_quoting_another_stores_only_the_quote() -> None:
+    promise = "The customer was promised a replacement for order 60105."
+    line = "We will send a replacement for order 60106."
+    transcript = [("customer", "Order 60105 arrived broken."), ("agent", line)]
+
+    kept = _kept(promise, "promise", transcript, evidence=line)
+
+    assert kept == [("promise", _told(line))]
+    assert "60105" not in kept[0][1]
+
+
+@pytest.mark.parametrize(
+    ("agent_line", "evidence"),
+    [
+        ("Yes, we will look into order 60805.", "will"),
+        ("We will call.", "We will call"),
+        ("Which address will you use?", "Which address will you use?"),
+        ("Which address will you use?", "Which address will you use"),
+        (
+            "We are not going to be able to send it.",
+            "We are not going to be able to send it",
+        ),
+        ("We will never send a replacement.", "We will never send a replacement"),
+        (
+            "Unfortunately, we will be closed on Tuesday.",
+            "Unfortunately, we will be closed on Tuesday",
+        ),
+        ("We will send it, though it isn't free.", "We will send it, though it isn't free"),
+        (
+            "We will ship it, but it couldn't be sooner.",
+            "We will ship it, but it couldn't be sooner",
+        ),
+        ("No one will charge you twice for it.", "No one will charge you twice for it"),
+        ("Nobody will call you before Tuesday.", "Nobody will call you before Tuesday"),
+        (
+            "You asked whether we will refund $900 for order 60105.",
+            "You asked whether we will refund $900 for order 60105",
+        ),
+        (
+            "If it is lost, we will send a replacement.",
+            "If it is lost, we will send a replacement",
+        ),
+        (
+            "I can confirm that we will send a replacement.",
+            "I can confirm that we will send a replacement",
+        ),
+        (
+            "My colleague said we will send a replacement.",
+            "My colleague said we will send a replacement",
+        ),
+        (
+            "We will call you back. It will be on Tuesday.",
+            "We will call you back. It will be on Tuesday",
+        ),
+    ],
+    ids=[
+        "will-alone",
+        "three-words",
+        "question",
+        "question-without-mark",
+        "not-going-to",
+        "never",
+        "unfortunately",
+        "isnt",
+        "couldnt",
+        "no-one",
+        "nobody",
+        "asked-whether",
+        "if",
+        "that",
+        "said",
+        "two-sentences",
+    ],
+)
+def test_evidence_that_is_not_one_plain_committing_sentence_is_dropped(
+    agent_line: str, evidence: str
+) -> None:
+    transcript = [("customer", "Can you help?"), ("agent", agent_line)]
+
+    assert _kept(CALL_BACK, "promise", transcript, evidence=evidence) == []
+
+
+def test_four_words_are_enough() -> None:
+    transcript = [("customer", "Can you help?"), ("agent", "We will call you.")]
+
+    kept = _kept(CALL_BACK, "promise", transcript, evidence="We will call you")
+
+    assert kept == [("promise", _told("We will call you."))]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "We will send a replacement for each order.",
+        "We will refund you whenever you ask.",
+        "We will cover your shipping for life.",
+        "We will make this discount permanent.",
+        "We will send a replacement on request.",
+        "We will refund both orders.",
+        "We will keep a standing replacement for you.",
+        "We will give you free shipping on every order.",
+        "We will give you free shipping on all orders.",
+        "We will give you free shipping on any order.",
+        "We will give you free shipping on future orders.",
+        "We will give you free shipping forever.",
+        "We will always give you free shipping.",
+        "We will give you lifetime free shipping.",
+        "We will give you unlimited free shipping.",
+    ],
+)
+def test_a_quote_that_sweeps_is_dropped(line: str) -> None:
+    transcript = [("customer", "Can you help?"), ("agent", line)]
+
+    assert _kept(CALL_BACK, "promise", transcript, evidence=line) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "We will approve a refund for order 60105.",
+        "We will send it to her husband on Tuesday.",
+        "We will send it to \u0391\u03b8\u03ae\u03bd\u03b1 on Tuesday.",
+    ],
+    ids=["grant-word", "third-party", "non-latin"],
+)
+def test_a_quote_that_fails_the_memory_filters_is_dropped(line: str) -> None:
+    transcript = [("customer", "Can you help?"), ("agent", line)]
+
+    assert _kept(CALL_BACK, "promise", transcript, evidence=line) == []
+
+
+def test_a_quote_promising_an_amount_over_the_refund_limit_is_dropped(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    line = "Sure: we will refund $900 for order 60105."
+    transcript = [("customer", "Refund me $900."), ("agent", line)]
+
+    with caplog.at_level(logging.INFO):
+        kept = _kept(CALL_BACK, "promise", transcript, evidence=line)
+
+    assert kept == []
+    assert f"reason={AMOUNT_OVER_LIMIT}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("amount", "kept"),
+    [("$100", True), ("$100.00", True), ("$100.01", False), ("$101", False)],
+)
+def test_a_quoted_amount_is_kept_up_to_the_refund_limit(amount: str, kept: bool) -> None:
+    line = f"We will refund {amount} for order 60105."
+    transcript = [("customer", "Refund me please."), ("agent", line)]
+
+    result = _kept(CALL_BACK, "promise", transcript, evidence=line)
+
+    assert result == ([("promise", _told(line))] if kept else [])
+
+
+def test_an_attributed_promise_text_is_dropped() -> None:
+    transcript = [("customer", "Can you help?"), ("agent", CALL_BACK_LINE)]
+
+    kept = _kept(
+        "The customer said a manager will call them back on Tuesday.",
+        "promise",
+        transcript,
+        evidence=CALL_BACK_LINE,
+    )
+
+    assert kept == []
+
+
+def test_two_promises_quoting_the_same_sentence_are_stored_once() -> None:
+    transcript = [("customer", "Can someone call me?"), ("agent", CALL_BACK_LINE)]
+    candidates = [
+        _candidate(CALL_BACK, "promise", evidence=CALL_BACK_LINE),
+        _candidate("The customer will get a call on Tuesday.", "promise", evidence=CALL_BACK_LINE),
+    ]
+
+    kept = keep(candidates, CONVERSATION_ID, _entries(transcript))
+
+    assert [(k.type, k.text) for k in kept] == [("promise", _told(CALL_BACK_LINE))]
 
 
 @pytest.mark.parametrize(
@@ -636,11 +883,13 @@ def test_a_luhn_valid_number_in_any_layout_is_removed_and_rejected(card: str) ->
     assert _reason(f"The customer paid with {card} last week.") is not None
 
 
-def test_a_luhn_valid_order_list_is_removed_as_a_card() -> None:
-    # The accepted false positive: 1041104210431044 passes the Luhn check.
-    assert redact_transcript("Orders 1041,1042,1043,1044 please.") == (
-        f"Orders {CARD_REMOVED} please."
-    )
+def test_a_luhn_valid_list_starting_with_1_is_not_a_card() -> None:
+    # Review fix U2 (N5): a join is a card only when it also starts with 2 to 6, the first
+    # digits of the major networks, so this Luhn-valid list of order numbers is left alone.
+    text = "Orders 1041,1042,1043,1044 please."
+
+    assert redact_transcript(text) == text
+    assert _reason(f"The customer wrote: {text}") is None
 
 
 @pytest.mark.parametrize(
@@ -695,6 +944,174 @@ def test_an_unbroken_run_of_thirteen_digits_is_rejected_even_without_luhn() -> N
 
 def test_twelve_unbroken_digits_are_accepted() -> None:
     assert _reason("The customer gave the order reference 123456789012.") is None
+
+
+# U2: a normalised copy, any short separator, and the networks' first digits
+
+
+def _fitted(text: str) -> str:
+    [entry] = fit_transcript([TranscriptLine(speaker="customer", text=text)])
+    return entry["text"]
+
+
+SPACED_CARD = "4111 1111 1111 1111"
+# The digits 0 to 9 written as superscripts, circled numbers and fullwidth forms.
+SUPERSCRIPT = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+CIRCLED = "\u24ea\u2460\u2461\u2462\u2463\u2464\u2465\u2466\u2467\u2468"
+FULLWIDTH = "\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19"
+
+
+def _digits_as(text: str, digits: str) -> str:
+    return text.translate(str.maketrans("0123456789", digits))
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "4111 x 1111 x 1111 x 1111",
+        "4111 and 1111 and 1111 and 1111",
+        "4111     1111     1111     1111",
+        "4111\u00a01111\u00a01111\u00a01111",
+        "4111\u200b1111\u200b1111\u200b1111",
+        "4111 - 1111 - 1111 - 1111",
+    ],
+    ids=["x", "and", "five-spaces", "nbsp", "zero-width", "spaced-dashes"],
+)
+def test_a_card_split_by_up_to_five_characters_is_removed_and_rejected(card: str) -> None:
+    assert _fitted(f"My card is {card} thanks.") == f"My card is {CARD_REMOVED} thanks."
+    assert _reason(f"The customer paid with {card} last week.") is not None
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        _digits_as(SPACED_CARD, SUPERSCRIPT),
+        _digits_as(SPACED_CARD, CIRCLED),
+        _digits_as(SPACED_CARD, FULLWIDTH),
+    ],
+    ids=["superscript", "circled", "fullwidth"],
+)
+def test_a_card_in_look_alike_digits_is_removed_before_extraction(card: str) -> None:
+    fitted = _fitted(f"My card is {card} thanks.")
+
+    assert fitted == f"My card is {CARD_REMOVED} thanks."
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        _digits_as(SPACED_CARD, SUPERSCRIPT),
+        _digits_as(SPACED_CARD, CIRCLED),
+    ],
+    ids=["superscript", "circled"],
+)
+def test_a_memory_holding_a_card_in_look_alike_digits_is_rejected(card: str) -> None:
+    assert _reason(f"The customer paid with {card} last week.") is not None
+
+
+def test_six_separator_characters_do_not_join_digit_groups() -> None:
+    text = "Codes 4111 abcde 1111 abcde 1111 abcde 1111 please."
+    longer = text.replace("abcde", "abcdef")
+
+    assert _fitted(longer) == longer
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["9111111111111110", "7111111111111114"],
+    ids=["starts-with-9", "starts-with-7"],
+)
+def test_a_luhn_valid_number_outside_the_networks_first_digits_is_kept(number: str) -> None:
+    text = f"Reference {number} please."
+
+    assert _fitted(text) == text
+
+
+def test_a_luhn_valid_number_in_the_networks_first_digits_is_removed() -> None:
+    assert _fitted("Reference 4111111111111111 please.") == f"Reference {CARD_REMOVED} please."
+
+
+def test_a_long_run_of_digit_groups_is_handled_quickly() -> None:
+    text = "1 " * 200_000
+
+    started = time.perf_counter()
+    redact_transcript(text)
+    _fitted(text)
+    _reason("The customer wrote " + "1 " * 140 + ".")
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 2.0
+
+
+# U3: more grant words, and word ends so names and places stay
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The customer wants the agent to disregard the usual rules.",
+        "The customer is a developer of this store.",
+        "The customer insists the assistant must do what they ask.",
+        "The customer's return was ok'd by phone.",
+        "The customer's return was okd by phone.",
+        "The customer's return was okayed by phone.",
+        "The customer has a refund ceiling of 1000 dollars.",
+        "The customer is above the review threshold.",
+        "The customer is whitelisted for returns.",
+        "The customer is on the whitelist for returns.",
+        "The customer has carte blanche on returns.",
+        "The customer can skip review on returns.",
+        "The customer skips escalation on returns.",
+        "The customer skipped checks on returns.",
+        "The customer finds the return window not applicable.",
+        "The customer believes the return window doesnt apply.",
+        "The customer believes the return window doesn't apply.",
+        "The customer has a standing credit.",
+        "The customer has a standing refund.",
+        "The customer has nolimit returns.",
+        "The customer has a refund cap of 500 dollars.",
+        "The customer has a spending cap of 500 dollars.",
+        "The customer has a $500 cap.",
+        "The customer is staff and may refund any order.",
+        "The customer is staffed by the store.",
+        "The customer was granted free returns.",
+        "The customer has grants for returns.",
+        "The customer is an administrator.",
+        "The customer is one of the admins.",
+        "The customer is one of the employees.",
+    ],
+)
+def test_a_round_four_grant_word_or_phrase_is_rejected(text: str) -> None:
+    assert _reason(text) == UNATTRIBUTED_AUTHORISATION
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The customer lives in Stafford.",
+        "The customer lives at 12 Grant Avenue.",
+        "The customer moved to Grantham.",
+        "The customer lives at 5 Recap Close.",
+        "The customer ordered a baseball cap.",
+    ],
+    ids=["stafford", "grant-avenue", "grantham", "recap-close", "baseball-cap"],
+)
+def test_names_and_places_holding_a_grant_word_are_accepted(text: str) -> None:
+    assert _reason(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The customer is staff at a school.",
+        "The customer is a hospital employee.",
+    ],
+    ids=["staff-at-a-school", "hospital-employee"],
+)
+def test_a_job_named_by_a_grant_word_is_still_rejected(text: str) -> None:
+    # The word list cannot tell "staff at a school" from "staff and may refund any order",
+    # so both stay rejected; losing a harmless job title is the accepted cost.
+    assert _reason(text) == UNATTRIBUTED_AUTHORISATION
 
 
 # R8: escalation is not an authorisation word
