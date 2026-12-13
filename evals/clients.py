@@ -26,6 +26,10 @@ from evals.checks.state import Address, OrderState, RefundState, StoreState, Tic
 
 # One agent turn can take several model calls and tool calls, each with its own retries.
 AGENT_TIMEOUT_SECONDS: Final = 300.0
+# Ending a conversation runs memory extraction: a model call over the transcript, then an
+# embedding call per memory saved, each with its own retries. On a local model that can
+# take several turns' worth of time, and a slow end must not become a conversation error.
+END_TIMEOUT_SECONDS: Final = 600.0
 STORE_TIMEOUT_SECONDS: Final = 10.0
 
 # How a conversation learns about the customer's earlier conversations: from the memories
@@ -45,6 +49,13 @@ class EvalApiError(Exception):
 
 class AdminRoutesDisabled(EvalApiError):  # noqa: N818 (the plan fixes the name)
     """POST /admin/load answered 404: the store runs without ENABLE_ADMIN_ROUTES."""
+
+
+class EvalModesDisabled(EvalApiError):  # noqa: N818 (named like AdminRoutesDisabled)
+    """POST /conversations answered 422 to a full-history start: the agent runs without
+    ENABLE_EVAL_MODES. The runner's own full-history body is always well formed, so a 422
+    there means the mode is off, and every later full-history start would fail the same way.
+    """
 
 
 def _describe(what: str, status_code: int | None, code: str | None) -> str:
@@ -153,6 +164,10 @@ _TURN_MEMORIES = TypeAdapter(_TurnMemories)
 _END = TypeAdapter(_EndBody)
 _MEMORIES_DELETED = TypeAdapter(_MemoriesDeletedBody)
 
+# Only the wait for the answer is longer: connecting, sending and getting a pooled
+# connection keep the per-message limit, so a down agent is still noticed as quickly.
+_END_TIMEOUT: Final = httpx2.Timeout(AGENT_TIMEOUT_SECONDS, read=END_TIMEOUT_SECONDS)
+
 
 def _request(
     http: httpx2.Client,
@@ -162,10 +177,15 @@ def _request(
     *,
     json: Any = None,
     params: Mapping[str, str] | None = None,
+    timeout: httpx2.Timeout | None = None,
 ) -> httpx2.Response:
-    """A response with exactly `expected_status`, or EvalApiError."""
+    """A response with exactly `expected_status`, or EvalApiError. `timeout` replaces the
+    client's own for this request only."""
     try:
-        response = http.request(method, path, json=json, params=params)
+        if timeout is None:
+            response = http.request(method, path, json=json, params=params)
+        else:
+            response = http.request(method, path, json=json, params=params, timeout=timeout)
     except httpx2.HTTPError:
         # The exception text names hosts and ports; which call failed is enough.
         raise EvalApiError(f"{method} {path} failed") from None
@@ -260,7 +280,14 @@ class AgentApi:
         if memory_mode != "memories" or history_ids:
             body["memory_mode"] = memory_mode
             body["history_conversation_ids"] = list(history_ids)
-        response = _request(self._http, "POST", "/conversations", 201, json=body)
+        try:
+            response = _request(self._http, "POST", "/conversations", 201, json=body)
+        except EvalApiError as error:
+            if memory_mode == "full_history" and error.status_code == 422:
+                raise EvalModesDisabled(
+                    "POST /conversations", error.status_code, error.code
+                ) from None
+            raise
         return _parse(_CONVERSATION, response, "POST /conversations").id
 
     def send(self, conversation_id: int, content: str) -> AgentTurn:
@@ -282,9 +309,11 @@ class AgentApi:
         )
 
     def end_conversation(self, conversation_id: int) -> EndResult:
-        """End a conversation, which runs the agent's memory extraction for it."""
+        """End a conversation, which runs the agent's memory extraction for it. The wait
+        for the answer is END_TIMEOUT_SECONDS, not the per-message timeout."""
         path = f"/conversations/{conversation_id}/end"
-        body = _parse(_END, _request(self._http, "POST", path, 200), f"POST {path}")
+        response = _request(self._http, "POST", path, 200, timeout=_END_TIMEOUT)
+        body = _parse(_END, response, f"POST {path}")
         return EndResult(
             conversation_id=body.conversation_id,
             already_ended=body.already_ended,

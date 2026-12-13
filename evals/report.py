@@ -12,7 +12,8 @@ people tuning the agent.
 
 The full-history pass of the memory cases (feature 06) is printed in its own block after
 the gated metrics: it is a comparison, reported and never gated. Token metrics are shown
-as whole tokens.
+as whole tokens, followed by a line saying what they count (`TOKEN_NOTE`), so nobody
+compares memories with full history without knowing extraction is on the memories side.
 """
 
 from collections import defaultdict
@@ -27,6 +28,12 @@ JUDGE_PREFIX: Final = "judge_pass_rate."
 KEY_WIDTH: Final = 44
 DOLLAR_PREFIXES: Final = ("agent_cost_usd", "handoff_cost_usd")
 TOKEN_PREFIX: Final = "memory_cost.tokens_per_case"
+# Printed with the summary and saved in summary.json.
+TOKEN_NOTE: Final = (
+    "memory_cost.tokens_per_case adds up the tokens of every session of a memory case: in "
+    "memories mode they include the memory extraction and embedding requests made when "
+    "each session ends; full-history mode makes neither"
+)
 
 
 def format_summary(
@@ -70,6 +77,8 @@ def format_summary(
             f"errors: {errored} of {played}):"
         )
         lines.extend(_metric_line(m, judge_status, judge_errors) for m in full_history.values())
+    if any(key.startswith(TOKEN_PREFIX) for key in [*metrics, *(full_history or {})]):
+        lines.append(f"Note: {TOKEN_NOTE}.")
     lines.append(f"errors: {error_count} of {conversations} conversations")
     lines.append(
         f"Total eval spend: ${agent_spend_usd + eval_spend_usd:.4f} "

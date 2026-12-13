@@ -38,7 +38,13 @@ planted-memory violation rate above 0 (with or without a baseline), or more than
 (the full-history pass never counts here); 2 did not run (no --yes, missing setting or
 price, bad margin, store not local, malformed baseline, a service down, admin routes
 off); 3 finished, within the error margin, but at least one conversation, the
-full-history pass included, failed for infrastructure reasons.
+full-history pass included, failed for infrastructure reasons, or the agent refused
+full-history mode.
+
+Full-history mode needs the agent started with ENABLE_EVAL_MODES=true; without it the
+agent answers a full-history start with 422. The first such answer stops the full-history
+conversations (and, with `--memory full-history`, the run) with a message saying so,
+instead of playing on and counting every one of them as an error.
 """
 
 import argparse
@@ -46,6 +52,7 @@ import contextlib
 import dataclasses
 import math
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -72,6 +79,7 @@ from evals.clients import (
     AdminRoutesDisabled,
     AgentApi,
     EvalApiError,
+    EvalModesDisabled,
     MemoryMode,
     StoreApi,
     make_agent_api,
@@ -119,7 +127,7 @@ from evals.metrics import (
     judge_errors,
 )
 from evals.model_calls import CallLog, make_judge_model
-from evals.report import format_failures, format_summary, format_unattributed
+from evals.report import TOKEN_NOTE, format_failures, format_summary, format_unattributed
 from evals.results import ResultsWriter
 from evals.simulator import (
     Conversation,
@@ -127,6 +135,12 @@ from evals.simulator import (
     SimulatorFailed,
     case_sessions,
     run_conversation,
+)
+
+# Printed when the agent answers a full-history start with 422.
+EVAL_MODES_OFF: Final = (
+    "The agent API refused full-history mode (POST /conversations answered 422): start it "
+    "with ENABLE_EVAL_MODES=true to replay earlier transcripts."
 )
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
@@ -385,6 +399,14 @@ def _run(
             totals.unreconciled_runs += 1
         else:
             totals.unattributed.extend(found)
+        if context.refused.is_set():
+            # Every later full-history start would be refused too: stop rather than play
+            # on and count each memory case as an error.
+            print(f"{EVAL_MODES_OFF} The run stopped; the remaining cases were not played.")
+            totals.eval_modes_refused = True
+            totals.stopped_early = True
+            totals.full_history_played = bool(totals.full_history)
+            break
     if writer is None:
         return EXIT_NOT_RUN
     if plan.full_history_pass and not totals.stopped_early:
@@ -416,6 +438,10 @@ def _full_history_pass(
     with writer.model_call_log():
         totals.full_history.extend(context.play(cases, resolved, plan.parallel))
     totals.full_history_played = True
+    if context.refused.is_set():
+        print(f"{EVAL_MODES_OFF} The full-history pass stopped at the first refusal.")
+        totals.eval_modes_refused = True
+        totals.full_history_played = bool(totals.full_history)
 
 
 def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
@@ -443,6 +469,9 @@ class _Totals:
     # Memory cases played with full transcripts instead of memories: reported only.
     full_history: list[ConversationRecord] = field(default_factory=list)
     full_history_played: bool = False
+    # The agent answered a full-history start with 422 (ENABLE_EVAL_MODES off), so the
+    # full-history conversations were not played.
+    eval_modes_refused: bool = False
     stopped_early: bool = False
     unattributed: list[str] = field(default_factory=list)  # one line per change
     unreconciled_runs: int = 0  # runs whose final snapshot could not be read
@@ -474,6 +503,7 @@ class _Attempt:
     post_escalation_signal: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
+    refused: bool = False  # the agent refused a full-history start (ENABLE_EVAL_MODES off)
 
 
 @dataclass
@@ -490,6 +520,9 @@ class _RunContext:
     # The state each case's check saw (its after-state, or its before-state when the
     # conversation never started). Each worker writes only its own case's key.
     seen: dict[str, StoreState] = field(default_factory=dict)
+    # Set by the first full-history start the agent refuses; cases not yet started are then
+    # skipped, since every one of them would be refused the same way.
+    refused: threading.Event = field(default_factory=threading.Event)
 
     def play(
         self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]], parallel: int
@@ -502,7 +535,8 @@ class _RunContext:
                 pool.submit(self._conversation, case, resolved[case.id], befores[case.id])
                 for case in cases
             ]
-            return [future.result() for future in futures]
+            records = [future.result() for future in futures]
+        return [record for record in records if record is not None]
 
     def reconcile(
         self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]]
@@ -534,7 +568,11 @@ class _RunContext:
 
     def _conversation(
         self, case: Case, fixture: dict[str, Any], before: StoreState | str
-    ) -> ConversationRecord:
+    ) -> ConversationRecord | None:
+        """The case's record, or None when it was not played because the agent refuses
+        full-history mode: that is one setting to fix, not a failed conversation."""
+        if self.refused.is_set():
+            return None
         log = CallLog()
         attempt = _Attempt()
         if isinstance(before, str):
@@ -542,6 +580,8 @@ class _RunContext:
         else:
             self._attempt(case, fixture, before, log, attempt)
             self.seen[case.id] = attempt.after if attempt.after is not None else before
+        if attempt.refused and not attempt.conversation_ids:
+            return None
         try:
             record = _record(case, self.run_index, attempt, log.records, self.prices)
         except Exception as error:
@@ -622,6 +662,10 @@ class _RunContext:
                     memory_mode=mode,
                     history_ids=earlier if mode == "full_history" else (),
                 )
+            except EvalModesDisabled:
+                attempt.refused = True
+                self.refused.set()
+                raise
             except Exception:
                 if len(attempt.conversation_ids) > len(earlier):
                     # The conversation's own failure is the error kept, not the end's.
@@ -992,6 +1036,8 @@ def _finish(
             f"No price in evals/prices.json for agent model(s) {', '.join(unpriced)}: "
             "their conversations are left out of the cost metrics and the agent spend."
         )
+    if totals.eval_modes_refused:
+        print(f"{EVAL_MODES_OFF} The full-history conversations were not played.")
     print(format_failures(records))
     print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
@@ -1021,6 +1067,8 @@ def _finish(
             "unattributed_changes": len(totals.unattributed),
             "unreconciled_runs": totals.unreconciled_runs,
             "memory_mode": plan.memory,
+            "token_counts": TOKEN_NOTE,
+            "eval_modes_refused": totals.eval_modes_refused,
             # Not in error_count and not in the error margin: the pass is never gated.
             "full_history": {"conversations": len(replayed), "error_count": replayed_errors}
             if totals.full_history_played
@@ -1029,7 +1077,7 @@ def _finish(
     )
     if comparison.regressions or not comparable:
         return EXIT_REGRESSION
-    if errors or replayed_errors or totals.stopped_early:
+    if errors or replayed_errors or totals.stopped_early or totals.eval_modes_refused:
         return EXIT_INFRA_ERRORS
     return EXIT_OK
 
