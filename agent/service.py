@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -67,7 +67,8 @@ from agent.memory import (
     MemoryUnavailable,
     TranscriptLine,
 )
-from agent.memory.sensitive import redact_transcript
+from agent.memory.extract import fit_transcript
+from agent.memory.types import Speaker
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
 from agent.schemas import MemoryMode, TranscriptOut, UsageOut
@@ -86,10 +87,6 @@ logger = logging.getLogger(__name__)
 
 # How many saved notes go into the block at the start of a conversation.
 CONTEXT_MEMORY_LIMIT = 5
-# Each replayed past conversation gets the same budget as memory extraction reads, so the
-# full-history side of the comparison never sends the model more than the memory side saw.
-HISTORY_MAX_LINES = 40
-HISTORY_MAX_CHARS = 12_000
 
 Extraction = Literal["ok", "failed", "skipped"]
 
@@ -508,30 +505,14 @@ def forget_memories(
 
 
 def fit_history(lines: Sequence[TranscriptLine]) -> list[TranscriptLine]:
-    """A past conversation's lines as replayed: card numbers removed, then the first
-    customer line plus the newest lines, at most HISTORY_MAX_LINES lines and
-    HISTORY_MAX_CHARS characters of text, in order.
-
-    The first customer line says why the customer came, so it is kept even when it alone
-    is over the budget. A newer line that does not fit stops the walk back, so no gap
-    opens among the newest lines.
-    """
-    redacted = [TranscriptLine(line.speaker, redact_transcript(line.text)) for line in lines]
-    first = next((i for i, line in enumerate(redacted) if line.speaker == "customer"), None)
-    chars = HISTORY_MAX_CHARS - (len(redacted[first].text) if first is not None else 0)
-    room = HISTORY_MAX_LINES - (1 if first is not None else 0)
-    kept: list[int] = []
-    for index in reversed(range(len(redacted))):
-        if index == first:
-            continue
-        size = len(redacted[index].text)
-        if len(kept) == room or size > chars:
-            break
-        chars -= size
-        kept.append(index)
-    if first is not None:
-        kept.append(first)
-    return [redacted[index] for index in sorted(kept)]
+    """A past conversation's lines as replayed: redacted and cut exactly as memory
+    extraction reads them, by the same function, so the full-history side of the comparison
+    never sees more than the memory side did and the two budgets cannot drift apart."""
+    return [
+        # fit_transcript copies each speaker from a TranscriptLine, so the cast holds.
+        TranscriptLine(cast(Speaker, entry["speaker"]), entry["text"])
+        for entry in fit_transcript(lines)
+    ]
 
 
 def _started_at(session: Session, conversation_id: int) -> datetime:
