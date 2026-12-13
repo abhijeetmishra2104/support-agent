@@ -11,7 +11,9 @@ each turn and on each transcript read, and only while a ticket is open.
 Memory: on a conversation's first message the customer's best saved notes are chosen once
 and their ids stored; every turn then sends those that still exist as a marked block ahead
 of the conversation. Ending a conversation (on request or after 30 idle minutes) extracts
-new notes from it. This is the only module of the agent that uses `agent.memory`.
+new notes from it. This is the only module that calls the memory system; a few others
+import plain types from it (a transcript line, a note type, the unavailable error), and
+the policy, the tools and the loop never import it at all.
 """
 
 import heapq
