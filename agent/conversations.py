@@ -290,6 +290,16 @@ def set_memory_cutoff(session: Session, customer_id: int) -> None:
     )
 
 
+def cut_off_conversation(session: Session, conversation_id: int) -> None:
+    """Mark now as this conversation's memory cutoff, ended or not: after a turn that asked
+    to forget, so neither the request nor the reply to it is ever extracted."""
+    session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id)
+        .values(memory_cutoff_at=func.now())
+    )
+
+
 def set_context_memory_ids(session: Session, conversation_id: int, ids: Sequence[int]) -> None:
     """Record which memories the conversation's context block holds, chosen once."""
     session.execute(

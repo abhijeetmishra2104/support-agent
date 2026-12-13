@@ -35,6 +35,7 @@ from agent.conversations import (
     DbTurnRecorder,
     EndReason,
     create_conversation,
+    cut_off_conversation,
     get_conversation,
     idle_conversation_ids,
     list_transcript,
@@ -75,7 +76,6 @@ from agent.schemas import MemoryMode, TranscriptOut, UsageOut
 from agent.tools import tool_definitions
 from agent.tools.base import (
     NO_MEMORY,
-    MemoryAccess,
     MemoryNote,
     MemoryUnavailableError,
     ToolContext,
@@ -146,18 +146,20 @@ def _note(memory: Memory) -> MemoryNote:
     )
 
 
-@dataclass(frozen=True)
+@dataclass
 class SessionMemory:
-    """The memory tools' view of one conversation's customer.
+    """The memory tools' view of one conversation's customer, for one turn.
 
     The customer and conversation come from the stored conversation, never from the model,
-    so a tool call cannot name another customer.
+    so a tool call cannot name another customer. `forgot` records that the turn asked to
+    forget, whatever was deleted, so the service can cut the conversation off after it.
     """
 
     memories: Memories
     sessions: sessionmaker[Session]
     customer_id: int
     conversation_id: int
+    forgot: bool = False
 
     def search(self, query: str) -> list[MemoryNote]:
         try:
@@ -170,9 +172,11 @@ class SessionMemory:
 
     def forget(self, memory_id: int | None) -> int:
         try:
-            return forget_memories(self.memories, self.sessions, self.customer_id, memory_id)
+            deleted = forget_memories(self.memories, self.sessions, self.customer_id, memory_id)
         except MemoryUnavailable as error:
             raise MemoryUnavailableError() from error
+        self.forgot = True
+        return deleted
 
 
 @dataclass
@@ -243,7 +247,8 @@ class AgentService:
             # Read after sync, which may just have closed the ticket.
             recent_history = load_recent_history(session, conversation_id)
         context = self._context(conversation, text)
-        return run_turn(
+        memory = self._session_memory(conversation)
+        events = run_turn(
             model=self.model,
             # The customer comes from the stored conversation, never from the request.
             tool_context=ToolContext(
@@ -251,7 +256,7 @@ class AgentService:
                 store=self.store,
                 now=self.now,
                 escalator=handoff,
-                memory=self._session_memory(conversation),
+                memory=memory or NO_MEMORY,
             ),
             # A code-written line from the database's state. Human replies are not passed
             # to the model.
@@ -271,6 +276,22 @@ class AgentService:
             context_notes=context.notes,
             tools=tool_definitions(leave_out=_LEFT_OUT[context.offer]),
         )
+        return events if memory is None else self._cut_off_after_forget(events, memory)
+
+    def _cut_off_after_forget(
+        self, events: Iterator[TurnEvent], memory: SessionMemory
+    ) -> Iterator[TurnEvent]:
+        """The turn's events; then, if the turn asked to forget, this conversation's cutoff
+        moves past everything the turn saved. Neither the request nor the reply, which may
+        name the forgotten fact, is extracted, even when nothing was deleted: the customer
+        may have said the fact in this very conversation. Also when the turn is cut short.
+        """
+        try:
+            yield from events
+        finally:
+            if memory.forgot:
+                with self.sessions.begin() as session:
+                    cut_off_conversation(session, memory.conversation_id)
 
     def end_conversation(self, conversation_id: int) -> EndResult:
         """End the conversation at the customer's request and extract memories from it,
@@ -494,11 +515,11 @@ class AgentService:
             ]
         return [history_block(past)] if past else []
 
-    def _session_memory(self, conversation: Conversation) -> MemoryAccess:
+    def _session_memory(self, conversation: Conversation) -> SessionMemory | None:
         # A full-history conversation is the "no memory" side of the comparison, so its
-        # memory tools report memory as unavailable, as when memory is off.
+        # memory tools report memory as unavailable (NO_MEMORY), as when memory is off.
         if self.memories is None or conversation.memory_mode != "memories":
-            return NO_MEMORY
+            return None
         return SessionMemory(
             self.memories, self.sessions, conversation.customer_id, conversation.id
         )
