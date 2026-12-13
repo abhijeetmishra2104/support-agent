@@ -15,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
-from agent.service import CustomerNotFound, MemoryNotFound
+from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
 from agent.tools.store_client import StoreUnavailable
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,12 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
         503,
         "memory_unavailable",
         "Saved memories could not be read right now. Try again in a moment.",
+    ),
+    # The same code as a malformed body: on this deployment the mode is not a valid value.
+    EvalModeDisabled: (
+        422,
+        "invalid_input",
+        "memory_mode: full_history is not available on this server; use memories.",
     ),
     StoreUnavailable: (
         503,

@@ -93,6 +93,10 @@ class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
     """No memory with that id belongs to the customer: missing, or someone else's."""
 
 
+class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
+    """A conversation asked for an eval-only mode (full history) while eval modes are off."""
+
+
 @dataclass(frozen=True)
 class EndResult:
     conversation_id: int
@@ -155,6 +159,9 @@ class AgentService:
     now: Callable[[], datetime] = field(default=utc_now)
     # None turns memory off: no notes are recalled, searched or extracted.
     memories: Memories | None = None
+    # Full-history conversations replay past transcripts to the model. They exist only to
+    # compare against memory in the evals, so they are refused unless this is on.
+    enable_eval_modes: bool = False
 
     def start_conversation(
         self,
@@ -167,9 +174,13 @@ class AgentService:
         In full-history mode, `history_conversation_ids` names the earlier conversations to
         replay; each must be this customer's, or nothing is started.
 
-        Raises CustomerNotFound, ConversationNotFound for a history id that is not this
-        customer's, or StoreUnavailable when the store cannot say.
+        Raises EvalModeDisabled for full history while eval modes are off, CustomerNotFound,
+        ConversationNotFound for a history id that is not this customer's, or
+        StoreUnavailable when the store cannot say.
         """
+        # First, so a refused mode reveals nothing about which customers or ids exist.
+        if memory_mode == "full_history" and not self.enable_eval_modes:
+            raise EvalModeDisabled()
         try:
             self.store.get_customer(customer_id)
         except StoreNotFound:
@@ -479,6 +490,7 @@ def build_service(settings: AgentSettings) -> AgentService:
             embedder=Embedder(embedding_client),
             record_call=_call_recorder(sessions),
         ),
+        enable_eval_modes=settings.enable_eval_modes,
     )
 
 

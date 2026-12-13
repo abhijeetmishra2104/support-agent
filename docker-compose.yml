@@ -82,6 +82,10 @@ services:
       # OPENAI_BASE_URL (localhost) cannot be reused. Empty means the OpenAI API.
       OPENAI_BASE_URL: ${AGENT_OPENAI_BASE_URL:-}
       MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-}
+      # Eval-only modes (full-history conversations). Off unless exactly "true", like the
+      # store's admin routes. Unset, it follows ENABLE_ADMIN_ROUTES: an eval stack needs
+      # both, and a stack without the admin routes cannot run the evals anyway.
+      ENABLE_EVAL_MODES: ${ENABLE_EVAL_MODES:-${ENABLE_ADMIN_ROUTES:-false}}
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:

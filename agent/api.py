@@ -81,7 +81,8 @@ async def health() -> HealthOut:
 @router.post("/conversations", status_code=201, responses=_errors(404, 422, 503))
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
     """Start a conversation for a customer the store knows. In full_history mode, the
-    named earlier conversations (this customer's own) are replayed instead of the notes."""
+    named earlier conversations (this customer's own) are replayed instead of the notes;
+    that mode is for the evals and is refused with 422 unless eval modes are on."""
     conversation = service.start_conversation(
         body.customer_id, body.memory_mode, body.history_conversation_ids
     )

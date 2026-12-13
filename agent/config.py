@@ -1,6 +1,6 @@
 """Agent settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings, as in the store: seven values do not
+A frozen dataclass rather than pydantic-settings, as in the store: eight values do not
 justify a dependency, and tests build `AgentSettings` directly instead of patching the
 environment.
 """
@@ -45,6 +45,9 @@ class AgentSettings:
     # Empty when unset, like agent_model: the embedding model for memories comes from
     # EMBEDDING_MODEL and is never defaulted in code.
     embedding_model: str = ""
+    # Modes that exist only for the evals: today the full-history conversation, which
+    # replays past transcripts. Off unless ENABLE_EVAL_MODES is exactly "true".
+    enable_eval_modes: bool = False
 
 
 def load_settings() -> AgentSettings:
@@ -58,6 +61,9 @@ def load_settings() -> AgentSettings:
         openai_base_url=check_base_url(os.environ.get("OPENAI_BASE_URL")),
         reasoning_effort=check_reasoning_effort(os.environ.get("MODEL_REASONING_EFFORT")),
         embedding_model=os.environ.get("EMBEDDING_MODEL", "").strip(),
+        # Only the exact string "true", as for the store's ENABLE_ADMIN_ROUTES, so a typo
+        # such as "True" or "1" leaves the eval modes off.
+        enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
     )
 
 
