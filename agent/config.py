@@ -1,22 +1,32 @@
 """Agent settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings, as in the store: four values do not
+A frozen dataclass rather than pydantic-settings, as in the store: six values do not
 justify a dependency, and tests build `AgentSettings` directly instead of patching the
 environment.
 """
 
 import os
+import re
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 # Local development defaults for commands run on the host; docker-compose sets both for the
 # container. The database URL connects as the least-privilege `agent` role, which owns the
 # agent database and cannot reach the store's.
 DEFAULT_DATABASE_URL = "postgresql+psycopg://agent:agent@localhost:5432/agent"
 DEFAULT_BACKEND_URL = "http://localhost:8000"
+# Any single lower-case word: the API names the allowed values, and they differ between
+# OpenAI and local servers, so only the shape is checked here. That still stops a stray
+# value (two words, a newline) from reaching every request.
+_REASONING_EFFORT = re.compile(r"[a-z]+")
+# Plain http is accepted only to this machine or, from a container, to the Docker host,
+# where Ollama runs. Anywhere else the API key and every conversation would cross the
+# network unencrypted, so a remote URL must be https.
+_PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
 
 
 class ConfigError(Exception):
-    """A required setting is missing, so the agent must not start."""
+    """A required setting is missing or invalid, so the agent must not start."""
 
 
 @dataclass(frozen=True)
@@ -28,6 +38,10 @@ class AgentSettings:
     agent_model: str
     # Excluded from repr so the key cannot reach a log line or traceback that prints settings.
     openai_api_key: str = field(default="", repr=False)
+    # Both optional, for running the models locally (for example through Ollama). None
+    # leaves the OpenAI API and its default reasoning setting exactly as before.
+    openai_base_url: str | None = None
+    reasoning_effort: str | None = None
 
 
 def load_settings() -> AgentSettings:
@@ -38,4 +52,48 @@ def load_settings() -> AgentSettings:
         backend_url=os.environ.get("BACKEND_URL", DEFAULT_BACKEND_URL),
         agent_model=os.environ.get("AGENT_MODEL", "").strip(),
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_base_url=check_base_url(os.environ.get("OPENAI_BASE_URL")),
+        reasoning_effort=check_reasoning_effort(os.environ.get("MODEL_REASONING_EFFORT")),
     )
+
+
+def check_base_url(value: str | None) -> str | None:
+    """OPENAI_BASE_URL as the model client should use it: stripped, None when unset or
+    empty (compose passes an unset variable as an empty string).
+
+    Public so every service that reads the variable checks it the same way. Raises
+    ConfigError for anything but https, or http to a loopback host or the Docker host. The
+    error never repeats the value, which may hold credentials.
+    """
+    url = (value or "").strip() or None
+    if url is not None and not _is_allowed_base_url(url):
+        raise ConfigError(
+            "OPENAI_BASE_URL must be an https URL, or an http URL to localhost, 127.0.0.1, "
+            "::1 or host.docker.internal."
+        )
+    return url
+
+
+def _is_allowed_base_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:  # for example an unclosed IPv6 bracket
+        return False
+    if not host:
+        return False
+    return parts.scheme == "https" or (parts.scheme == "http" and host in _PLAIN_HTTP_HOSTS)
+
+
+def check_reasoning_effort(value: str | None) -> str | None:
+    """MODEL_REASONING_EFFORT as it should be sent: stripped, None when unset or empty.
+
+    Public so every service that reads the variable checks it the same way. Raises
+    ConfigError for anything but one lower-case word.
+    """
+    effort = (value or "").strip() or None
+    if effort is not None and not _REASONING_EFFORT.fullmatch(effort):
+        raise ConfigError(
+            "MODEL_REASONING_EFFORT must be one lower-case word, such as none, low or high."
+        )
+    return effort

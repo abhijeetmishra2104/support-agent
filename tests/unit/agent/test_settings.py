@@ -18,7 +18,15 @@ from agent.config import (
 )
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
-SETTINGS_ENV = ("AGENT_DATABASE_URL", "BACKEND_URL", "AGENT_MODEL", "OPENAI_API_KEY")
+SETTINGS_ENV = (
+    "AGENT_DATABASE_URL",
+    "BACKEND_URL",
+    "AGENT_MODEL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "MODEL_REASONING_EFFORT",
+)
+OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
 
 
@@ -149,3 +157,186 @@ def test_app_built_from_the_environment_refuses_to_start_without_a_model(
 
     with pytest.raises(ConfigError):
         create_app()
+
+
+# Local models (feature 00): an optional base URL and reasoning effort
+
+
+def test_base_url_and_reasoning_effort_default_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    settings = load_settings()
+
+    assert settings.openai_base_url is None
+    assert settings.reasoning_effort is None
+
+
+def test_base_url_and_reasoning_effort_are_read_from_the_environment(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", OLLAMA_URL)
+    clean_env.setenv("MODEL_REASONING_EFFORT", "none")
+
+    settings = load_settings()
+
+    assert settings.openai_base_url == OLLAMA_URL
+    assert settings.reasoning_effort == "none"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"], ids=["empty", "spaces", "whitespace"])
+def test_an_empty_base_url_or_reasoning_effort_counts_as_unset(
+    clean_env: pytest.MonkeyPatch, value: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", value)
+    clean_env.setenv("MODEL_REASONING_EFFORT", value)
+
+    settings = load_settings()
+
+    assert settings.openai_base_url is None
+    assert settings.reasoning_effort is None
+
+
+def test_base_url_and_reasoning_effort_are_stripped(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", f"  {OLLAMA_URL}\n")
+    clean_env.setenv("MODEL_REASONING_EFFORT", " low ")
+
+    settings = load_settings()
+
+    assert settings.openai_base_url == OLLAMA_URL
+    assert settings.reasoning_effort == "low"
+
+
+@pytest.mark.parametrize("effort", ["none", "minimal", "low", "medium", "high"])
+def test_a_single_lower_case_word_is_a_valid_reasoning_effort(
+    clean_env: pytest.MonkeyPatch, effort: str
+) -> None:
+    clean_env.setenv("MODEL_REASONING_EFFORT", effort)
+
+    assert load_settings().reasoning_effort == effort
+
+
+@pytest.mark.parametrize(
+    "effort",
+    ["High!", "two words", "LOW", "low;rm", "none\nhigh", "1"],
+    ids=["punctuation", "two-words", "upper-case", "semicolon", "newline", "digit"],
+)
+def test_an_invalid_reasoning_effort_refuses_to_start_with_a_clear_message(
+    clean_env: pytest.MonkeyPatch, effort: str
+) -> None:
+    clean_env.setenv("MODEL_REASONING_EFFORT", effort)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "MODEL_REASONING_EFFORT" in str(raised.value)
+
+
+def test_the_service_builds_its_model_client_with_the_base_url_and_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent.service
+
+    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def recording_client(*args: object, **kwargs: object) -> object:
+        calls.append((args, kwargs))
+        return object()
+
+    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+    settings = dataclasses.replace(_settings(), openai_base_url=OLLAMA_URL, reasoning_effort="none")
+
+    agent.service.build_service(settings)
+
+    [(args, kwargs)] = calls
+    assert args == (FAKE_KEY, "fake-model")
+    assert kwargs == {"base_url": OLLAMA_URL, "reasoning_effort": "none"}
+
+
+def test_the_service_passes_unset_settings_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent.service
+
+    calls: list[dict[str, object]] = []
+
+    def recording_client(*args: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+
+    agent.service.build_service(_settings())
+
+    assert calls == [{"base_url": None, "reasoning_effort": None}]
+
+
+# The base URL check: plain http only to this machine or the Docker host
+
+
+ACCEPTED_BASE_URLS = {
+    "localhost": "http://localhost:11434/v1",
+    "loopback-v4": "http://127.0.0.1:11434/v1",
+    "loopback-v6": "http://[::1]:11434/v1",
+    "docker-host": "http://host.docker.internal:11434/v1",
+    "https": "https://example.com/v1",
+}
+REFUSED_BASE_URLS = {
+    "remote-http": "http://example.com/v1",
+    "private-ip-http": "http://10.0.0.5:11434/v1",
+    "ftp": "ftp://localhost/v1",
+    "no-scheme": "localhost:11434",
+}
+# A refused URL carrying a token that must not be echoed in the error.
+SECRET_URL = "http://user:pass-7731@private-host-7731.example.com/v1"
+
+
+@pytest.mark.parametrize("url", ACCEPTED_BASE_URLS.values(), ids=ACCEPTED_BASE_URLS.keys())
+def test_check_base_url_accepts_loopback_docker_host_and_https(url: str) -> None:
+    from agent.config import check_base_url
+
+    assert check_base_url(url) == url
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["none", "empty"])
+def test_check_base_url_treats_empty_as_unset(value: str | None) -> None:
+    from agent.config import check_base_url
+
+    assert check_base_url(value) is None
+
+
+@pytest.mark.parametrize("url", REFUSED_BASE_URLS.values(), ids=REFUSED_BASE_URLS.keys())
+def test_check_base_url_refuses_remote_http_other_schemes_and_no_scheme(url: str) -> None:
+    from agent.config import check_base_url
+
+    with pytest.raises(ConfigError) as raised:
+        check_base_url(url)
+
+    assert "OPENAI_BASE_URL" in str(raised.value)
+
+
+def test_check_base_url_never_echoes_the_refused_value() -> None:
+    from agent.config import check_base_url
+
+    with pytest.raises(ConfigError) as raised:
+        check_base_url(SECRET_URL)
+
+    assert "7731" not in str(raised.value)
+    assert "private-host" not in str(raised.value)
+
+
+@pytest.mark.parametrize("url", REFUSED_BASE_URLS.values(), ids=REFUSED_BASE_URLS.keys())
+def test_load_settings_refuses_a_remote_http_base_url(
+    clean_env: pytest.MonkeyPatch, url: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", url)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "OPENAI_BASE_URL" in str(raised.value)
+    assert url not in str(raised.value)
+
+
+@pytest.mark.parametrize("url", ACCEPTED_BASE_URLS.values(), ids=ACCEPTED_BASE_URLS.keys())
+def test_load_settings_accepts_a_local_or_https_base_url(
+    clean_env: pytest.MonkeyPatch, url: str
+) -> None:
+    clean_env.setenv("OPENAI_BASE_URL", url)
+
+    assert load_settings().openai_base_url == url

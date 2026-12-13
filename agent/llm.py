@@ -25,6 +25,7 @@ from openai.types.responses import (
     ResponseTextConfigParam,
     ToolParam,
 )
+from openai.types.shared_params import Reasoning
 
 from agent.config import ConfigError
 from agent.tools import TOOLS
@@ -32,6 +33,9 @@ from agent.tools import TOOLS
 logger = logging.getLogger(__name__)
 
 MODEL_TIMEOUT_SECONDS = 60.0
+# The SDK's own default, passed explicitly: given no URL, the SDK reads OPENAI_BASE_URL from
+# the environment itself, and compose sets that to an empty string when it is unset.
+DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 # One call and two retries; the sleep before retry n is BACKOFF_SECONDS[n - 1].
 MAX_ATTEMPTS = 3
 BACKOFF_SECONDS = (1.0, 2.0)
@@ -125,9 +129,12 @@ class ModelClient(Protocol):
 
 
 class OpenAIModelClient:
-    def __init__(self, client: openai.OpenAI, model: str) -> None:
+    def __init__(
+        self, client: openai.OpenAI, model: str, reasoning_effort: str | None = None
+    ) -> None:
         self._client = client
         self._model = model
+        self._reasoning = _reasoning_config(reasoning_effort)
 
     @property
     def model(self) -> str:
@@ -147,6 +154,7 @@ class OpenAIModelClient:
                 # what lets the next call carry the model's reasoning forward.
                 include=["reasoning.encrypted_content"],
                 text=_text_config(request.text_format),
+                reasoning=self._reasoning,
             )
         # `from None` keeps the SDK exception, whose message can quote the request, out of
         # any traceback that reaches a log.
@@ -158,6 +166,14 @@ class OpenAIModelClient:
             # A response the SDK could not read. Retrying the same request is unlikely to help.
             raise PermanentModelError(type(error).__name__) from None
         return _parse_response(response)
+
+
+def _reasoning_config(effort: str | None) -> Reasoning | openai.Omit:
+    # Left out entirely when unset, so OpenAI calls keep the model's default. The effort's
+    # shape was checked in agent.config; the server decides which values it accepts.
+    if effort is None:
+        return openai.omit
+    return cast(Reasoning, {"effort": effort})
 
 
 def _text_config(text_format: dict[str, Any] | None) -> ResponseTextConfigParam | openai.Omit:
@@ -208,9 +224,19 @@ def _replayable(item: ResponseOutputItem) -> bool:
 
 
 def make_openai_model_client(
-    api_key: str, model: str, transport: httpx2.BaseTransport | None = None
+    api_key: str,
+    model: str,
+    transport: httpx2.BaseTransport | None = None,
+    *,
+    base_url: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> OpenAIModelClient:
-    """Build the real client. `transport` lets tests answer HTTP requests themselves."""
+    """Build the real client. `transport` lets tests answer HTTP requests themselves.
+
+    `base_url` points the client at another server that speaks the Responses API, such as
+    a local Ollama; None means the OpenAI API. `reasoning_effort`, when set, is sent with
+    every request.
+    """
     missing = [
         name for name, value in (("AGENT_MODEL", model), ("OPENAI_API_KEY", api_key)) if not value
     ]
@@ -219,11 +245,12 @@ def make_openai_model_client(
     http_client = openai.DefaultHttpx2Client(transport=transport) if transport else None
     client = openai.OpenAI(
         api_key=api_key,
+        base_url=base_url or DEFAULT_OPENAI_BASE_URL,
         max_retries=0,  # complete_with_retries retries, so every attempt is recorded
         timeout=MODEL_TIMEOUT_SECONDS,
         http_client=http_client,
     )
-    return OpenAIModelClient(client, model)
+    return OpenAIModelClient(client, model, reasoning_effort)
 
 
 def complete_with_retries(

@@ -1,8 +1,11 @@
 {
-  "source": "OpenAI API pricing page, checked 2026-12-11. USD per 1M tokens; cached input is part of input and billed at the cached rate.",
+  "source": "OpenAI API pricing page, checked 2026-12-11. USD per 1M tokens; cached input is part of input and billed at the cached rate. Local models served through Ollama (qwen3:4b, qwen3:4b-instruct, nomic-embed-text) run on this machine and cost nothing, so they are listed at 0.",
   "usd_per_million_tokens": {
     "gpt-6-luna": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
-    "gpt-6.1-terra": {"input": 1.00, "cached_input": 0.05, "output": 5.00}
+    "gpt-6.1-terra": {"input": 1.00, "cached_input": 0.05, "output": 5.00},
+    "qwen3:4b": {"input": 0, "cached_input": 0, "output": 0},
+    "qwen3:4b-instruct": {"input": 0, "cached_input": 0, "output": 0},
+    "nomic-embed-text": {"input": 0, "cached_input": 0, "output": 0}
   },
   "estimate_tokens_per_conversation": {
     "agent": {"input_tokens": 32000, "cached_input_tokens": 16000, "output_tokens": 2400},

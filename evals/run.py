@@ -874,6 +874,12 @@ def _run_info(
         "judge_model": settings.judge_model,
         "agent_api_url": display_url(settings.agent_api_url),
         "backend_url": display_url(settings.backend_url),
+        # A local run scores differently from an OpenAI run, so a result must say which
+        # server and effort produced it. display_url drops any credentials in the URL.
+        "openai_base_url": (
+            display_url(settings.openai_base_url) if settings.openai_base_url else None
+        ),
+        "reasoning_effort": settings.reasoning_effort,
         "git_commit": git_commit(),
         "prices": {model: asdict(price) for model, price in prices.prices.items()},
         "started_at": started_at.isoformat(),
