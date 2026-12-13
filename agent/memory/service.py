@@ -22,7 +22,7 @@ from typing import Literal
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from agent.llm import ModelCallRecord, ModelClient
+from agent.llm import MAX_ATTEMPTS, ModelCallRecord, ModelClient
 from agent.memory import retrieve, store, update
 from agent.memory.embeddings import Embedder, EmbeddingFailed
 from agent.memory.extract import extract, fit_transcript, keep
@@ -139,11 +139,13 @@ class Memories:
         limit: int = DEFAULT_RECALL_LIMIT,
         *,
         conversation_id: int | None = None,
+        max_attempts: int = MAX_ATTEMPTS,
     ) -> list[Memory]:
         """The customer's `limit` most relevant active memories for `query`, best first
         (at most retrieve.CANDIDATE_POOL). Raises MemoryUnavailable when the embedding or
         the database fails. The embedding call is recorded under `conversation_id` when
-        one is given; without one, nothing is recorded."""
+        one is given; without one, nothing is recorded. `max_attempts` below MAX_ATTEMPTS
+        lets a caller that can do without memories give up sooner (1: a single attempt)."""
         return retrieve.recall(
             self._sessions,
             self._embedder,
@@ -154,6 +156,7 @@ class Memories:
             sleep=self._sleep,
             clock=self._clock,
             now=self._now(),
+            max_attempts=max_attempts,
         )
 
     def forget(

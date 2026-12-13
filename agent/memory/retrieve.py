@@ -20,7 +20,7 @@ from datetime import datetime
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from agent.llm import ModelCallRecord
+from agent.llm import MAX_ATTEMPTS, ModelCallRecord
 from agent.memory import store
 from agent.memory.embeddings import Embedder, EmbeddingFailed
 from agent.memory.types import Memory, MemoryUnavailable
@@ -48,8 +48,10 @@ def recall(
     sleep: Callable[[float], None],
     clock: Callable[[], float],
     now: datetime,
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> list[Memory]:
-    """The customer's `limit` best active memories for `query`, best first.
+    """The customer's `limit` best active memories for `query`, best first. The query's
+    embedding is tried at most `max_attempts` times.
 
     A customer with no active memory costs one cheap query and no embedding call. A blank
     query has nothing to compare, so the newest memories are returned. Raises
@@ -65,7 +67,9 @@ def recall(
                 return []
             if not query.strip():
                 return store.list_active(session, customer_id)[:limit]
-        [vector] = embedder.embed([query[:MAX_QUERY_CHARS]], on_call, sleep, clock)
+        [vector] = embedder.embed(
+            [query[:MAX_QUERY_CHARS]], on_call, sleep, clock, max_attempts=max_attempts
+        )
         with sessions.begin() as session:
             pool = store.candidates(session, customer_id, vector, CANDIDATE_POOL)
     except EmbeddingFailed as error:

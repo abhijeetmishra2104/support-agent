@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from agent.llm import (
+    MAX_ATTEMPTS,
     EmbeddingClient,
     EmbeddingResponse,
     ModelCallRecord,
@@ -45,8 +46,11 @@ class Embedder:
         on_call: Callable[[ModelCallRecord], None],
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.perf_counter,
+        *,
+        max_attempts: int = MAX_ATTEMPTS,
     ) -> list[list[float]]:
-        """One vector per text, in order. Every attempt is passed to `on_call`.
+        """One vector per text, in order. Every attempt is passed to `on_call`; each batch
+        is tried at most `max_attempts` times (agent.llm keeps it within 1..MAX_ATTEMPTS).
 
         Raises EmbeddingFailed when the model is unavailable, the client fails in any
         other way ("unexpected"), or its answer has the wrong shape. Empty texts are
@@ -57,7 +61,7 @@ class Embedder:
         vectors: list[list[float]] = []
         for start in range(0, len(texts), MAX_BATCH):
             batch = texts[start : start + MAX_BATCH]
-            vectors.extend(self._embed_batch(batch, on_call, sleep, clock))
+            vectors.extend(self._embed_batch(batch, on_call, sleep, clock, max_attempts))
         return vectors
 
     def _embed_batch(
@@ -66,9 +70,12 @@ class Embedder:
         on_call: Callable[[ModelCallRecord], None],
         sleep: Callable[[float], None],
         clock: Callable[[], float],
+        max_attempts: int,
     ) -> list[list[float]]:
         try:
-            response = embed_with_retries(self._client, texts, on_call, sleep, clock)
+            response = embed_with_retries(
+                self._client, texts, on_call, sleep, clock, max_attempts=max_attempts
+            )
         except ModelUnavailable as error:
             # The reason is the error class name chosen in agent.llm, never request text.
             raise EmbeddingFailed("unavailable") from error
