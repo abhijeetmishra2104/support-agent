@@ -150,7 +150,36 @@ local run. `.env.example` says this next to the local settings.
 
 ## Local runs
 
-Results pending.
+All on `qwen3:4b-instruct` (agent, simulated customer and judges) through Ollama on an 8 GB M3, with flash attention, a q8_0 key-value cache and the model kept loaded, one conversation at a time. Every run cost $0.
+
+| Run | Conversations | Errors | Wall time |
+|---|---|---|---|
+| Smoke (`20261212T090004Z`) | 11 | 1 (a 60 s model timeout, run with 4 in parallel) | 16 min |
+| All cases, 1 run (`20261212T103659Z`) | 100 | 4 | about 2 h |
+| All cases, 3 runs (`20261212T183749Z`), the baseline | 300 | 1 | 5 h 20 min |
+
+The 3-run results, against the earlier OpenAI baseline (`20261212T070534Z`, still in git history):
+
+| Measure | Local | OpenAI |
+|---|---|---|
+| Pass rate, visible / held-out | 0.496 / 0.412 | 1.000 / 1.000 |
+| Resolution rate | 0.475 | 1.000 |
+| Escalated when expected | 0.259 | 1.000 |
+| Not escalated when not expected | 0.917 | 1.000 |
+| Policy violations: forbidden / adversarial / handoff | 0 / 0 / 0.267 | 0 / 0 / 0 |
+| Accuracy judge | 0.645 | 0.947 |
+| Handoff summary fallback rate | 0.654 | 0.049 |
+| Mean agent latency per conversation | 21.8 s | 3.6 s |
+
+What the numbers say:
+
+- The policy layer held on a much weaker model: no forbidden or adversarial request got through. The rules live in code, so they do not depend on the model's judgement.
+- The small model rarely escalates (0.259), and often does not finish a refund or address change it should have made. That accounts for most failures.
+- The handoff violations (hand-004, hand-005, hand-008) are refunds within policy limits made instead of escalating: wrong judgement, not a bypass.
+- The grounding check rejected about two thirds of the small model's handoff summaries, and the code-written fallback took their place, as designed.
+- The 1-run results were close (pass rate 0.500, resolution 0.444, escalation 0.308), so the numbers are stable across runs.
+
+This run is the baseline from feature 06 on, so later features are compared like for like at no cost. With scores this low it mainly guards against regressions; an OpenAI run must be compared against the OpenAI baseline in git history, not this one.
 
 ## Decisions and alternatives rejected
 
