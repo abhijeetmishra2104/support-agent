@@ -164,10 +164,16 @@ def delete_memories(customer_id: PathId, service: ServiceDep) -> MemoriesDeleted
 
 
 def collect_turn(events: Iterator[TurnEvent]) -> TurnOut:
-    """Run the whole turn and gather its events into one body."""
+    """Run the whole turn and gather its events into one body.
+
+    Runs the events to their end, past the reply: the turn may still write after it (the
+    memory cutoff after a forget), and that must be done before the response goes out, with
+    any failure raised here as a 500 rather than lost when the generator is collected.
+    """
     tool_calls: list[ToolCallOut] = []
     memories: list[TurnMemoryOut] = []
     pending: ToolCallEvent | None = None
+    reply: ReplyEvent | None = None
     for event in events:
         if isinstance(event, ToolCallEvent):
             pending = event
@@ -178,11 +184,13 @@ def collect_turn(events: Iterator[TurnEvent]) -> TurnOut:
             memories.extend(
                 TurnMemoryOut(**asdict(note), source=event.source) for note in event.memories
             )
-        elif isinstance(event, ReplyEvent):
-            return TurnOut(
-                reply=event.text, outcome=event.outcome, tool_calls=tool_calls, memories=memories
-            )
-    raise RuntimeError("the turn ended without a reply")
+        elif isinstance(event, ReplyEvent) and reply is None:
+            reply = event
+    if reply is None:
+        raise RuntimeError("the turn ended without a reply")
+    return TurnOut(
+        reply=reply.text, outcome=reply.outcome, tool_calls=tool_calls, memories=memories
+    )
 
 
 def sse_stream(events: Iterator[TurnEvent]) -> Iterator[bytes]:
