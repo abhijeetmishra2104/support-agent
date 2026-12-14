@@ -56,9 +56,7 @@ def get_order(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
 LIST_ORDERS = Tool(
     name="list_orders",
     description=(
-        "List the signed-in customer's orders, newest first: id, status, dates and totals. "
-        "Takes no arguments. Use it to find an order when the customer does not give a "
-        "number, for example 'my latest order'."
+        "List the signed-in customer's orders, newest first: id, status, dates and totals."
     ),
     parameters=no_parameters(),
     handler=list_orders,

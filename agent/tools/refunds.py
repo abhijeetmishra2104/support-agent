@@ -141,10 +141,9 @@ CREATE_REFUND = Tool(
     name="create_refund",
     description=(
         "Refund part or all of one of the signed-in customer's orders. The store policy is "
-        "checked first. The result's decision is Allowed (the refund was made), Denied (the "
-        "refund is not possible) or MustEscalate (only a human can approve it); the message "
-        "gives the reason. Returns invalid_amount if amount_cents is not a whole number of "
-        "cents above zero, and order_not_found if the customer has no order with that number."
+        "checked first; the result's decision is Allowed, Denied or MustEscalate, and the "
+        "message gives the reason. Returns order_not_found if the customer has no order "
+        "with that number."
     ),
     parameters={
         "type": "object",
