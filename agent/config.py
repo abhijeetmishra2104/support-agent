@@ -26,6 +26,7 @@ _PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.int
 # The host part of a web origin after lower-casing: a name or a bracketed IPv6 address and
 # an optional port. Anything else (userinfo, spaces, an empty port) is refused.
 _ORIGIN_NETLOC = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class ConfigError(Exception):
@@ -118,7 +119,8 @@ def check_reasoning_effort(value: str | None) -> str | None:
 
 def check_web_origin(value: str | None) -> str | None:
     """WEB_ORIGIN as CORS should compare it: None when unset or blank, otherwise
-    `scheme://host[:port]` with the host lower-cased and one trailing slash dropped.
+    `scheme://host[:port]` with the host lower-cased, one trailing slash dropped, the port
+    without leading zeros and left out when it is the scheme's default.
 
     The store has its own copy with the same rules: the agent may not import the backend.
     Raises ConfigError for anything but one exact http or https origin, so a wildcard, a
@@ -147,12 +149,20 @@ def _normalise_origin(origin: str) -> str | None:
         port_in_range = parts.port != 0
     except ValueError:
         return None
-    netloc = parts.netloc.lower()
+    netloc = _ORIGIN_NETLOC.fullmatch(parts.netloc.lower())
     if (
-        not port_in_range
+        netloc is None
+        or not port_in_range
         or parts.scheme not in ("http", "https")
         or parts.path not in ("", "/")
-        or not _ORIGIN_NETLOC.fullmatch(netloc)
     ):
         return None
-    return f"{parts.scheme}://{netloc}"
+    host, port = netloc.group(1), netloc.group(2)
+    if port is None:
+        return f"{parts.scheme}://{host}"
+    # The browser's Origin header spells the port without leading zeros and leaves out the
+    # scheme's default port, and CORS compares the strings exactly, so the setting must too.
+    number = int(port[1:])
+    if number == _DEFAULT_PORTS[parts.scheme]:
+        return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{host}:{number}"
