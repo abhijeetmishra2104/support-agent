@@ -775,18 +775,25 @@ def test_the_baseline_keeps_the_memory_metrics(
 
 # Plan decision 6: recall accuracy and the stale rate were reported only in the first
 # measurement; once the baseline has them, a fall (recall) or rise (stale) beyond
-# `--margin` is a regression.
-@pytest.mark.parametrize(
-    ("replies", "regressed_metric"),
+# `--margin` is a regression, but only when the run and the baseline each have at least
+# 20 conversations behind the metric (decision of 2026-12-15). One run of the memory
+# subset has 12 recall and 8 stale conversations; three runs have 36 and 24.
+MEMORY_GATE_N = 20
+MEMORY_THRICE = ["--subset", "memory", "--yes", "--parallel", "1", "--runs", str(FULL_RUNS)]
+WORSE_MEMORY = pytest.mark.parametrize(
+    ("replies", "metric"),
     [({}, "memory.recall_accuracy"), (_stale(STALE), "memory.stale_rate")],
     ids=["recall-falls", "stale-rises"],
 )
-def test_a_worse_memory_run_regresses_against_a_baseline_with_memory_metrics(
+
+
+@WORSE_MEMORY
+def test_a_worse_memory_run_on_too_few_conversations_is_reported_but_not_gated(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     replies: Mapping[int, str],
-    regressed_metric: str,
+    metric: str,
 ) -> None:
     remembering = _remembering(MEMORY_CASES)
     baseline = _baseline_from_a_run(
@@ -796,8 +803,35 @@ def test_a_worse_memory_run_regresses_against_a_baseline_with_memory_metrics(
 
     code, output = _run(MEMORY_ONCE, capsys)
 
+    compared = worse.summary()["compared_metrics"][metric]
+    assert 0 < compared["n"] < MEMORY_GATE_N
+    assert compared["baseline"] is not None
+    assert compared["diff"] is not None and compared["diff"] != 0
+    assert f"{compared['diff']:+.3f}" in _metric_line(output, metric)
+    assert not any(metric in r for r in worse.summary()["regressions"])
+    assert code == 0, output
+
+
+@WORSE_MEMORY
+def test_a_worse_memory_run_on_enough_conversations_regresses_against_its_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    replies: Mapping[int, str],
+    metric: str,
+) -> None:
+    remembering = _remembering(MEMORY_CASES)
+    baseline = _baseline_from_a_run(
+        monkeypatch, tmp_path, capsys, MEMORY_THRICE, remembered_replies=remembering
+    )
+    worse = _install_with_baseline(monkeypatch, tmp_path, baseline, remembered_replies=replies)
+
+    code, output = _run(MEMORY_THRICE, capsys)
+
+    assert baseline["metrics"][metric]["n"] >= MEMORY_GATE_N
+    assert worse.summary()["compared_metrics"][metric]["n"] >= MEMORY_GATE_N
     assert code == 1, output
-    assert any(regressed_metric in r for r in worse.summary()["regressions"])
+    assert any(metric in r for r in worse.summary()["regressions"])
 
 
 def test_a_rerun_against_its_own_memory_baseline_is_not_a_regression(
