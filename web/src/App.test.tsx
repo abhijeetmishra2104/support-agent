@@ -1,14 +1,21 @@
 // AC1: one app, three views behind a top bar, switched by hash.
 
 import { screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ticket } from "./api/types.ts";
 import {
+  CUSTOMER_ID,
+  OTHER_CUSTOMER_ID,
   createFakeApi,
   findAlert,
   jsonResponse,
+  mainRegion,
+  memory,
+  memoryList,
   renderApp,
+  selectCustomer,
   selectView,
+  startConversation,
   ticketSummary,
   type FakeApi,
 } from "./test/fixtures.ts";
@@ -113,5 +120,78 @@ describe("a view that fails while rendering", () => {
     expect(screen.getByRole("button", { name: /new conversation/i })).toBeTruthy();
     await selectView(user, "Memory");
     expect(within(tabs()).getByRole("button", { name: "Memory" }).getAttribute("aria-current")).toBe("page");
+  });
+});
+
+describe("the view error boundary", () => {
+  // The boundary's own message, not a view's: proves the boundary caught the failure.
+  const BOUNDARY_MESSAGE = /This view could not be shown/;
+  const MEMORIES = `/customers/${CUSTOMER_ID}/memories`;
+  const GOOD = memory(5, { text: "Prefers email updates over phone calls" });
+
+  /** A memory whose text came back as an object, as an agent at a different version
+   * might send: the Memory view renders the text as a React child, which throws. */
+  const MALFORMED = memory(6, { text: { en: "Prefers email" } as unknown as string });
+
+  beforeEach(() => {
+    // React and the boundary log the caught error; keep the test output readable.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    api.json("GET", "agent", MEMORIES, memoryList(CUSTOMER_ID, [MALFORMED]));
+  });
+
+  function boundaryAlert(): HTMLElement | undefined {
+    return within(mainRegion())
+      .queryAllByRole("alert")
+      .find((el) => BOUNDARY_MESSAGE.test(el.textContent));
+  }
+
+  it("catches a view that throws on a malformed response and keeps the top bar", async () => {
+    renderApp("#/memory");
+    await findAlert(mainRegion(), BOUNDARY_MESSAGE);
+
+    expect(within(tabs()).getByRole("button", { name: "Memory" }).getAttribute("aria-current")).toBe("page");
+    for (const name of ["Chat", "Console", "Memory"]) {
+      expect(within(tabs()).getByRole("button", { name })).toBeTruthy();
+    }
+    expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
+  });
+
+  it("clears the alert when another view is picked, and that view works", async () => {
+    const { user } = renderApp("#/memory");
+    await findAlert(mainRegion(), BOUNDARY_MESSAGE);
+
+    await selectView(user, "Chat");
+    expect(boundaryAlert()).toBeUndefined();
+    const box = await startConversation(user);
+    expect(box.disabled).toBe(false);
+  });
+
+  it("renders the view normally when it is picked again with a good response", async () => {
+    const { user } = renderApp("#/memory");
+    await findAlert(mainRegion(), BOUNDARY_MESSAGE);
+
+    await selectView(user, "Chat");
+    api.json("GET", "agent", MEMORIES, memoryList(CUSTOMER_ID, [GOOD]));
+    await selectView(user, "Memory");
+
+    expect(await screen.findByText(GOOD.text)).toBeTruthy();
+    expect(boundaryAlert()).toBeUndefined();
+  });
+
+  it("renders the view normally when another customer is picked", async () => {
+    api.json(
+      "GET",
+      "agent",
+      `/customers/${OTHER_CUSTOMER_ID}/memories`,
+      memoryList(OTHER_CUSTOMER_ID, [memory(9, { text: "Grace's own note" })]),
+    );
+    const { user } = renderApp("#/memory");
+    await findAlert(mainRegion(), BOUNDARY_MESSAGE);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+
+    expect(await screen.findByText("Grace's own note")).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Memory" })).toBeTruthy();
+    expect(boundaryAlert()).toBeUndefined();
   });
 });
