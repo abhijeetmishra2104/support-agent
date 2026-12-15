@@ -144,11 +144,18 @@ function applyEvent(state: SessionState, event: TurnStreamEvent, turnIndex: numb
  * view, so the thread survives a visit to the Console (where a person may answer the
  * ticket) and keeps polling for that answer meanwhile.
  *
- * When the customer changes, the state is replaced and the in-flight request is aborted;
- * a response that still arrives is dropped by the `signal.aborted` checks.
+ * When the customer changes, the stored state is discarded and the in-flight request is
+ * aborted in the same commit, so coming back to a customer is a fresh start and nothing is
+ * left streaming. A response that still arrives is dropped by the `signal.aborted` checks.
  */
 export function useChatSession(customerId: number): ChatSession {
   const [stored, setStored] = useState<SessionState>(() => initialState(customerId));
+  // Reset while rendering rather than in an effect: React re-renders before committing, so
+  // the reset lands in the same commit as the effect cleanup below that aborts the
+  // controller. Merely hiding the old state would bring it back on returning to the customer.
+  if (stored.customerId !== customerId) {
+    setStored(initialState(customerId));
+  }
   const state = stored.customerId === customerId ? stored : initialState(customerId);
   // One controller per conversation: replaced by New conversation, aborted when the
   // customer changes or the app unmounts.
