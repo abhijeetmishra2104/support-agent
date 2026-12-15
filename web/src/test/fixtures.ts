@@ -622,6 +622,20 @@ export async function startConversation(user: UserEvent): Promise<HTMLTextAreaEl
   return box;
 }
 
+/** Picks `customerId` in the top bar's customer picker, once the store's list has loaded. */
+export async function selectCustomer(user: UserEvent, customerId: number): Promise<void> {
+  const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: /customer/i });
+  await waitFor(() => expect(picker.querySelectorAll("option").length).toBeGreaterThan(1));
+  await user.selectOptions(picker, String(customerId));
+  await waitFor(() => expect(picker.value).toBe(String(customerId)));
+}
+
+/** Presses one of the top bar's view tabs. */
+export async function selectView(user: UserEvent, name: "Chat" | "Console" | "Memory"): Promise<void> {
+  await user.click(within(screen.getByRole("navigation", { name: /views/i })).getByRole("button", { name }));
+  await screen.findByRole("heading", { level: 1, name });
+}
+
 /** Types `text` into the composer and presses Send. */
 export async function sendMessage(user: UserEvent, text: string): Promise<void> {
   const box = composer();

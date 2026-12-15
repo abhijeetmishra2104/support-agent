@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate } from "../../lib/time.ts";
 import {
   CONVERSATION_ID,
+  CUSTOMER_ID,
   OTHER_CUSTOMER_ID,
   REFUND_REASON,
   type FakeApi,
@@ -30,6 +31,8 @@ import {
   memoryList,
   queryStatus,
   renderApp,
+  selectCustomer,
+  selectView,
   sendMessage,
   sseEvent,
   sseResponse,
@@ -522,5 +525,226 @@ describe("failures", () => {
     });
     expect(screen.queryByText(LATE_TEXT)).toBeNull();
     expect(screen.queryByText(QUESTION)).toBeNull();
+  });
+});
+
+describe("switching customer and back", () => {
+  const SECOND_QUESTION = "Can you change the address on order 1003?";
+  const SECOND_ANSWER = "I have updated the address on order 1003.";
+
+  function secondTurnTranscript(): ReturnType<typeof transcript> {
+    return transcript([userEntry(SECOND_QUESTION), assistantEntry(SECOND_ANSWER)]);
+  }
+
+  function secondTurnStream(): string {
+    return sseEvent("reply", { text: SECOND_ANSWER, outcome: "answered" });
+  }
+
+  /** The start state: no conversation on screen, only New conversation to press. */
+  async function expectFreshStart(): Promise<void> {
+    await waitFor(() => expect(composer().disabled).toBe(true));
+    expect(screen.queryByText(new RegExp(`Conversation #${CONVERSATION_ID}\\b`))).toBeNull();
+    expect(screen.queryByRole("button", { name: /end conversation/i })).toBeNull();
+    const newConversation = screen.getByRole<HTMLButtonElement>("button", { name: /new conversation/i });
+    expect(newConversation.disabled).toBe(false);
+  }
+
+  it("shows a fresh start, not the old conversation, on returning to the first customer", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
+    await selectCustomer(user, CUSTOMER_ID);
+
+    await expectFreshStart();
+    expect(screen.queryByText(QUESTION)).toBeNull();
+    expect(screen.queryByText(ANSWER)).toBeNull();
+  });
+
+  it("does not end the old conversation when the customer changes", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await selectCustomer(user, CUSTOMER_ID);
+    await expectFreshStart();
+    expect(api.callsTo("POST", "agent", END)).toHaveLength(0);
+  });
+
+  it("can start and use a new conversation after returning to the first customer", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await selectCustomer(user, CUSTOMER_ID);
+    await expectFreshStart();
+
+    api.on("POST", "agent", MESSAGES, () => sseResponse(secondTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, secondTurnTranscript());
+    const starts = api.callsTo("POST", "agent", "/conversations").length;
+    await startConversation(user);
+    expect(api.callsTo("POST", "agent", "/conversations")).toHaveLength(starts + 1);
+    await sendMessage(user, SECOND_QUESTION);
+
+    expect(await screen.findByText(SECOND_ANSWER)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", MESSAGES).at(-1)?.body).toEqual({ content: SECOND_QUESTION });
+  });
+
+  it("leaves no turn stuck in progress after switching away mid-stream and back", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    await screen.findByText(/Checking get_order/);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)[0]?.signal?.aborted).toBe(true));
+    await selectCustomer(user, CUSTOMER_ID);
+
+    await expectFreshStart();
+    expect(screen.queryByText(QUESTION)).toBeNull();
+    expect(screen.queryByText(/Checking get_order/)).toBeNull();
+    expect(screen.queryByText(/Thinking/)).toBeNull();
+  });
+
+  it("sends again after switching away mid-stream, back, and starting a new conversation", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    await screen.findByText(/Checking get_order/);
+
+    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await selectCustomer(user, CUSTOMER_ID);
+    // A reply to the aborted request that still arrives must not show up anywhere.
+    stream.push(sseEvent("reply", { text: ANSWER, outcome: "answered" }));
+
+    api.on("POST", "agent", MESSAGES, () => sseResponse(secondTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, secondTurnTranscript());
+    await startConversation(user);
+    await sendMessage(user, SECOND_QUESTION);
+
+    expect(await screen.findByText(SECOND_ANSWER)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(2);
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    expect(screen.queryByText(/Thinking/)).toBeNull();
+  });
+});
+
+describe("switching views", () => {
+  const HUMAN_REPLY = "Hi, this is Sam from support. I have approved your refund.";
+
+  it("keeps the conversation and its messages after a visit to the Console", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+
+    await selectView(user, "Console");
+    expect(screen.queryByText(ANSWER)).toBeNull();
+    await selectView(user, "Chat");
+
+    expect(await screen.findByText(QUESTION)).toBeTruthy();
+    expect(screen.getByText(ANSWER)).toBeTruthy();
+    await findTrace("get_order");
+    expect(composer().disabled).toBe(false);
+    expect(api.callsTo("POST", "agent", "/conversations")).toHaveLength(1);
+  });
+
+  it("keeps the message being typed after a visit to the Console", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await user.click(composer());
+    await user.paste("Half-written message");
+
+    await selectView(user, "Console");
+    await selectView(user, "Chat");
+
+    expect(composer().value).toBe("Half-written message");
+  });
+
+  it("shows a human reply that arrived while the Console was open, labelled Support team", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const state = { body: escalatedTranscript() };
+    api.on("POST", "agent", MESSAGES, () => sseResponse(escalationStream()));
+    api.on("GET", "agent", TRANSCRIPT, () => jsonResponse(state.body));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    await findStatus(/Passed to a person: ticket #7/);
+
+    await selectView(user, "Console");
+    state.body = escalatedTranscript([humanEntry(HUMAN_REPLY, 7)]);
+    const before = api.callsTo("GET", "agent", TRANSCRIPT).length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_500);
+    });
+    // The poll ran while the Chat view was not on screen.
+    expect(api.callsTo("GET", "agent", TRANSCRIPT).length).toBeGreaterThan(before);
+    await selectView(user, "Chat");
+
+    const human = await screen.findByText(HUMAN_REPLY);
+    expect(bubbleWithLabel(human, "Support team").textContent).not.toContain(ESCALATION_REPLY);
+    expect(screen.getByText(REFUND_REQUEST)).toBeTruthy();
+  });
+});
+
+describe("a transcript reload that fails", () => {
+  const SECOND_QUESTION = "Is the refund on its way?";
+  const SECOND_ANSWER = "Yes, it is on its way.";
+
+  it("keeps both turns visible and shows the error when the next turn is sent", async () => {
+    const second = controlledStream();
+    let sends = 0;
+    api.on("POST", "agent", MESSAGES, (call) => {
+      sends += 1;
+      return sends === 1 ? sseResponse(orderTurnStream()) : second.handler(call);
+    });
+    api.error("GET", "agent", TRANSCRIPT, 503, "service_unavailable", "The agent is unavailable right now.");
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion());
+    expect(screen.getByText(QUESTION)).toBeTruthy();
+
+    await user.click(composer());
+    await user.paste(SECOND_QUESTION);
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: /^send$/i });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await user.click(send);
+    expect(await screen.findByText(SECOND_QUESTION)).toBeTruthy();
+    // The second turn is in flight: the first must still be on screen, not replaced.
+    expect(screen.getByText(QUESTION)).toBeTruthy();
+
+    second.push(sseEvent("reply", { text: SECOND_ANSWER, outcome: "answered" }));
+    second.close();
+    expect(await screen.findByText(SECOND_ANSWER)).toBeTruthy();
+    await findAlert(mainRegion());
+    expect(screen.getByText(QUESTION)).toBeTruthy();
+    expect(screen.getByText(SECOND_QUESTION)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", MESSAGES).map((call) => call.body)).toEqual([
+      { content: QUESTION },
+      { content: SECOND_QUESTION },
+    ]);
   });
 });

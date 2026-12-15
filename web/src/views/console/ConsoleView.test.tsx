@@ -234,3 +234,112 @@ describe("ticket detail (AC4)", () => {
     await findAlert(mainRegion(), /Ticket 7 was not found/);
   });
 });
+
+describe("ticket transcript snapshots the store kept as sent", () => {
+  const SNAPSHOT_ASSISTANT = "Snapshot: passing you to a colleague";
+
+  function malformedTicket(): Ticket {
+    const transcript = [
+      { kind: "user", created_at: isoAgo(HOUR), text: SNAPSHOT_USER },
+      // The store keeps whatever JSON it was sent; these two do not match the documented shape.
+      { kind: "user", created_at: isoAgo(HOUR), text: {} },
+      { kind: "handoff", trigger: null },
+      { kind: "assistant", created_at: isoAgo(HOUR), text: SNAPSHOT_ASSISTANT },
+    ] as unknown as Ticket["transcript"];
+    return ticket(7, { reason: REASON, transcript });
+  }
+
+  it("keeps the app on screen when a snapshot entry has the wrong shape", async () => {
+    serveTicket(malformedTicket());
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    await waitFor(() => expect(allContaining(SNAPSHOT_ASSISTANT).length).toBeGreaterThan(0));
+    expect(screen.getByRole("navigation", { name: /views/i })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Console" })).toBeTruthy();
+  });
+
+  it("still shows the well-formed entries around a malformed one", async () => {
+    serveTicket(malformedTicket());
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    await waitFor(() => expect(allContaining(SNAPSHOT_USER, mainRegion()).length).toBeGreaterThan(0));
+    expect(allContaining(SNAPSHOT_ASSISTANT, mainRegion()).length).toBeGreaterThan(0);
+    expect(allContaining(HANDOFF.customer_goal, mainRegion()).length).toBeGreaterThan(0);
+    expect(mainRegion().textContent).not.toContain("[object Object]");
+    expect(mainRegion().textContent).not.toMatch(/\bnull\b/);
+  });
+
+  it("shows a handoff step without a ticket number, since the snapshot leaves it out", async () => {
+    const transcript = [
+      { kind: "user", created_at: isoAgo(HOUR), text: SNAPSHOT_USER },
+      { kind: "handoff", trigger: "model_requested", action: "created" },
+    ] as Ticket["transcript"];
+    serveTicket(ticket(7, { reason: REASON, transcript }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    await waitFor(() => expect(allContaining(SNAPSHOT_USER, mainRegion()).length).toBeGreaterThan(0));
+    const text = mainRegion().textContent;
+    expect(text).toMatch(/model[ _]requested/i);
+    expect(text).not.toContain("#?");
+    expect(text).not.toMatch(/#\s*undefined|ticket\s+undefined/i);
+    expect(text).not.toMatch(/#\s*null/i);
+  });
+});
+
+describe("polling a closed ticket", () => {
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it("stops re-reading the ticket once it has been closed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const body = ticket(7, { reason: REASON });
+    const closed: Ticket = { ...body, status: "closed", closed_at: isoAgo(0) };
+    let current: Ticket = body;
+    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON })]);
+    api.on("GET", "store", "/tickets/7", () => jsonResponse(current));
+    api.on("POST", "store", "/tickets/7/close", () => {
+      current = closed;
+      return jsonResponse(closed);
+    });
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await user.click(await screen.findByRole("button", { name: /close ticket/i }));
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/This ticket is closed/i));
+    await advance(100);
+
+    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    await advance(15_000);
+    expect(api.callsTo("GET", "store", "/tickets/7")).toHaveLength(reads);
+  });
+
+  it("does not keep re-reading a ticket that was already closed when opened", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serveTicket(ticket(7, { reason: REASON, status: "closed", closed_at: isoAgo(HOUR) }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/This ticket is closed/i));
+    await advance(100);
+
+    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    await advance(15_000);
+    expect(api.callsTo("GET", "store", "/tickets/7")).toHaveLength(reads);
+  });
+
+  it("keeps re-reading a ticket while it stays open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    serveTicket(ticket(7, { reason: REASON }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await screen.findByRole("button", { name: /close ticket/i });
+
+    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    await advance(15_000);
+    expect(api.callsTo("GET", "store", "/tickets/7").length).toBeGreaterThanOrEqual(reads + 2);
+  });
+});
