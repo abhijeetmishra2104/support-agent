@@ -157,7 +157,9 @@ async function send(service: Service, path: string, options: RequestOptions = {}
       service,
       null,
       "unreachable",
-      `The ${SERVICE_LABELS[service]} could not be reached. Check that it is running.`,
+      // A request the browser blocks for CORS fails the same way, so the hint names the
+      // origin both APIs allow by default (WEB_ORIGIN).
+      `The ${SERVICE_LABELS[service]} could not be reached. Check that it is running. If it keeps failing, open the app at http://localhost:5173.`,
     );
   }
   if (!response.ok) {

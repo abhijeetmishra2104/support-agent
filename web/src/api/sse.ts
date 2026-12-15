@@ -52,7 +52,7 @@ export function createSseParser(
     let text = chunk;
     if (!started && text.length > 0) {
       started = true;
-      if (text.startsWith("﻿")) {
+      if (text.startsWith("\uFEFF")) {
         text = text.slice(1);
       }
     }
