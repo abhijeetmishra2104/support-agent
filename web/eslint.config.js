@@ -27,6 +27,24 @@ const HTML_INJECTION_BANS = [
     selector: "CallExpression[callee.object.name='document'][callee.property.name=/^write(ln)?$/]",
     message: "document.write is not allowed.",
   },
+  {
+    // Catches the prop built as an object and spread in: {...{ dangerouslySetInnerHTML }}.
+    selector: "Property[key.name='dangerouslySetInnerHTML']",
+    message: "Render text as text: dangerouslySetInnerHTML is not allowed.",
+  },
+  {
+    // A computed URL could carry javascript: or, for srcDoc, a whole page of markup.
+    selector: "JSXAttribute[name.name=/^(href|src|srcDoc|action|formAction)$/] > JSXExpressionContainer",
+    message: "Use a fixed string for URL and document attributes, not an expression.",
+  },
+  {
+    selector: "CallExpression[callee.property.name=/^(setHTMLUnsafe|createContextualFragment|parseFromString)$/]",
+    message: "Parsing strings as HTML is not allowed.",
+  },
+  {
+    selector: "NewExpression[callee.name='DOMParser']",
+    message: "DOMParser is not allowed: render text as text.",
+  },
 ];
 
 export default defineConfig([
