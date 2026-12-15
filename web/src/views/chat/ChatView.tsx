@@ -93,7 +93,13 @@ function ChatThread({ customerId, session }: { customerId: number; session: Chat
         <p className="note">The store could not be reached, so human replies may be missing.</p>
       )}
 
-      <MessageList items={items} traces={traces} memories={session.memories} pending={session.pending} />
+      <MessageList
+        items={items}
+        traces={traces}
+        memories={session.memories}
+        pending={session.pending}
+        unconfirmed={session.unconfirmed}
+      />
 
       {session.error !== null && <ErrorMessage message={session.error} />}
       {session.pollError !== null && <ErrorMessage message={session.pollError} />}

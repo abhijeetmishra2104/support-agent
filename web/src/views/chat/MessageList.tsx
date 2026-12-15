@@ -15,6 +15,8 @@ interface MessageListProps {
   traces: ReadonlyMap<number, Trace>;
   memories: ReadonlyMap<number, UsedMemory[]>;
   pending: PendingTurn | null;
+  /** Finished turns whose transcript could not be read: shown as streamed, no longer live. */
+  unconfirmed: readonly PendingTurn[];
 }
 
 const NO_MEMORIES: readonly UsedMemory[] = [];
@@ -24,13 +26,13 @@ const NO_MEMORIES: readonly UsedMemory[] = [];
  * trace of its turn. A turn that ended without a reply (an error) still shows its trace,
  * after the customer's message, so no tool call is hidden.
  */
-export function MessageList({ items, traces, memories, pending }: MessageListProps) {
+export function MessageList({ items, traces, memories, pending, unconfirmed }: MessageListProps) {
   const repliedTurns = new Set(
     items.filter((item) => item.kind === "assistant" && item.turnIndex !== null).map((item) => item.turnIndex),
   );
   const memoriesFor = (turnIndex: number): readonly UsedMemory[] => memories.get(turnIndex) ?? NO_MEMORIES;
 
-  if (items.length === 0 && pending === null) {
+  if (items.length === 0 && pending === null && unconfirmed.length === 0) {
     return null;
   }
 
@@ -57,7 +59,10 @@ export function MessageList({ items, traces, memories, pending }: MessageListPro
           ),
         ];
       })}
-      {pending !== null && <PendingRows pending={pending} />}
+      {unconfirmed.map((turn) => (
+        <PendingRows key={`unconfirmed-${turn.turnIndex}`} pending={turn} live={false} />
+      ))}
+      {pending !== null && <PendingRows pending={pending} live />}
     </ol>
   );
 }
@@ -90,19 +95,22 @@ function stepText(step: LiveStep): string {
 }
 
 /** The turn in flight: the message at once, each tool step as it starts and ends, then the
- * reply. The full trace replaces this when the transcript is read. */
-function PendingRows({ pending }: { pending: PendingTurn }) {
+ * reply. The full trace replaces this when the transcript is read. A finished turn whose
+ * transcript could not be read (`live` false) keeps the same rows, without the live status. */
+function PendingRows({ pending, live }: { pending: PendingTurn; live: boolean }) {
   return (
     <>
       <Bubble kind="user" text={pending.text} />
-      <li className="live-steps">
-        <ul role="status" aria-label="Agent progress">
-          {pending.steps.map((step, index) => (
-            <li key={`${step.callId}-${index}`}>{stepText(step)}</li>
-          ))}
-          {pending.reply === null && pending.steps.every((step) => step.done) && <li>Thinking…</li>}
-        </ul>
-      </li>
+      {(live || pending.steps.length > 0) && (
+        <li className="live-steps">
+          <ul role={live ? "status" : undefined} aria-label={live ? "Agent progress" : "Tools used"}>
+            {pending.steps.map((step, index) => (
+              <li key={`${step.callId}-${index}`}>{stepText(step)}</li>
+            ))}
+            {live && pending.reply === null && pending.steps.every((step) => step.done) && <li>Thinking…</li>}
+          </ul>
+        </li>
+      )}
       {pending.reply !== null && <Bubble kind="assistant" text={pending.reply} />}
     </>
   );

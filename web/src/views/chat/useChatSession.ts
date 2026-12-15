@@ -39,6 +39,9 @@ interface SessionState {
   starting: boolean;
   transcript: Transcript | null;
   pending: PendingTurn | null;
+  /** Finished turns whose transcript could not be re-read. Kept on screen, in order, until a
+   * transcript is read, so a failed reload never lets the next turn replace one. */
+  unconfirmed: PendingTurn[];
   /** True from sending a message until its transcript has been read. */
   streaming: boolean;
   /** Memories reported by the stream, per turn. Only the stream says which notes a turn
@@ -62,6 +65,7 @@ function initialState(customerId: number): SessionState {
     starting: false,
     transcript: null,
     pending: null,
+    unconfirmed: [],
     streaming: false,
     memories: new Map(),
     error: null,
@@ -201,12 +205,14 @@ export function useChatSession(customerId: number): ChatSession {
       try {
         const transcript = await agentApi.getTranscript(conversationId);
         if (!signal.aborted) {
-          update((previous) => ({ ...previous, transcript, pending: null }));
+          update((previous) => ({ ...previous, transcript, pending: null, unconfirmed: [] }));
         }
       } catch (error: unknown) {
         if (!signal.aborted) {
           update((previous) => ({
             ...previous,
+            pending: null,
+            unconfirmed: previous.pending === null ? previous.unconfirmed : [...previous.unconfirmed, previous.pending],
             error: previous.error ?? `The trace could not be loaded. ${errorMessage(error)}`,
           }));
         }
@@ -215,7 +221,7 @@ export function useChatSession(customerId: number): ChatSession {
     [update],
   );
 
-  const { conversation, transcript, draft } = state;
+  const { conversation, transcript, draft, unconfirmed } = state;
 
   const sendDraft = useCallback(async (): Promise<void> => {
     const signal = controllerRef.current?.signal;
@@ -223,7 +229,8 @@ export function useChatSession(customerId: number): ChatSession {
     if (conversation === null || signal === undefined || text === "") {
       return;
     }
-    const turnIndex = userMessageCount(transcript);
+    // Turns not yet read back are not in the transcript, but they did happen.
+    const turnIndex = userMessageCount(transcript) + unconfirmed.length;
     update((previous) => ({
       ...previous,
       draft: "",
@@ -274,7 +281,7 @@ export function useChatSession(customerId: number): ChatSession {
     if (!signal.aborted) {
       update((previous) => ({ ...previous, streaming: false, turnsFinished: previous.turnsFinished + 1 }));
     }
-  }, [conversation, transcript, draft, update, loadTranscript]);
+  }, [conversation, transcript, draft, unconfirmed, update, loadTranscript]);
 
   const setDraft = useCallback((next: string) => update((previous) => ({ ...previous, draft: next })), [update]);
 
@@ -314,7 +321,9 @@ export function useChatSession(customerId: number): ChatSession {
           // Not while a turn streams: the transcript would already hold the pending message
           // and show it twice. The turn reloads the transcript when it ends.
           update((previous) =>
-            previous.streaming ? previous : { ...previous, transcript: next, pending: null, pollError: null },
+            previous.streaming
+              ? previous
+              : { ...previous, transcript: next, pending: null, unconfirmed: [], pollError: null },
           );
         }
       } catch (error: unknown) {
