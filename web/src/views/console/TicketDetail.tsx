@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, errorMessage, storeApi } from "../../api/client.ts";
-import type { Ticket, TicketTranscriptEntry } from "../../api/types.ts";
+import type { Ticket } from "../../api/types.ts";
 import { ErrorMessage, Loading } from "../../components/Status.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
 import { prettyJson } from "../../lib/format.ts";
+import { asList, asNumber, asText, isRecord } from "../../lib/guards.ts";
 import { formatAge, formatDateTime } from "../../lib/time.ts";
 import { parseToolOutput } from "../../lib/turns.ts";
 import { HandoffSummary } from "./HandoffSummary.tsx";
@@ -20,6 +21,13 @@ interface TicketDetailProps {
 interface Override {
   ticket: Ticket;
   basedOn: Ticket | undefined;
+}
+
+/** True when the body lacks a part every ticket has: a store at another version, say. The
+ * parts that are there are still shown. */
+function isIncomplete(ticket: Ticket): boolean {
+  const parts: unknown[] = [ticket.transcript, ticket.replies, ticket.notes];
+  return parts.some((part) => !Array.isArray(part)) || ticket.handoff === undefined;
 }
 
 function updatedTime(ticket: Ticket): number {
@@ -104,6 +112,9 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
       {ticket !== undefined && (
         <>
           <TicketFacts ticket={ticket} />
+          {isIncomplete(ticket) && (
+            <ErrorMessage message="Part of this ticket came back in an unexpected shape, so some sections may be missing." />
+          )}
           <HandoffSummary handoff={ticket.handoff} summary={ticket.summary} />
           <TicketTranscript entries={ticket.transcript} />
           <TicketReplies ticket={ticket} />
@@ -169,8 +180,9 @@ const ENTRY_LABELS: Record<string, string> = {
 };
 
 /** The conversation as it was when the ticket was opened or last noted. */
-function TicketTranscript({ entries }: { entries: TicketTranscriptEntry[] }) {
+function TicketTranscript({ entries: raw }: { entries: unknown }) {
   const headingId = useId();
+  const entries = asList(raw);
   return (
     <section className="ticket-transcript" aria-labelledby={headingId}>
       <h3 id={headingId} className="small-heading">
@@ -189,38 +201,51 @@ function TicketTranscript({ entries }: { entries: TicketTranscriptEntry[] }) {
   );
 }
 
-function TranscriptRow({ entry }: { entry: TicketTranscriptEntry }) {
-  switch (entry.kind) {
-    case "omitted":
+/** One snapshot entry. Every field is checked before use: an entry of the wrong shape shows
+ * a placeholder or is skipped, and never takes the view down. */
+function TranscriptRow({ entry }: { entry: unknown }) {
+  if (!isRecord(entry)) {
+    return null;
+  }
+  const kind = asText(entry.kind);
+  switch (kind) {
+    case "omitted": {
+      const count = asNumber(entry.count);
       return (
-        <li className="transcript-omitted">
-          Older steps omitted from this snapshot: {entry.count ?? "some"}.
-        </li>
+        <li className="transcript-omitted">Older steps omitted from this snapshot: {count ?? "some"}.</li>
       );
+    }
     case "user":
     case "assistant":
-    case "human":
+    case "human": {
+      const text = asText(entry.text);
       return (
-        <li className={`transcript-entry transcript-${entry.kind}`}>
-          <p className="message-label">{ENTRY_LABELS[entry.kind]}</p>
-          <p className="message-text">{entry.text ?? ""}</p>
+        <li className={`transcript-entry transcript-${kind}`}>
+          <p className="message-label">{ENTRY_LABELS[kind]}</p>
+          {text === null ? (
+            <p className="hint">This message is in an unexpected format and is not shown.</p>
+          ) : (
+            <p className="message-text">{text}</p>
+          )}
         </li>
       );
+    }
     case "tool_call":
       return (
         <li className="transcript-entry transcript-tool">
           <p className="message-label">
-            Tool call <code>{entry.tool_name ?? ""}</code>
+            Tool call <code>{asText(entry.tool_name) ?? ""}</code>
           </p>
-          <pre>{prettyJson(entry.arguments ?? "")}</pre>
+          <pre>{prettyJson(asText(entry.arguments) ?? "")}</pre>
         </li>
       );
     case "tool_result": {
-      const decision = parseToolOutput(entry.output ?? null).decision;
+      const output = asText(entry.output);
+      const decision = parseToolOutput(output).decision;
       return (
         <li className="transcript-entry transcript-tool">
           <p className="message-label">
-            Tool result <code>{entry.tool_name ?? ""}</code>
+            Tool result <code>{asText(entry.tool_name) ?? ""}</code>
             {decision !== null && (
               <>
                 {" "}
@@ -228,46 +253,73 @@ function TranscriptRow({ entry }: { entry: TicketTranscriptEntry }) {
               </>
             )}
           </p>
-          <pre>{prettyJson(entry.output ?? "")}</pre>
+          <pre>{prettyJson(output ?? "")}</pre>
         </li>
       );
     }
-    case "handoff":
+    case "handoff": {
+      const ticketId = asNumber(entry.ticket_id);
+      const trigger = asText(entry.trigger);
       return (
         <li className="transcript-entry transcript-handoff">
-          Escalated to ticket #{entry.ticket_id ?? "?"}
-          {entry.trigger !== undefined && <> ({entry.trigger.replace(/_/g, " ")})</>}
+          Escalated to ticket #{ticketId ?? "?"}
+          {trigger !== null && <> ({trigger.replace(/_/g, " ")})</>}
         </li>
       );
+    }
     default:
       // The store keeps whatever JSON it was sent; kinds this UI does not know are skipped.
       return null;
   }
 }
 
+interface Message {
+  key: string;
+  body: string;
+  createdAt: string | null;
+}
+
+/** Replies and notes with a readable body; any other entry is skipped. */
+function messages(raw: unknown, prefix: string): Message[] {
+  return asList(raw).flatMap((item, index) => {
+    if (!isRecord(item)) {
+      return [];
+    }
+    const body = asText(item.body);
+    const id = asNumber(item.id);
+    return body === null ? [] : [{ key: `${prefix}-${id ?? `at-${index}`}`, body, createdAt: asText(item.created_at) }];
+  });
+}
+
+function stamp(createdAt: string | null): string {
+  return createdAt === null ? "" : ` · ${formatDateTime(createdAt)}`;
+}
+
 function TicketReplies({ ticket }: { ticket: Ticket }) {
   const headingId = useId();
+  const replies = messages(ticket.replies, "reply");
+  const notes = messages(ticket.notes, "note");
   return (
     <section className="ticket-replies" aria-labelledby={headingId}>
       <h3 id={headingId} className="small-heading">
         Replies and notes
       </h3>
-      {ticket.replies.length === 0 && ticket.notes.length === 0 && <p className="hint">No replies or notes yet.</p>}
-      {ticket.replies.length > 0 && (
+      {replies.length === 0 && notes.length === 0 && <p className="hint">No replies or notes yet.</p>}
+      {replies.length > 0 && (
         <ol className="transcript-entries">
-          {ticket.replies.map((reply) => (
-            <li key={`reply-${reply.id}`} className="transcript-entry transcript-human">
-              <p className="message-label">Reply · {formatDateTime(reply.created_at)}</p>
+          {replies.map((reply) => (
+            <li key={reply.key} className="transcript-entry transcript-human">
+              <p className="message-label">Reply{stamp(reply.createdAt)}</p>
               <p className="message-text">{reply.body}</p>
             </li>
           ))}
         </ol>
       )}
-      {ticket.notes.length > 0 && (
+      {notes.length > 0 && (
         <ol className="transcript-entries">
-          {ticket.notes.map((note) => (
-            <li key={`note-${note.id}`} className="transcript-entry transcript-note">
-              <p className="message-label">Note from the agent · {formatDateTime(note.created_at)}</p>
+          {notes.map((note) => (
+            <li key={note.key} className="transcript-entry transcript-note">
+              <p className="message-label">Note from the agent{stamp(note.createdAt)}</p>
               <p className="message-text">{note.body}</p>
             </li>
           ))}

@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { CustomerPicker } from "./components/CustomerPicker.tsx";
 import { ServiceStatus } from "./components/ServiceStatus.tsx";
 import { TopBar } from "./components/TopBar.tsx";
+import { ViewErrorBoundary } from "./components/ViewErrorBoundary.tsx";
 import { useHashView, VIEWS, type View } from "./hooks/useHashView.ts";
 import { ChatView } from "./views/chat/ChatView.tsx";
 import { useChatSession } from "./views/chat/useChatSession.ts";
@@ -34,9 +35,11 @@ export function App() {
       </TopBar>
       <ServiceStatus />
       <main className="main">
-        {view === "chat" && <ChatView focusHeading={switched} customerId={customerId} session={chat} />}
-        {view === "console" && <ConsoleView focusHeading={switched} />}
-        {view === "memory" && <MemoryView focusHeading={switched} customerId={customerId} />}
+        <ViewErrorBoundary resetKey={`${view}-${customerId}`}>
+          {view === "chat" && <ChatView focusHeading={switched} customerId={customerId} session={chat} />}
+          {view === "console" && <ConsoleView focusHeading={switched} />}
+          {view === "memory" && <MemoryView focusHeading={switched} customerId={customerId} />}
+        </ViewErrorBoundary>
       </main>
     </div>
   );
