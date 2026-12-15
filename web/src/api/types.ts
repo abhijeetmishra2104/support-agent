@@ -245,7 +245,7 @@ export interface TicketTranscriptEntry {
   call_id?: string;
   arguments?: string;
   output?: string;
-  ticket_id?: number;
+  /** handoff: no ticket number, since the snapshot is taken before the ticket exists. */
   trigger?: EscalationTrigger;
   action?: "created" | "noted";
   /** omitted: how many older steps were cut. */

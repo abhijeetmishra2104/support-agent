@@ -258,12 +258,12 @@ function TranscriptRow({ entry }: { entry: unknown }) {
       );
     }
     case "handoff": {
-      const ticketId = asNumber(entry.ticket_id);
+      // The snapshot is taken before the ticket exists, so it carries no ticket number; the
+      // ticket is the one on screen. The trigger says why the agent handed off.
       const trigger = asText(entry.trigger);
       return (
         <li className="transcript-entry transcript-handoff">
-          Escalated to ticket #{ticketId ?? "?"}
-          {trigger !== null && <> ({trigger.replace(/_/g, " ")})</>}
+          Escalation{trigger !== null && <> ({trigger.replace(/_/g, " ")})</>}
         </li>
       );
     }
