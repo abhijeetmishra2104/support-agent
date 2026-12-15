@@ -33,6 +33,8 @@ export type EndState =
   | { phase: "failed"; message: string };
 
 interface SessionState {
+  /** The customer this state belongs to. State for another customer is never shown. */
+  customerId: number;
   conversation: Conversation | null;
   starting: boolean;
   transcript: Transcript | null;
@@ -47,26 +49,36 @@ interface SessionState {
   /** The conversation can take no more messages (ended here or by the server). */
   ended: boolean;
   end: EndState;
+  /** What is typed in the composer, kept here so it survives a switch to another view. */
+  draft: string;
+  /** Counts finished turns, so the orders panel knows to reload. */
+  turnsFinished: number;
 }
 
-const INITIAL: SessionState = {
-  conversation: null,
-  starting: false,
-  transcript: null,
-  pending: null,
-  streaming: false,
-  memories: new Map(),
-  error: null,
-  pollError: null,
-  ended: false,
-  end: { phase: "idle" },
-};
+function initialState(customerId: number): SessionState {
+  return {
+    customerId,
+    conversation: null,
+    starting: false,
+    transcript: null,
+    pending: null,
+    streaming: false,
+    memories: new Map(),
+    error: null,
+    pollError: null,
+    ended: false,
+    end: { phase: "idle" },
+    draft: "",
+    turnsFinished: 0,
+  };
+}
 
 export interface ChatSession extends SessionState {
   start: () => Promise<void>;
-  /** Resolves false when the agent refused the message before streaming (unreachable,
-   * conversation ended, invalid), so the caller can give the text back to the composer. */
-  send: (text: string) => Promise<boolean>;
+  /** Sends the draft. If the agent refuses it before streaming (unreachable, conversation
+   * ended, invalid), nothing was saved, so the text goes back into the composer. */
+  sendDraft: () => Promise<void>;
+  setDraft: (draft: string) => void;
   finish: () => Promise<void>;
 }
 
@@ -128,142 +140,157 @@ function applyEvent(state: SessionState, event: TurnStreamEvent, turnIndex: numb
 }
 
 /**
- * One chat with the agent for one customer. The component using it is keyed by customer,
- * so a customer change unmounts it: the in-flight request is aborted and any response that
- * still arrives is dropped by the `signal.aborted` checks.
+ * The chat with the agent for the selected customer. It lives in App rather than in the Chat
+ * view, so the thread survives a visit to the Console (where a person may answer the
+ * ticket) and keeps polling for that answer meanwhile.
+ *
+ * When the customer changes, the state is replaced and the in-flight request is aborted;
+ * a response that still arrives is dropped by the `signal.aborted` checks.
  */
-export function useChatSession(customerId: number, onTurnFinished: () => void): ChatSession {
-  const [state, setState] = useState<SessionState>(INITIAL);
-  // One controller per conversation: replaced by New conversation, aborted on unmount.
+export function useChatSession(customerId: number): ChatSession {
+  const [stored, setStored] = useState<SessionState>(() => initialState(customerId));
+  const state = stored.customerId === customerId ? stored : initialState(customerId);
+  // One controller per conversation: replaced by New conversation, aborted when the
+  // customer changes or the app unmounts.
   const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const ref = controllerRef;
-    return () => ref.current?.abort();
-  }, []);
+    return () => {
+      ref.current?.abort();
+      ref.current = null;
+    };
+  }, [customerId]);
 
-  const renew = useCallback((): AbortSignal => {
+  // Every update starts from this customer's state, so a leftover from the previous
+  // customer is never carried forward.
+  const update = useCallback(
+    (change: (previous: SessionState) => SessionState): void => {
+      setStored((previous) => change(previous.customerId === customerId ? previous : initialState(customerId)));
+    },
+    [customerId],
+  );
+
+  const start = useCallback(async (): Promise<void> => {
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
-    return controller.signal;
-  }, []);
-
-  const start = useCallback(async (): Promise<void> => {
-    const signal = renew();
-    setState({ ...INITIAL, memories: new Map(), starting: true });
+    const signal = controller.signal;
+    update((previous) => ({ ...initialState(customerId), draft: previous.draft, starting: true }));
     try {
       const conversation = await agentApi.startConversation(customerId);
       if (!signal.aborted) {
-        setState((previous) => ({ ...previous, conversation, starting: false }));
+        update((previous) => ({ ...previous, conversation, starting: false }));
       }
     } catch (error: unknown) {
       if (!signal.aborted) {
-        setState((previous) => ({ ...previous, starting: false, error: errorMessage(error) }));
+        update((previous) => ({ ...previous, starting: false, error: errorMessage(error) }));
       }
     }
-  }, [customerId, renew]);
+  }, [customerId, update]);
 
-  const loadTranscript = useCallback(async (conversationId: number, signal: AbortSignal): Promise<void> => {
-    try {
-      const transcript = await agentApi.getTranscript(conversationId);
-      if (!signal.aborted) {
-        setState((previous) => ({ ...previous, transcript, pending: null }));
-      }
-    } catch (error: unknown) {
-      if (!signal.aborted) {
-        setState((previous) => ({
-          ...previous,
-          error: previous.error ?? `The trace could not be loaded. ${errorMessage(error)}`,
-        }));
-      }
-    }
-  }, []);
-
-  const conversation = state.conversation;
-  const transcript = state.transcript;
-
-  const send = useCallback(
-    async (text: string): Promise<boolean> => {
-      const signal = controllerRef.current?.signal;
-      if (conversation === null || signal === undefined) {
-        return false;
-      }
-      const turnIndex = userMessageCount(transcript);
-      setState((previous) => ({
-        ...previous,
-        pending: { text, turnIndex, steps: [], reply: null },
-        streaming: true,
-        error: null,
-      }));
-
-      let failure: unknown = null;
+  const loadTranscript = useCallback(
+    async (conversationId: number, signal: AbortSignal): Promise<void> => {
       try {
-        await agentApi.streamMessage(
-          conversation.id,
-          text,
-          (event) => {
-            if (!signal.aborted) {
-              setState((previous) => applyEvent(previous, event, turnIndex));
-            }
-          },
-          signal,
-        );
-      } catch (error: unknown) {
-        if (signal.aborted) {
-          return true;
+        const transcript = await agentApi.getTranscript(conversationId);
+        if (!signal.aborted) {
+          update((previous) => ({ ...previous, transcript, pending: null }));
         }
-        failure = error;
+      } catch (error: unknown) {
+        if (!signal.aborted) {
+          update((previous) => ({
+            ...previous,
+            error: previous.error ?? `The trace could not be loaded. ${errorMessage(error)}`,
+          }));
+        }
       }
-
-      // An ApiError with a status other than 200 means the request was refused before any
-      // stream began, so nothing was saved: drop the pending turn.
-      if (failure instanceof ApiError && failure.status !== 200) {
-        const ended = failure.code === "conversation_ended";
-        setState((previous) => ({
-          ...previous,
-          pending: null,
-          streaming: false,
-          error: errorMessage(failure),
-          ended: previous.ended || ended,
-        }));
-        return false;
-      }
-      if (failure !== null) {
-        setState((previous) => ({ ...previous, error: errorMessage(failure) }));
-      }
-      // Reply, error event or a cut stream: the transcript holds what was actually saved,
-      // with each tool's full output, so the trace is built from it.
-      await loadTranscript(conversation.id, signal);
-      if (!signal.aborted) {
-        setState((previous) => ({ ...previous, streaming: false }));
-        onTurnFinished();
-      }
-      return true;
     },
-    [conversation, transcript, loadTranscript, onTurnFinished],
+    [update],
   );
+
+  const { conversation, transcript, draft } = state;
+
+  const sendDraft = useCallback(async (): Promise<void> => {
+    const signal = controllerRef.current?.signal;
+    const text = draft.trim();
+    if (conversation === null || signal === undefined || text === "") {
+      return;
+    }
+    const turnIndex = userMessageCount(transcript);
+    update((previous) => ({
+      ...previous,
+      draft: "",
+      pending: { text, turnIndex, steps: [], reply: null },
+      streaming: true,
+      error: null,
+    }));
+
+    let failure: unknown = null;
+    try {
+      await agentApi.streamMessage(
+        conversation.id,
+        text,
+        (event) => {
+          if (!signal.aborted) {
+            update((previous) => applyEvent(previous, event, turnIndex));
+          }
+        },
+        signal,
+      );
+    } catch (error: unknown) {
+      if (signal.aborted) {
+        return;
+      }
+      failure = error;
+    }
+
+    // An ApiError with a status other than 200 means the request was refused before any
+    // stream began, so nothing was saved: drop the pending turn and give the text back.
+    if (failure instanceof ApiError && failure.status !== 200) {
+      const ended = failure.code === "conversation_ended";
+      update((previous) => ({
+        ...previous,
+        pending: null,
+        streaming: false,
+        error: errorMessage(failure),
+        ended: previous.ended || ended,
+        draft: previous.draft === "" ? text : previous.draft,
+      }));
+      return;
+    }
+    if (failure !== null) {
+      update((previous) => ({ ...previous, error: errorMessage(failure) }));
+    }
+    // Reply, error event or a cut stream: the transcript holds what was actually saved,
+    // with each tool's full output, so the trace is built from it.
+    await loadTranscript(conversation.id, signal);
+    if (!signal.aborted) {
+      update((previous) => ({ ...previous, streaming: false, turnsFinished: previous.turnsFinished + 1 }));
+    }
+  }, [conversation, transcript, draft, update, loadTranscript]);
+
+  const setDraft = useCallback((next: string) => update((previous) => ({ ...previous, draft: next })), [update]);
 
   const finish = useCallback(async (): Promise<void> => {
     const signal = controllerRef.current?.signal;
     if (conversation === null || signal === undefined) {
       return;
     }
-    setState((previous) => ({ ...previous, end: { phase: "saving" } }));
+    update((previous) => ({ ...previous, end: { phase: "saving" } }));
     try {
       const result = await agentApi.endConversation(conversation.id);
       if (!signal.aborted) {
-        setState((previous) => ({ ...previous, ended: true, end: { phase: "done", result } }));
+        update((previous) => ({ ...previous, ended: true, end: { phase: "done", result } }));
       }
     } catch (error: unknown) {
       if (!signal.aborted) {
-        setState((previous) => ({ ...previous, end: { phase: "failed", message: errorMessage(error) } }));
+        update((previous) => ({ ...previous, end: { phase: "failed", message: errorMessage(error) } }));
       }
     }
-  }, [conversation]);
+  }, [conversation, update]);
 
   // While a ticket is open, re-read the transcript for human replies and for the ticket
-  // closing. Polling stops when the conversation is open again or the session goes away.
+  // closing. Polling stops when the conversation is open again or the customer changes.
   const conversationId = conversation?.id;
   const escalated = transcript?.status === "escalated";
   useEffect(() => {
@@ -279,13 +306,13 @@ export function useChatSession(customerId: number, onTurnFinished: () => void): 
         if (!controller.signal.aborted) {
           // Not while a turn streams: the transcript would already hold the pending message
           // and show it twice. The turn reloads the transcript when it ends.
-          setState((previous) =>
+          update((previous) =>
             previous.streaming ? previous : { ...previous, transcript: next, pending: null, pollError: null },
           );
         }
       } catch (error: unknown) {
         if (!controller.signal.aborted) {
-          setState((previous) => ({
+          update((previous) => ({
             ...previous,
             pollError: `Could not check for replies from the support team. ${errorMessage(error)}`,
           }));
@@ -301,7 +328,7 @@ export function useChatSession(customerId: number, onTurnFinished: () => void): 
       controller.abort();
       clearTimeout(timer);
     };
-  }, [conversationId, escalated]);
+  }, [conversationId, escalated, update]);
 
-  return { ...state, start, send, finish };
+  return { ...state, start, sendDraft, setDraft, finish };
 }

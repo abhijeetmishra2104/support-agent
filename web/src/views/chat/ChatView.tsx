@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { storeApi } from "../../api/client.ts";
 import { Empty, ErrorMessage, Loading } from "../../components/Status.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
@@ -10,64 +10,57 @@ import { EscalationBanner } from "./EscalationBanner.tsx";
 import { MessageList } from "./MessageList.tsx";
 import { OrdersPanel } from "./OrdersPanel.tsx";
 import { Suggestions } from "./Suggestions.tsx";
-import { useChatSession, type EndState } from "./useChatSession.ts";
+import type { ChatSession, EndState } from "./useChatSession.ts";
 
 interface ChatViewProps {
   focusHeading: boolean;
   customerId: number;
+  /** Owned by App, so the thread outlives this view. */
+  session: ChatSession;
 }
 
-export function ChatView({ focusHeading, customerId }: ChatViewProps) {
+export function ChatView({ focusHeading, customerId, session }: ChatViewProps) {
   // Orders are read once per customer and again after each turn, since a turn can refund
   // or change an order.
   const orders = usePolling(() => storeApi.listOrders(customerId), null, String(customerId));
+  const { refresh: refreshOrders } = orders;
+  const turnsFinished = session.turnsFinished;
+  const seenTurns = useRef(turnsFinished);
+  useEffect(() => {
+    // Only turns that finish while the view is open; on mount the first load is enough.
+    if (turnsFinished !== seenTurns.current) {
+      seenTurns.current = turnsFinished;
+      refreshOrders();
+    }
+  }, [turnsFinished, refreshOrders]);
+
   return (
     <section className="view" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading}>Chat</ViewHeading>
       <div className="chat-layout">
-        {/* Keyed by customer: a new customer gets a fresh thread, and the old one's
-            in-flight requests are aborted on unmount. */}
-        <ChatSession key={customerId} customerId={customerId} onTurnFinished={orders.refresh} />
+        <ChatThread customerId={customerId} session={session} />
         <OrdersPanel orders={orders} />
       </div>
     </section>
   );
 }
 
-interface ChatSessionProps {
-  customerId: number;
-  onTurnFinished: () => void;
-}
-
-function ChatSession({ customerId, onTurnFinished }: ChatSessionProps) {
-  const session = useChatSession(customerId, onTurnFinished);
-  const [draft, setDraft] = useState("");
+function ChatThread({ customerId, session }: { customerId: number; session: ChatSession }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const { conversation, transcript, streaming, ended, end } = session;
+  const { conversation, transcript, streaming, ended, end, draft, setDraft } = session;
   const active = conversation !== null && !ended;
   const { items, traces } = buildThread(transcript?.messages ?? []);
 
-  // Focus the composer once a conversation starts, so typing can begin straight away.
+  // Focus the composer when a conversation starts, so typing can begin straight away. Not
+  // on mount: coming back to this view, focus belongs to the heading.
   const conversationId = conversation?.id;
+  const focusedFor = useRef(conversationId);
   useEffect(() => {
-    if (conversationId !== undefined) {
+    if (conversationId !== undefined && conversationId !== focusedFor.current) {
       textareaRef.current?.focus();
     }
+    focusedFor.current = conversationId;
   }, [conversationId]);
-
-  const { send } = session;
-  const sendDraft = useCallback(async () => {
-    const text = draft.trim();
-    if (text === "") {
-      return;
-    }
-    setDraft("");
-    const accepted = await send(text);
-    if (!accepted) {
-      // Refused before it was saved: give the text back rather than lose it.
-      setDraft((current) => (current === "" ? text : current));
-    }
-  }, [draft, send]);
 
   return (
     <div className="chat-main">
@@ -118,7 +111,7 @@ function ChatSession({ customerId, onTurnFinished }: ChatSessionProps) {
       <Composer
         value={draft}
         onChange={setDraft}
-        onSend={() => void sendDraft()}
+        onSend={() => void session.sendDraft()}
         enabled={active}
         busy={streaming}
         textareaRef={textareaRef}
