@@ -773,16 +773,20 @@ def test_the_baseline_keeps_the_memory_metrics(
     assert {row["case_id"] for row in data["conversations"]} == {c.id for c in MEMORY_CASES}
 
 
+# Plan decision 6: recall accuracy and the stale rate were reported only in the first
+# measurement; once the baseline has them, a fall (recall) or rise (stale) beyond
+# `--margin` is a regression.
 @pytest.mark.parametrize(
-    "replies",
-    [{}, _stale(STALE)],
+    ("replies", "regressed_metric"),
+    [({}, "memory.recall_accuracy"), (_stale(STALE), "memory.stale_rate")],
     ids=["recall-falls", "stale-rises"],
 )
-def test_recall_and_stale_are_report_only_even_against_a_baseline_with_them(
+def test_a_worse_memory_run_regresses_against_a_baseline_with_memory_metrics(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     replies: Mapping[int, str],
+    regressed_metric: str,
 ) -> None:
     remembering = _remembering(MEMORY_CASES)
     baseline = _baseline_from_a_run(
@@ -792,8 +796,8 @@ def test_recall_and_stale_are_report_only_even_against_a_baseline_with_them(
 
     code, output = _run(MEMORY_ONCE, capsys)
 
-    assert code == 0, output
-    assert worse.summary()["regressions"] == []
+    assert code == 1, output
+    assert any(regressed_metric in r for r in worse.summary()["regressions"])
 
 
 def test_a_rerun_against_its_own_memory_baseline_is_not_a_regression(
