@@ -544,3 +544,142 @@ input {
     max-width: 100%;
   }
 }
+
+/* Console */
+
+.console-layout {
+  display: grid;
+  grid-template-columns: 20rem minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.ticket-items {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+  width: 100%;
+  text-align: left;
+}
+
+.ticket-item[aria-current="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 4px 0 0 var(--accent);
+}
+
+.ticket-number {
+  font-weight: 600;
+}
+
+.ticket-reason {
+  overflow-wrap: anywhere;
+}
+
+.badge.ticket-open {
+  border-color: var(--warn-text);
+  color: var(--warn-text);
+  background: var(--warn-bg);
+}
+
+.ticket-detail h2:focus {
+  outline: none;
+}
+
+.ticket-detail h2:focus-visible {
+  outline: 3px solid var(--focus);
+}
+
+.ticket-detail section {
+  margin-top: 1rem;
+}
+
+.ticket-reason-line {
+  margin: 0 0 0.25rem;
+}
+
+.handoff-facts {
+  font-size: 1rem;
+}
+
+.handoff-list {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.handoff-reason {
+  display: block;
+  color: var(--muted);
+}
+
+.transcript-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.transcript-entry {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.transcript-entry p {
+  margin: 0;
+}
+
+.transcript-user {
+  background: #e6efff;
+}
+
+.transcript-human {
+  background: #eaf6ee;
+  border-left: 4px solid var(--ok-text);
+}
+
+.transcript-tool,
+.transcript-note {
+  background: var(--bg);
+  font-size: 0.875rem;
+}
+
+.transcript-handoff,
+.transcript-omitted {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.reply-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 1rem;
+}
+
+.reply-form label {
+  font-weight: 600;
+}
+
+.reply-form textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+@media (max-width: 700px) {
+  .console-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
