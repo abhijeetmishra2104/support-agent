@@ -60,7 +60,9 @@ def test_largest_valid_id_that_does_not_exist_returns_404(
     assert_error(response, 404, code)
 
 
-@pytest.mark.parametrize("path", ["/nope", "/customers", "/orders", "/customers/1/addresses"])
+@pytest.mark.parametrize(
+    "path", ["/nope", "/customers/1/nope", "/orders", "/customers/1/addresses"]
+)
 def test_unknown_path_returns_404_not_found(client: TestClient, path: str) -> None:
     assert_error(client.get(path), 404, "not_found")
 
