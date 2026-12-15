@@ -1,0 +1,202 @@
+// AC9: the main flow with the keyboard alone, and a name on every input. Visible focus and
+// phone width are CSS, which jsdom does not lay out; they are checked by hand.
+
+import { screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  CONVERSATION_ID,
+  CUSTOMER_ID,
+  type FakeApi,
+  assistantEntry,
+  createFakeApi,
+  expectEveryControlLabelled,
+  findTrace,
+  jsonResponse,
+  memory,
+  memoryList,
+  renderApp,
+  sseEvent,
+  sseResponse,
+  startConversation,
+  tabUntil,
+  ticket,
+  ticketSummary,
+  toolCallEntry,
+  toolResultEntry,
+  transcript,
+  userEntry,
+} from "./test/fixtures.ts";
+
+const MESSAGES = `/conversations/${CONVERSATION_ID}/messages`;
+const TRANSCRIPT = `/conversations/${CONVERSATION_ID}`;
+
+let api: FakeApi;
+
+beforeEach(() => {
+  api = createFakeApi();
+});
+
+function navButton(name: string): HTMLElement {
+  return within(screen.getByRole("navigation", { name: /views/i })).getByRole("button", { name });
+}
+
+const is = (target: () => Element) => (el: Element) => el === target();
+
+describe("keyboard use", () => {
+  it("reaches the tabs and the customer picker with Tab", async () => {
+    const { user } = renderApp("#/chat");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    for (const name of ["Chat", "Console", "Memory"]) {
+      await tabUntil(user, is(() => navButton(name)), `the ${name} tab`);
+    }
+    await tabUntil(user, is(() => screen.getByRole("combobox", { name: /customer/i })), "the customer picker");
+  });
+
+  it("switches view with Enter on a tab and moves focus to the view heading", async () => {
+    const { user } = renderApp("#/chat");
+    await tabUntil(user, is(() => navButton("Console")), "the Console tab");
+    await user.keyboard("{Enter}");
+    const heading = await screen.findByRole("heading", { level: 1, name: "Console" });
+    expect(window.location.hash).toBe("#/console");
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("runs a chat turn from the keyboard: start, type, Shift+Enter, Enter, open the trace", async () => {
+    api.on("POST", "agent", MESSAGES, () =>
+      sseResponse(
+        sseEvent("tool_call", { call_id: "c1", name: "list_orders", arguments: "{}" }) +
+          sseEvent("tool_result", { call_id: "c1", name: "list_orders", ok: true, error: null }) +
+          sseEvent("reply", { text: "You have two orders.", outcome: "answered" }),
+      ),
+    );
+    api.json(
+      "GET",
+      "agent",
+      TRANSCRIPT,
+      transcript([
+        userEntry("Where are my orders?\nThanks"),
+        toolCallEntry("c1", "list_orders", "{}"),
+        toolResultEntry("c1", "list_orders", '{"data": [], "ok": true}'),
+        assistantEntry("You have two orders."),
+      ]),
+    );
+    const { user } = renderApp("#/chat");
+
+    await tabUntil(user, is(() => screen.getByRole("button", { name: /new conversation/i })), "New conversation");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/conversations")).toHaveLength(1));
+
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: /message/i });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    await tabUntil(user, is(() => box), "the composer");
+    await user.keyboard("Where are my orders?");
+    await user.keyboard("{Shift>}{Enter}{/Shift}");
+    expect(box.value).toBe("Where are my orders?\n");
+    expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(0);
+
+    await user.keyboard("Thanks{Enter}");
+    await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(1));
+    expect(api.callsTo("POST", "agent", MESSAGES)[0]?.body).toEqual({ content: "Where are my orders?\nThanks" });
+
+    const trace = await findTrace("list_orders");
+    const summary = trace.querySelector("summary");
+    if (summary === null) {
+      throw new Error("the trace has no summary");
+    }
+    // A native <summary> is what browsers open with Enter and Space; user-event does not
+    // simulate that activation, so the test checks the summary is reachable by Tab and is
+    // the real element, then opens it the way activation does.
+    expect(trace.firstElementChild).toBe(summary);
+    await tabUntil(user, is(() => summary), "the trace summary");
+    expect(trace.open).toBe(false);
+    await user.click(summary);
+    expect(trace.open).toBe(true);
+  });
+
+  it("answers and closes a ticket from the keyboard", async () => {
+    const reason = "Keyboard ticket";
+    const body = ticket(7, { reason });
+    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason })]);
+    api.on("GET", "store", "/tickets/7", () => jsonResponse(body));
+    api.on("POST", "store", "/tickets/7/replies", () =>
+      jsonResponse({ ...body, replies: [{ id: 1, body: "Approved.", created_at: body.created_at }] }, 201),
+    );
+    api.json("POST", "store", "/tickets/7/close", { ...body, status: "closed" });
+    const { user } = renderApp("#/console");
+    await screen.findAllByText(reason);
+
+    await tabUntil(
+      user,
+      (el) => (el.tagName === "BUTTON" || el.tagName === "A") && el.textContent.includes(reason),
+      "the ticket in the list",
+    );
+    await user.keyboard("{Enter}");
+    const reply = await screen.findByRole("textbox", { name: /reply/i });
+
+    await tabUntil(user, is(() => reply), "the reply box");
+    await user.keyboard("Approved.");
+    await tabUntil(user, is(() => screen.getByRole("button", { name: /send reply/i })), "Send reply");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({ body: "Approved." }),
+    );
+
+    await tabUntil(user, is(() => screen.getByRole("button", { name: /close ticket/i })), "Close ticket");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/close")).toHaveLength(1));
+  });
+
+  it("deletes all memories from the keyboard after confirming", async () => {
+    let stored = [memory(1, { text: "Keyboard memory" })];
+    api.on("GET", "agent", `/customers/${CUSTOMER_ID}/memories`, () =>
+      jsonResponse(memoryList(CUSTOMER_ID, stored)),
+    );
+    api.on("DELETE", "agent", `/customers/${CUSTOMER_ID}/memories`, () => {
+      stored = [];
+      return jsonResponse({ customer_id: CUSTOMER_ID, deleted: 1 });
+    });
+    const { user } = renderApp("#/memory");
+    await screen.findByText("Keyboard memory");
+
+    await tabUntil(user, is(() => screen.getByRole("button", { name: /^delete all$/i })), "Delete all");
+    await user.keyboard("{Enter}");
+    expect(api.callsTo("DELETE", "agent", `/customers/${CUSTOMER_ID}/memories`)).toHaveLength(0);
+    const confirm = await screen.findByRole("button", { name: /confirm/i });
+    await tabUntil(user, is(() => confirm), "the confirm button");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(api.callsTo("DELETE", "agent", `/customers/${CUSTOMER_ID}/memories`)).toHaveLength(1));
+  });
+});
+
+describe("accessible names", () => {
+  it("names every control in Chat", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    expect(screen.getByRole("textbox", { name: /message/i })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
+    expectEveryControlLabelled();
+  });
+
+  it("names every control in the Console with a ticket open", async () => {
+    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: "Named controls" })]);
+    api.json("GET", "store", "/tickets/7", ticket(7, { reason: "Named controls" }));
+    const { user } = renderApp("#/console");
+    const [item] = await screen.findAllByText("Named controls");
+    if (item === undefined) {
+      throw new Error("ticket not listed");
+    }
+    await user.click(item);
+    expect(await screen.findByRole("textbox", { name: /reply/i })).toBeTruthy();
+    expectEveryControlLabelled();
+  });
+
+  it("names every control in Memory", async () => {
+    api.json("GET", "agent", `/customers/${CUSTOMER_ID}/memories`, memoryList(CUSTOMER_ID, [memory(1)]));
+    renderApp("#/memory");
+    await screen.findByText("Memory 1");
+    expectEveryControlLabelled();
+    for (const button of screen.getAllByRole("button")) {
+      expect(button.textContent.trim() !== "" || (button.getAttribute("aria-label") ?? "") !== "").toBe(true);
+    }
+  });
+});

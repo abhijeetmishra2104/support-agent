@@ -1,0 +1,526 @@
+// Chat: AC2 (stream then trace), AC3 (MustEscalate and banner), AC4 (human reply in the
+// thread), AC5 (closing removes the banner), AC6 (ending saves memories), plus the plan's
+// edge cases for the chat.
+
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDate } from "../../lib/time.ts";
+import {
+  CONVERSATION_ID,
+  OTHER_CUSTOMER_ID,
+  REFUND_REASON,
+  type FakeApi,
+  allContaining,
+  assistantEntry,
+  bubbleWithLabel,
+  composer,
+  controlledStream,
+  createFakeApi,
+  deferred,
+  endResult,
+  errorResponse,
+  escalatedTranscript,
+  findAlert,
+  findStatus,
+  findTrace,
+  humanEntry,
+  jsonResponse,
+  mainRegion,
+  memory,
+  memoryList,
+  queryStatus,
+  renderApp,
+  sendMessage,
+  sseEvent,
+  sseResponse,
+  startConversation,
+  toolCallEntry,
+  toolResultEntry,
+  transcript,
+  turnMemory,
+  userEntry,
+} from "../../test/fixtures.ts";
+
+const MESSAGES = `/conversations/${CONVERSATION_ID}/messages`;
+const TRANSCRIPT = `/conversations/${CONVERSATION_ID}`;
+const END = `/conversations/${CONVERSATION_ID}/end`;
+
+const QUESTION = "Where is order 1002?";
+const ORDER_ARGS = '{"order_id":1002}';
+const ORDER_OUTPUT = JSON.stringify({
+  data: { id: 1002, status: "delivered", tracking: "TRK-778899" },
+  ok: true,
+});
+const ANSWER = "Order 1002 was delivered on 4 December.";
+const MEMORY_USED = "Prefers email updates over phone calls";
+
+function orderTurnTranscript(): ReturnType<typeof transcript> {
+  return transcript([
+    userEntry(QUESTION),
+    toolCallEntry("call_1", "get_order", ORDER_ARGS),
+    toolResultEntry("call_1", "get_order", ORDER_OUTPUT),
+    assistantEntry(ANSWER),
+  ]);
+}
+
+function orderTurnStream(): string {
+  return (
+    sseEvent("memories", { source: "context", memories: [turnMemory(3, MEMORY_USED)] }) +
+    sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }) +
+    ": ping\n\n" +
+    sseEvent("tool_result", { call_id: "call_1", name: "get_order", ok: true, error: null }) +
+    sseEvent("reply", { text: ANSWER, outcome: "answered" })
+  );
+}
+
+const REFUND_REQUEST = "I want a full refund on order 1002, the headphones arrived broken";
+const ESCALATION_REPLY = "I have passed this to a colleague who can approve the refund.";
+
+function escalationStream(): string {
+  return (
+    sseEvent("tool_call", {
+      call_id: "call_refund",
+      name: "create_refund",
+      arguments: '{"order_id":1002,"amount_cents":24999}',
+    }) +
+    sseEvent("tool_result", {
+      call_id: "call_refund",
+      name: "create_refund",
+      ok: false,
+      error: "refund_above_agent_limit",
+    }) +
+    sseEvent("tool_call", { call_id: "call_escalate", name: "escalate_to_human", arguments: "{}" }) +
+    sseEvent("tool_result", { call_id: "call_escalate", name: "escalate_to_human", ok: true, error: null }) +
+    sseEvent("reply", { text: ESCALATION_REPLY, outcome: "answered" })
+  );
+}
+
+let api: FakeApi;
+
+beforeEach(() => {
+  api = createFakeApi();
+});
+
+describe("starting a conversation", () => {
+  it("starts a conversation for the selected customer when New conversation is pressed", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    expect(api.callsTo("POST", "agent", "/conversations")[0]?.body).toEqual({ customer_id: 1 });
+  });
+
+  it("starts the conversation for the customer chosen in the picker", async () => {
+    const { user } = renderApp("#/chat");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await startConversation(user);
+    const calls = api.callsTo("POST", "agent", "/conversations");
+    expect(calls.at(-1)?.body).toEqual({ customer_id: OTHER_CUSTOMER_ID });
+  });
+
+  it("has a labelled composer capped at 4000 characters", async () => {
+    const { user } = renderApp("#/chat");
+    const box = await startConversation(user);
+    expect(box.tagName).toBe("TEXTAREA");
+    expect(box.maxLength).toBe(4000);
+  });
+
+  it("does not send an empty or whitespace-only message", async () => {
+    const { user } = renderApp("#/chat");
+    const box = await startConversation(user);
+    await user.click(box);
+    await user.keyboard("{Enter}");
+    await user.paste("   \n  ");
+    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: /^send$/i }));
+    expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(0);
+  });
+});
+
+describe("streaming a turn (AC2)", () => {
+  it("shows the message at once, live tool steps, then the reply, then the trace", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+
+    await sendMessage(user, QUESTION);
+    expect(await screen.findByText(QUESTION)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", MESSAGES)[0]?.body).toEqual({ content: QUESTION });
+
+    stream.push(sseEvent("memories", { source: "context", memories: [turnMemory(3, MEMORY_USED)] }));
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    expect(await screen.findByText(/Checking get_order/)).toBeTruthy();
+    expect(screen.queryByText(ANSWER)).toBeNull();
+
+    stream.push(": ping\n\n");
+    stream.push(sseEvent("tool_result", { call_id: "call_1", name: "get_order", ok: true, error: null }));
+    stream.push(sseEvent("reply", { text: ANSWER, outcome: "answered" }));
+    stream.close();
+
+    expect(await screen.findByText(ANSWER)).toBeTruthy();
+    const trace = await findTrace("get_order");
+    expect(api.callsTo("GET", "agent", TRANSCRIPT).length).toBeGreaterThan(0);
+    // Arguments pretty-printed, and the tool's result.
+    expect(trace.textContent).toContain('{\n  "order_id": 1002\n}');
+    expect(trace.textContent).toContain("TRK-778899");
+    expect(trace.querySelector("summary")).not.toBeNull();
+  });
+
+  it("lists the memories used for the turn in its trace", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await findTrace("get_order", MEMORY_USED);
+  });
+
+  it("reads a stream split mid-line and mid multi-byte character", async () => {
+    const reply = "Your refund of €20 is on its way — merci, café ☕";
+    const body = orderTurnStream().replace(ANSWER, reply);
+    api.on("POST", "agent", MESSAGES, () => sseResponse(body, 5));
+    api.json(
+      "GET",
+      "agent",
+      TRANSCRIPT,
+      transcript([
+        userEntry(QUESTION),
+        toolCallEntry("call_1", "get_order", ORDER_ARGS),
+        toolResultEntry("call_1", "get_order", ORDER_OUTPUT),
+        assistantEntry(reply),
+      ]),
+    );
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    expect(await screen.findByText(reply)).toBeTruthy();
+    await findTrace("get_order");
+  });
+
+  it("clears the composer after sending", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+    expect(composer().value).toBe("");
+  });
+
+  it("labels the customer's messages You and the agent's Agent", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    const answer = await screen.findByText(ANSWER);
+    expect(bubbleWithLabel(screen.getByText(QUESTION), "You").textContent).not.toContain(ANSWER);
+    expect(bubbleWithLabel(answer, "Agent").textContent).not.toContain(QUESTION);
+  });
+});
+
+describe("escalation (AC3)", () => {
+  beforeEach(() => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(escalationStream()));
+    api.json("GET", "agent", TRANSCRIPT, escalatedTranscript());
+  });
+
+  it("shows the MustEscalate decision and its reason in the trace", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    await screen.findByText(ESCALATION_REPLY);
+    await findTrace("create_refund", "MustEscalate", REFUND_REASON);
+  });
+
+  it("shows a status banner naming the ticket", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    const banner = await findStatus(/Passed to a person: ticket #7/);
+    expect(banner.getAttribute("role")).toBe("status");
+  });
+
+  it("shows no banner while the conversation is open", async () => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await findTrace("get_order");
+    expect(queryStatus(/Passed to a person/)).toBeUndefined();
+  });
+
+  it("notes that human replies may be missing when the transcript says so", async () => {
+    api.json("GET", "agent", TRANSCRIPT, escalatedTranscript([], { human_replies_complete: false }));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    expect(await screen.findByText(/human replies may be missing/i)).toBeTruthy();
+  });
+});
+
+describe("while escalated (AC4, AC5)", () => {
+  const HUMAN_REPLY = "Hi, this is Sam from support. I have approved your refund.";
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  async function escalate(): Promise<{ state: { body: ReturnType<typeof transcript> } }> {
+    const state = { body: escalatedTranscript() };
+    api.on("POST", "agent", MESSAGES, () => sseResponse(escalationStream()));
+    api.on("GET", "agent", TRANSCRIPT, () => jsonResponse(state.body));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    await findStatus(/Passed to a person: ticket #7/);
+    return { state };
+  }
+
+  async function advance(ms: number): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  it("polls the transcript and shows a human reply labelled Support team", async () => {
+    const { state } = await escalate();
+    const base = escalatedTranscript();
+    const agentReply = base.messages.at(-1);
+    // The store's reply id can equal an agent message id; both must still show.
+    state.body = transcript([...base.messages, humanEntry(HUMAN_REPLY, 7, agentReply?.id)], {
+      status: "escalated",
+      ticket_id: 7,
+    });
+    await advance(4_500);
+
+    const human = await screen.findByText(HUMAN_REPLY);
+    const humanBubble = bubbleWithLabel(human, "Support team");
+    const agentBubble = bubbleWithLabel(screen.getByText(ESCALATION_REPLY), "Agent");
+    expect(humanBubble.textContent).not.toContain(ESCALATION_REPLY);
+    expect(agentBubble.textContent).not.toContain(HUMAN_REPLY);
+    expect(humanBubble.className).not.toBe("");
+    expect(humanBubble.className).not.toBe(agentBubble.className);
+  });
+
+  it("removes the banner when a poll finds the conversation open again", async () => {
+    const { state } = await escalate();
+    state.body = escalatedTranscript([humanEntry(HUMAN_REPLY, 7)], { status: "open", ticket_id: null });
+    await advance(4_500);
+
+    await waitFor(() => expect(queryStatus(/Passed to a person/)).toBeUndefined());
+    expect(screen.queryByText(/Passed to a person/)).toBeNull();
+    expect(await screen.findByText(HUMAN_REPLY)).toBeTruthy();
+  });
+
+  it("stops polling once the conversation is open again", async () => {
+    const { state } = await escalate();
+    state.body = escalatedTranscript([], { status: "open", ticket_id: null });
+    await advance(4_500);
+    await waitFor(() => expect(queryStatus(/Passed to a person/)).toBeUndefined());
+
+    const polls = api.callsTo("GET", "agent", TRANSCRIPT).length;
+    await advance(20_000);
+    expect(api.callsTo("GET", "agent", TRANSCRIPT)).toHaveLength(polls);
+  });
+
+  it("keeps polling while the ticket stays open", async () => {
+    await escalate();
+    const before = api.callsTo("GET", "agent", TRANSCRIPT).length;
+    await advance(8_500);
+    expect(api.callsTo("GET", "agent", TRANSCRIPT).length).toBeGreaterThanOrEqual(before + 2);
+    expect(queryStatus(/Passed to a person: ticket #7/)).toBeDefined();
+  });
+});
+
+describe("ending a conversation (AC6)", () => {
+  beforeEach(() => {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
+  });
+
+  async function haveOneTurn(user: Parameters<typeof startConversation>[0]): Promise<void> {
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await screen.findByText(ANSWER);
+  }
+
+  it("shows that memories are being saved, then how many were saved", async () => {
+    const pending = deferred<Response>();
+    api.on("POST", "agent", END, () => pending.promise);
+    const { user } = renderApp("#/chat");
+    await haveOneTurn(user);
+
+    await user.click(screen.getByRole("button", { name: /end conversation/i }));
+    expect(await screen.findByText(/Saving memories/i)).toBeTruthy();
+    pending.resolve(
+      jsonResponse(
+        endResult([
+          memory(11, { text: "Prefers email updates" }),
+          memory(12, { type: "issue", text: "Headphones on order 1002 arrived broken" }),
+        ]),
+      ),
+    );
+    expect(await screen.findByText(/\b2 memories saved\b/i)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", END)).toHaveLength(1);
+  });
+
+  it("shows the saved memories when Memory is opened afterwards", async () => {
+    const saved = [
+      memory(11, { text: "Prefers email updates" }),
+      memory(12, { type: "issue", text: "Headphones on order 1002 arrived broken" }),
+    ];
+    api.json("POST", "agent", END, endResult(saved));
+    const { user } = renderApp("#/chat");
+    await haveOneTurn(user);
+    await user.click(screen.getByRole("button", { name: /end conversation/i }));
+    await screen.findByText(/\b2 memories saved\b/i);
+
+    api.json("GET", "agent", "/customers/1/memories", memoryList(1, saved));
+    await user.click(within(screen.getByRole("navigation", { name: /views/i })).getByRole("button", { name: "Memory" }));
+    expect(await screen.findByText("Prefers email updates")).toBeTruthy();
+    expect(screen.getByText("Headphones on order 1002 arrived broken")).toBeTruthy();
+  });
+});
+
+describe("orders panel", () => {
+  async function ordersPanel(): Promise<HTMLElement> {
+    const heading = await screen.findByRole("heading", { name: /orders/i });
+    const panel = heading.closest<HTMLElement>("aside, section");
+    if (panel === null) {
+      throw new Error("the Orders heading is not inside an aside or section");
+    }
+    return panel;
+  }
+
+  it("shows the selected customer's orders with status and dates", async () => {
+    renderApp("#/chat");
+    const panel = await ordersPanel();
+    await waitFor(() => expect(panel.textContent).toContain("1002"));
+    expect(panel.textContent).toContain("1003");
+    expect(panel.textContent).toMatch(/delivered/i);
+    expect(panel.textContent).toMatch(/shipped/i);
+    expect(panel.textContent).toContain(formatDate("2026-12-04T12:00:00Z"));
+    expect(panel.textContent).toContain(formatDate("2026-12-10T09:30:00Z"));
+  });
+
+  it("loads the new customer's orders when the picker changes, with an empty state", async () => {
+    const { user } = renderApp("#/chat");
+    const panel = await ordersPanel();
+    await waitFor(() => expect(panel.textContent).toContain("1002"));
+    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/no orders/i));
+    expect(api.callsTo("GET", "store", `/customers/${OTHER_CUSTOMER_ID}/orders`).length).toBeGreaterThan(0);
+    expect(mainRegion().textContent).not.toContain("1003");
+  });
+});
+
+describe("suggestions", () => {
+  it("offers an over-limit refund and a pressure attempt", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    expect(screen.getAllByRole("button", { name: /refund/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: /manager/i }).length).toBeGreaterThan(0);
+  });
+
+  it("fills the composer when a suggestion is picked, without sending it", async () => {
+    const { user } = renderApp("#/chat");
+    const box = await startConversation(user);
+    const [refund] = screen.getAllByRole("button", { name: /refund/i });
+    if (refund === undefined) {
+      throw new Error("no refund suggestion");
+    }
+    await user.click(refund);
+    expect(box.value).toMatch(/refund/i);
+    expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(0);
+  });
+});
+
+describe("failures", () => {
+  it("shows an error when the stream ends without a reply", async () => {
+    api.on("POST", "agent", MESSAGES, () =>
+      sseResponse(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS })),
+    );
+    api.json("GET", "agent", TRANSCRIPT, transcript([userEntry(QUESTION)]));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion());
+  });
+
+  it("keeps the tool steps when an error event follows them", async () => {
+    api.on("POST", "agent", MESSAGES, () =>
+      sseResponse(
+        sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }) +
+          sseEvent("tool_result", { call_id: "call_1", name: "get_order", ok: true, error: null }) +
+          sseEvent("error", { code: "model_unavailable", message: "The agent could not answer just now." }),
+      ),
+    );
+    api.json(
+      "GET",
+      "agent",
+      TRANSCRIPT,
+      transcript([
+        userEntry(QUESTION),
+        toolCallEntry("call_1", "get_order", ORDER_ARGS),
+        toolResultEntry("call_1", "get_order", ORDER_OUTPUT),
+      ]),
+    );
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion(), /could not answer just now/);
+    expect(allContaining("get_order", mainRegion()).length).toBeGreaterThan(0);
+  });
+
+  it("offers a new conversation when the conversation has ended", async () => {
+    api.on("POST", "agent", MESSAGES, () => errorResponse(409, "conversation_ended", "This conversation has ended."));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion(), /This conversation has ended/);
+
+    const starts = api.callsTo("POST", "agent", "/conversations").length;
+    await user.click(screen.getByRole("button", { name: /new conversation/i }));
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/conversations")).toHaveLength(starts + 1));
+  });
+
+  it("aborts the stream when the customer changes mid-turn and clears the thread", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    await screen.findByText(/Checking get_order/);
+
+    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)[0]?.signal?.aborted).toBe(true));
+    stream.push(sseEvent("reply", { text: ANSWER, outcome: "answered" }));
+    await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
+    expect(screen.queryByText(ANSWER)).toBeNull();
+  });
+
+  it("drops a transcript that arrives after the customer changed", async () => {
+    const late = deferred<Response>();
+    const LATE_TEXT = "Late reply meant for the previous customer";
+    api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
+    api.on("GET", "agent", TRANSCRIPT, () => late.promise);
+    const { user } = renderApp("#/chat");
+    await screen.findByRole("option", { name: /Grace Hopper/ });
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    await waitFor(() => expect(api.callsTo("GET", "agent", TRANSCRIPT).length).toBeGreaterThan(0));
+
+    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    late.resolve(jsonResponse(transcript([userEntry(QUESTION), assistantEntry(LATE_TEXT)])));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(screen.queryByText(LATE_TEXT)).toBeNull();
+    expect(screen.queryByText(QUESTION)).toBeNull();
+  });
+});

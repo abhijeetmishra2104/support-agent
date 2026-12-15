@@ -1,0 +1,236 @@
+// Console: AC4 (ticket with its structured summary, human reply posted there), the
+// ticket list (open first, refreshed), close, and loading, empty and error states.
+
+import { act, screen, waitFor } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Ticket } from "../../api/types.ts";
+import { formatAge } from "../../lib/time.ts";
+import {
+  DAY,
+  HANDOFF,
+  HOUR,
+  MINUTE,
+  type FakeApi,
+  allContaining,
+  createFakeApi,
+  deferred,
+  findAlert,
+  isBefore,
+  isoAgo,
+  jsonResponse,
+  mainRegion,
+  renderApp,
+  ticket,
+  ticketSummary,
+} from "../../test/fixtures.ts";
+
+const REASON = "Refund above the agent's limit on order 1002";
+const SNAPSHOT_USER = "Snapshot: please refund order 1002";
+
+let api: FakeApi;
+
+beforeEach(() => {
+  api = createFakeApi();
+});
+
+function serveTicket(body: Ticket): void {
+  api.json("GET", "store", "/tickets", [ticketSummary(body.id, { reason: body.reason, status: body.status })]);
+  api.on("GET", "store", `/tickets/${body.id}`, () => jsonResponse(body));
+}
+
+async function openTicket(user: UserEvent, reason: string): Promise<void> {
+  const [item] = await screen.findAllByText(reason);
+  if (item === undefined) {
+    throw new Error(`ticket ${reason} not listed`);
+  }
+  await user.click(item);
+}
+
+function replyBox(): HTMLTextAreaElement {
+  return screen.getByRole<HTMLTextAreaElement>("textbox", { name: /reply/i });
+}
+
+describe("ticket list", () => {
+  it("lists open tickets first, then the newest", async () => {
+    api.json("GET", "store", "/tickets", [
+      ticketSummary(9, { reason: "Closed ticket nine", status: "closed", created_at: isoAgo(10 * MINUTE), closed_at: isoAgo(MINUTE) }),
+      ticketSummary(7, { reason: "Open ticket seven", created_at: isoAgo(3 * HOUR) }),
+      ticketSummary(5, { reason: "Open ticket five", created_at: isoAgo(2 * DAY) }),
+    ]);
+    renderApp("#/console");
+    const seven = (await screen.findAllByText("Open ticket seven"))[0];
+    const five = screen.getAllByText("Open ticket five")[0];
+    const nine = screen.getAllByText("Closed ticket nine")[0];
+    if (seven === undefined || five === undefined || nine === undefined) {
+      throw new Error("a ticket is missing from the list");
+    }
+    expect(isBefore(seven, five)).toBe(true);
+    expect(isBefore(five, nine)).toBe(true);
+  });
+
+  it("shows each ticket's customer, reason and age", async () => {
+    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON, created_at: isoAgo(3 * HOUR) })]);
+    renderApp("#/console");
+    await screen.findAllByText(REASON);
+    const text = mainRegion().textContent;
+    expect(text).toContain(formatAge(isoAgo(3 * HOUR)));
+    expect(text).toMatch(/#1\b|Ada Lovelace/);
+  });
+
+  it("says when there are no tickets", async () => {
+    renderApp("#/console");
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/no (open )?tickets/i));
+  });
+
+  it("shows a loading state while the list is on its way", async () => {
+    const pending = deferred<Response>();
+    api.on("GET", "store", "/tickets", () => pending.promise);
+    renderApp("#/console");
+    await waitFor(() => expect(mainRegion().querySelector('[role="status"]')).not.toBeNull());
+    pending.resolve(jsonResponse([]));
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/no (open )?tickets/i));
+  });
+
+  it("refreshes the list every few seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const tickets = [ticketSummary(7, { reason: REASON })];
+    api.on("GET", "store", "/tickets", () => jsonResponse(tickets));
+    renderApp("#/console");
+    await screen.findAllByText(REASON);
+
+    tickets.unshift(ticketSummary(8, { reason: "A brand new escalation", created_at: isoAgo(0) }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_500);
+    });
+    expect((await screen.findAllByText("A brand new escalation")).length).toBeGreaterThan(0);
+  });
+
+  it("shows an error when the store returns one", async () => {
+    api.error("GET", "store", "/tickets", 503, "store_unavailable", "The store is unavailable right now.");
+    renderApp("#/console");
+    await findAlert(mainRegion(), /store is unavailable right now/);
+  });
+});
+
+describe("ticket detail (AC4)", () => {
+  it("shows every handoff field above the transcript", async () => {
+    serveTicket(ticket(7, { reason: REASON }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    const goal = (await screen.findAllByText(new RegExp(HANDOFF.customer_goal)))[0];
+    const fields = [
+      HANDOFF.checked[0]?.what ?? "",
+      HANDOFF.checked[0]?.found ?? "",
+      HANDOFF.tried[0]?.action ?? "",
+      HANDOFF.tried[0]?.result ?? "",
+      HANDOFF.tried[0]?.decision_reason ?? "",
+      HANDOFF.stop_reason,
+      HANDOFF.next_step,
+    ];
+    for (const field of fields) {
+      expect(allContaining(field, mainRegion()).length, field).toBeGreaterThan(0);
+    }
+    expect(allContaining("MustEscalate", mainRegion()).length).toBeGreaterThan(0);
+
+    const snapshot = allContaining(SNAPSHOT_USER, mainRegion())[0];
+    if (goal === undefined || snapshot === undefined) {
+      throw new Error("goal or transcript missing");
+    }
+    expect(isBefore(goal, snapshot)).toBe(true);
+    expect(allContaining("Snapshot: passing you to a colleague", mainRegion()).length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the plain summary when there is no structured handoff", async () => {
+    serveTicket(ticket(7, { reason: REASON, handoff: null, summary: "Customer asked for a person by name." }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await waitFor(() =>
+      expect(allContaining("Customer asked for a person by name.", mainRegion()).length).toBeGreaterThan(0),
+    );
+    expect(allContaining(SNAPSHOT_USER, mainRegion()).length).toBeGreaterThan(0);
+  });
+
+  it("shows the ticket's replies and notes", async () => {
+    serveTicket(
+      ticket(7, {
+        reason: REASON,
+        replies: [{ id: 1, body: "We are looking into it.", created_at: isoAgo(HOUR) }],
+        notes: [{ id: 1, body: "Customer called twice about this.", created_at: isoAgo(HOUR) }],
+      }),
+    );
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await waitFor(() => expect(allContaining("We are looking into it.", mainRegion()).length).toBeGreaterThan(0));
+    expect(allContaining("Customer called twice about this.", mainRegion()).length).toBeGreaterThan(0);
+  });
+
+  it("marks steps cut from the front of the transcript", async () => {
+    serveTicket(
+      ticket(7, {
+        reason: REASON,
+        transcript: [
+          { kind: "omitted", count: 12 },
+          { kind: "user", created_at: isoAgo(HOUR), text: SNAPSHOT_USER },
+        ],
+      }),
+    );
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await waitFor(() => expect(allContaining(SNAPSHOT_USER, mainRegion()).length).toBeGreaterThan(0));
+    expect(mainRegion().textContent).toMatch(/\b12\b[^.]*(earlier|older|omitted)|(earlier|older|omitted)[^.]*\b12\b/i);
+  });
+
+  it("posts a reply as {body}, clears the box and shows the reply", async () => {
+    const body = ticket(7, { reason: REASON });
+    serveTicket(body);
+    const text = "We have approved the full refund.";
+    api.on("POST", "store", "/tickets/7/replies", () =>
+      jsonResponse({ ...body, replies: [{ id: 1, body: text, created_at: isoAgo(0) }] }, 201),
+    );
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    await user.type(await screen.findByRole("textbox", { name: /reply/i }), text);
+    await user.click(screen.getByRole("button", { name: /send reply/i }));
+    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/replies")).toHaveLength(1));
+    expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({ body: text });
+    await waitFor(() => expect(replyBox().value).toBe(""));
+    expect(allContaining(text, mainRegion()).length).toBeGreaterThan(0);
+  });
+
+  it("shows the store's message when the ticket is already closed", async () => {
+    serveTicket(ticket(7, { reason: REASON }));
+    api.error("POST", "store", "/tickets/7/replies", 409, "ticket_closed", "This ticket is closed and cannot take replies.");
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await user.type(await screen.findByRole("textbox", { name: /reply/i }), "Hello?");
+    await user.click(screen.getByRole("button", { name: /send reply/i }));
+    await findAlert(mainRegion(), /closed and cannot take replies/);
+  });
+
+  it("closes the ticket and shows it as closed", async () => {
+    const body = ticket(7, { reason: REASON });
+    serveTicket(body);
+    const closed: Ticket = { ...body, status: "closed", closed_at: isoAgo(0) };
+    api.on("POST", "store", "/tickets/7/close", () => {
+      api.on("GET", "store", "/tickets/7", () => jsonResponse(closed));
+      api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON, status: "closed" })]);
+      return jsonResponse(closed);
+    });
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await user.click(await screen.findByRole("button", { name: /close ticket/i }));
+    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/close")).toHaveLength(1));
+    await waitFor(() => expect(mainRegion().textContent).toMatch(/\bclosed\b/i));
+  });
+
+  it("shows an error when the ticket cannot be loaded", async () => {
+    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON })]);
+    api.error("GET", "store", "/tickets/7", 404, "ticket_not_found", "Ticket 7 was not found.");
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await findAlert(mainRegion(), /Ticket 7 was not found/);
+  });
+});
