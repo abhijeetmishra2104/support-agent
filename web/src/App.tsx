@@ -33,7 +33,7 @@ export function App() {
       <main className="main">
         {view === "chat" && <ChatView focusHeading={switched} customerId={customerId} />}
         {view === "console" && <ConsoleView focusHeading={switched} />}
-        {view === "memory" && <MemoryView focusHeading={switched} />}
+        {view === "memory" && <MemoryView focusHeading={switched} customerId={customerId} />}
       </main>
     </div>
   );

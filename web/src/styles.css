@@ -683,3 +683,60 @@ input {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Memory */
+
+.memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memory {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: start;
+}
+
+.memory-meta {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.memory-text {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--error-text);
+  border-radius: var(--radius);
+  background: var(--error-bg);
+}
+
+.confirm-text {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--error-text);
+}
+
+@media (max-width: 700px) {
+  .memory {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .memory button {
+    justify-self: start;
+  }
+}
