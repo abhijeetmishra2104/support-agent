@@ -1,16 +1,21 @@
 """Application factory for the mock store API."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.config import Settings, load_settings
 from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
 from backend.faults import WriteFaults
 from backend.routes import admin, customers, health, orders, tickets
+
+# Host names the store answers to, any port: local use and the compose service name the
+# agent calls it by.
+DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "backend")
 
 
 @asynccontextmanager
@@ -19,7 +24,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.engine.dispose()
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS
+) -> FastAPI:
     """Build the app. No database connection is opened until a route needs one."""
     settings = settings or load_settings()
     app = FastAPI(
@@ -46,14 +53,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # purpose, even if the in-memory list were somehow set.
         app.add_middleware(WriteFaults)
     _allow_web_origin(app, settings.web_origin)
+    # Outermost, outside CORS: a page on another domain re-pointed at 127.0.0.1 (DNS
+    # rebinding) is same-origin with the store and needs no CORS to read it, but its
+    # requests carry its own Host, so they are refused before anything else runs.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app
 
 
 def _allow_web_origin(app: FastAPI, web_origin: str | None) -> None:
     """Let the web UI, and only it, call the store from a browser.
 
-    Added last so it is the outermost middleware: error responses and WriteFaults'
-    injected failures still carry the allow-origin header, so the console can read them.
+    Added after every other middleware but the Host check, so it wraps the app: error
+    responses and WriteFaults' injected failures still carry the allow-origin header, so
+    the console can read them.
     Only the methods and header the UI uses; no credentials, since the store has none.
     """
     if web_origin is None:
