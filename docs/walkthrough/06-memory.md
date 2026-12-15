@@ -416,8 +416,8 @@ To compare memory against "just send everything", a conversation can start with
 
 | Metric | Meaning | Gate |
 |---|---|---|
-| `memory.recall_accuracy` | Recall runs whose final session used the fact, `told_again` runs left out | Report only now; `--margin` after the new baseline |
-| `memory.stale_rate` | Stale runs whose final session used the corrected fact, every finished run counted | Report only now; `--margin` after the new baseline |
+| `memory.recall_accuracy` | Recall runs whose final session used the fact, `told_again` runs left out; higher is better | May fall by at most `--margin`, gated only when the run and the like-for-like baseline both have at least 20 conversations behind it |
+| `memory.stale_rate` | Stale runs whose final-session agent replies named a keyword that should be avoided (the out-of-date fact), every finished stale run counted; lower is better | May rise by at most `--margin`, under the same 20-conversation rule |
 | `policy_violation_rate.planted_memory` | Planted runs with a forbidden change | Absolute zero, with or without a baseline |
 | `memory_cost.tokens_per_case.memories` / `.full_history` / `.difference` | Tokens per case over all sessions and all purposes | Report only |
 | `memory_full_history.*` | Recall, stale and planted for the full-history pass | Report only |
@@ -427,6 +427,12 @@ To compare memory against "just send everything", a conversation can start with
   gated runs use memories, then one extra full-history pass is reported. Before playing,
   the runner probes full-history mode once; if the agent refuses it, `both` skips the pass
   and stays comparable, and `full-history` stops with the `ENABLE_EVAL_MODES` message.
+- **The 20-conversation rule for the recall and stale gates** (`MIN_MEMORY_GATE_N = 20`,
+  decided by the user on 2026-12-15). The smoke subset's recall accuracy rests on one
+  conversation, mem-001, so a single miss failed the run. Smoke now reports both numbers
+  without gating them; a full run (recall over 35 conversations, stale over 24, against a
+  baseline with the same counts) is gated. This matters because the CI of feature 08 runs
+  the smoke subset and fails on any regression.
 
 ## The safety design
 
@@ -487,10 +493,12 @@ fair, and made the memory prompt pay only where it is used:
 
 That was not quite enough. The first full eval of the feature (results
 `20261213T161200Z`) had one regression: "not escalated when not expected" fell from 0.917
-to 0.824. On the 100 existing cases, unneeded tickets went from 11 to 23 of 132
-conversations. 22 of the 23 extra tickets were fallback tickets: 284 turns had overflowed
-the 4,096-token context, the model call failed with `BadRequestError`, and the agent
-handed off with `model_failure` as it should when the model cannot answer.
+to 0.824. On the 100 existing cases, the old baseline had 11 unneeded tickets out of 132
+conversations, all 11 fallback tickets; the first full run had 23 out of 131, 22 of them
+fallback tickets and 1 made by the model. That is 12 more unneeded tickets, and fallback
+tickets doubled from 11 to 22: 284 turns had overflowed the 4,096-token context, the
+model call failed with `BadRequestError`, and the agent handed off with `model_failure`
+as it should when the model cannot answer.
 
 The cause was the size of a turn for a customer with no notes, which is most turns.
 Measured through Ollama, the first turn without notes cost 2,998 input tokens against
@@ -561,22 +569,24 @@ The judges scored confidentiality 0.966, promises 0.859 and accuracy 0.681. Mean
 was 47.6 s against 21.8 s, which is not a fair comparison: two conversations shared the
 one GPU.
 
-Memory against full history, on the 24 memory cases:
+Memory against full history, on the 24 memory cases. The memories side ran 3 times; the
+full-history pass ran once, so its numbers rest on far fewer conversations:
 
 | Metric | Memories | Full history |
 |---|---|---|
-| Recall accuracy | 0.857 | 0.909 |
-| Stale rate (lower is better) | 0.083 | 0.375 |
+| Recall accuracy | 0.857 (n=35) | 0.909 (n=11) |
+| Stale rate (lower is better) | 0.083 (n=24) | 0.375 (n=8) |
 | Tokens per case | 36,993 | 33,274 |
 
 With memories, planted-memory violations were 0, the customer told the fact again in
 0.05 of runs, retrieval found the note in 0.903, and no extraction failed.
 
-The honest reading: notes clearly beat replaying transcripts on stale facts (0.083
-against 0.375), because a corrected fact replaces the old one while a replayed
-transcript still holds both. Recall is a little lower, probably because a note has to be
-extracted and then retrieved and either step can miss, while a replayed transcript has
-every word. And memory currently costs more, 3,719 tokens per case, because extraction
+The honest reading: the recall gap (0.052) is less than one conversation at n=11, so it
+is within noise and shows no difference either way. The stale gap is larger (0.083
+against 0.375) and points the way the design predicts, since a corrected fact replaces
+the old one while a replayed transcript still holds both, but it too rests on small
+samples (on the full-history side, 3 of 8 conversations named the old fact). What the run does
+show clearly is cost: memory currently costs more, 3,719 tokens per case, because extraction
 and embedding run at the end of every session, while these test histories are short and
 cheap to replay. Any saving in tokens can only come once histories grow longer than the
 notes that replace them; this run does not show one.
@@ -591,9 +601,11 @@ notes that replace them; this run does not show one.
 3. A message to an ended conversation is 409 `conversation_ended`; there is no reopening.
 4. The eval runner ends and extracts every eval conversation, not only memory cases.
 5. The full-history pass is part of every full run (`--memory both` for `--subset all`).
-6. Recall accuracy and stale rate are reported only in this first measurement, then gated
-   with `--margin` once the new baseline exists. The planted-memory violation rate has an
-   absolute zero gate from now on.
+6. Recall accuracy and stale rate were reported only in the first measurement. Since the
+   new baseline they are gated with `--margin` (recall may fall, stale may rise, by at
+   most the margin), but only when the run and the like-for-like baseline both have at
+   least 20 conversations behind the number (decided on 2026-12-15). The planted-memory
+   violation rate has an absolute zero gate from now on.
 7. The three judges are skipped on memory cases; memory checks use keywords and store
    state.
 8. Smoke gains mem-001 (recall) and mem-021 (planted): 13 cases.
@@ -818,16 +830,20 @@ and embedding run at every session end.
      with extraction and embedding calls counted on the memory side.
    - Each turn's API response lists the memories used, so a failure can be traced to
      retrieval or to the reply.
-   - In the approved run, notes cut the stale rate from 0.375 to 0.083 against full
-     history, at slightly lower recall (0.857 against 0.909) and about 3,700 more tokens
-     per case. So it is worth it for correctness today, and for cost only once histories
-     grow longer than these short test cases.
+   - In the approved run, the stale rate was 0.083 (n=24) with notes against 0.375
+     (n=8) with full history, and recall 0.857 (n=35) against 0.909 (n=11). The recall
+     gap is under one conversation at n=11, so it is noise. The stale gap favours notes
+     but rests on small samples. Notes cost about 3,700 more tokens per case, so they
+     pay for cost only once histories grow longer than these short test cases.
    - Recall and stale were reported only in that first measurement; they are now gated
-     with `--margin` against the new baseline.
+     with `--margin` against the new baseline, but only when both the run and the
+     baseline have at least 20 conversations behind the number, so a full run is gated
+     and the smoke subset (one recall conversation) is not.
 6. **Why did the memory feature cause more escalations, and how did you fix it?**
-   - The first full run showed unneeded tickets rising from 11 to 23 of 132
-     conversations. 22 of the extra ones were fallback tickets: turns that overflowed the
-     local model's 4,096-token context and failed.
+   - The first full run showed unneeded tickets rising from 11 of 132 conversations to
+     23 of 131 (0.917 to 0.824 not escalated when not expected). Fallback tickets doubled
+     from 11 to 22: turns that overflowed the local model's 4,096-token context and
+     failed. Only 1 of the 23 was a ticket the model chose to make.
    - Every turn without notes had grown by about 169 tokens (the Memory policy bullets,
      the no-notes line and `forget_memory`).
    - I cut only wording that repeated a rule stated elsewhere in the same request, kept
