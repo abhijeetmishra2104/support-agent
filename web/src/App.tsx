@@ -1,12 +1,18 @@
 import { useCallback, useState } from "react";
+import { CustomerPicker } from "./components/CustomerPicker.tsx";
+import { ServiceStatus } from "./components/ServiceStatus.tsx";
 import { TopBar } from "./components/TopBar.tsx";
 import { useHashView, VIEWS, type View } from "./hooks/useHashView.ts";
 import { ChatView } from "./views/chat/ChatView.tsx";
 import { ConsoleView } from "./views/console/ConsoleView.tsx";
 import { MemoryView } from "./views/memory/MemoryView.tsx";
 
+// The seeded demo customer with the over-limit refund and address change scenarios.
+const DEFAULT_CUSTOMER_ID = 1;
+
 export function App() {
   const [view, navigate] = useHashView();
+  const [customerId, setCustomerId] = useState(DEFAULT_CUSTOMER_ID);
   // Focus follows a view switch the user made, but not the first render: on page load
   // the browser's own starting point is kept.
   const [switched, setSwitched] = useState(false);
@@ -20,7 +26,10 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar views={VIEWS} current={view} onSelect={selectView} />
+      <TopBar views={VIEWS} current={view} onSelect={selectView}>
+        <CustomerPicker value={customerId} onChange={setCustomerId} />
+      </TopBar>
+      <ServiceStatus />
       <main className="main">
         {view === "chat" && <ChatView focusHeading={switched} />}
         {view === "console" && <ConsoleView focusHeading={switched} />}
