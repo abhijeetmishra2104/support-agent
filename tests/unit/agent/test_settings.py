@@ -26,6 +26,7 @@ SETTINGS_ENV = (
     "OPENAI_BASE_URL",
     "MODEL_REASONING_EFFORT",
     "EMBEDDING_MODEL",
+    "WEB_ORIGIN",
 )
 OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
@@ -366,3 +367,42 @@ def test_load_settings_accepts_a_local_or_https_base_url(
     clean_env.setenv("OPENAI_BASE_URL", url)
 
     assert load_settings().openai_base_url == url
+
+
+# The web UI's origin (feature 07): read from WEB_ORIGIN, checked, unset by default
+
+WEB_ORIGIN = "http://localhost:5173"
+
+
+def test_web_origin_defaults_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    assert load_settings().web_origin is None
+
+
+def test_web_origin_is_read_from_the_environment(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("WEB_ORIGIN", WEB_ORIGIN)
+
+    assert load_settings().web_origin == WEB_ORIGIN
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_web_origin_counts_as_unset(clean_env: pytest.MonkeyPatch, value: str) -> None:
+    clean_env.setenv("WEB_ORIGIN", value)
+
+    assert load_settings().web_origin is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["*", "http://a.example,http://b.example", "localhost:5173", "http://pw-6612@host.example"],
+    ids=["wildcard", "comma-list", "no-scheme", "userinfo"],
+)
+def test_an_invalid_web_origin_refuses_to_start_without_echoing_it(
+    clean_env: pytest.MonkeyPatch, value: str
+) -> None:
+    clean_env.setenv("WEB_ORIGIN", value)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "WEB_ORIGIN" in str(raised.value)
+    assert "6612" not in str(raised.value)

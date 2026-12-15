@@ -78,3 +78,52 @@ def test_app_built_from_env_exposes_admin_routes_when_true(
 
     assert "/admin/reset" in paths
     assert "/admin/load" in paths
+
+
+# The web UI's origin (feature 07): read from WEB_ORIGIN, checked, unset by default
+
+WEB_ORIGIN = "http://localhost:5173"
+
+
+def test_web_origin_defaults_to_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WEB_ORIGIN", raising=False)
+
+    assert load_settings().web_origin is None
+
+
+def test_web_origin_is_read_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WEB_ORIGIN", WEB_ORIGIN)
+
+    assert load_settings().web_origin == WEB_ORIGIN
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_web_origin_counts_as_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("WEB_ORIGIN", value)
+
+    assert load_settings().web_origin is None
+
+
+def test_settings_built_without_a_web_origin_have_none() -> None:
+    settings = Settings(database_url="postgresql+psycopg://x/y", enable_admin_routes=False)
+
+    assert settings.web_origin is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["*", "http://a.example,http://b.example", "localhost:5173", "http://pw-6612@host.example"],
+    ids=["wildcard", "comma-list", "no-scheme", "userinfo"],
+)
+def test_an_invalid_web_origin_refuses_to_start_without_echoing_it(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from backend.config import ConfigError
+
+    monkeypatch.setenv("WEB_ORIGIN", value)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "WEB_ORIGIN" in str(raised.value)
+    assert "6612" not in str(raised.value)
