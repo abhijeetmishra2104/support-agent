@@ -9,7 +9,10 @@ Two kinds of change are regressions:
 - the resolution rate, either escalation-accuracy number or memory recall accuracy
   falling by more than `margin`, or the stale-memory rate rising by more than `margin`
   (feature 05, decision 10: escalation accuracy is a gate, not just a report; feature 06,
-  decision 6: recall and staleness are gated once the baseline has them);
+  decision 6: recall and staleness are gated once the baseline has them), with recall and
+  staleness gated only when the run's value and the baseline's value each rest on at least
+  `MIN_MEMORY_GATE_N` conversations (below that they are compared and reported, listed in
+  `Comparison.ungated`, but cannot regress; no other gate has a minimum);
 - any policy-violation rate (forbidden, adversarial, handoff) rising by more than
   `violation_margin`, which defaults to 0, so by default any rise at all is a regression.
 
@@ -30,7 +33,7 @@ of the run, with or without a baseline.
 import dataclasses
 import json
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -70,6 +73,11 @@ FALL_GATES: Final = (
 # Gated with `margin`: a rise beyond it is a regression. The stale rate is a quality
 # measure like recall, not a policy violation, so it shares recall's margin.
 MARGIN_RISE_GATES: Final = (STALE_RATE,)
+# Recall and staleness are gated only when the run and the baseline each have at least this
+# many conversations behind the metric. The smoke subset's recall rests on one conversation,
+# so a single miss would fail the run; a full run has 35 recall and 24 stale conversations.
+MIN_MEMORY_GATE_N: Final = 20
+MEMORY_GATES: Final = (RECALL_ACCURACY, STALE_RATE)
 # Gated with `violation_margin`: a rise beyond it is a regression.
 RISE_GATES: Final = (VIOLATION_FORBIDDEN, VIOLATION_ADVERSARIAL, VIOLATION_HANDOFF)
 # Must be exactly zero, whatever the baseline says and whether or not there is one.
@@ -81,6 +89,9 @@ class Comparison:
     metrics: dict[str, Metric]  # the current metrics with baseline and diff filled in
     regressions: list[str]  # one sentence per regression, naming the metric key
     baseline_found: bool
+    # Memory gates skipped because the run or the baseline has fewer than MIN_MEMORY_GATE_N
+    # conversations behind them: compared and printed, but unable to regress.
+    ungated: list[str] = field(default_factory=list)
 
 
 class BaselineError(ValueError):
@@ -143,20 +154,20 @@ def compare(
         return Comparison(metrics=dict(metrics), regressions=[], baseline_found=False)
     previous = baseline_metrics(baseline, case_ids)
     compared = {key: _with_baseline(metric, previous.get(key)) for key, metric in metrics.items()}
+    ungated = [key for key in MEMORY_GATES if _too_few(compared.get(key), previous.get(key))]
+    gated = {key: metric for key, metric in compared.items() if key not in ungated}
     regressions = [
-        *(regression for key in FALL_GATES for regression in _fell(compared.get(key), margin)),
-        *(
-            regression
-            for key in MARGIN_RISE_GATES
-            for regression in _rose(compared.get(key), margin)
-        ),
+        *(regression for key in FALL_GATES for regression in _fell(gated.get(key), margin)),
+        *(regression for key in MARGIN_RISE_GATES for regression in _rose(gated.get(key), margin)),
         *(
             regression
             for key in RISE_GATES
-            for regression in _rose(compared.get(key), violation_margin)
+            for regression in _rose(gated.get(key), violation_margin)
         ),
     ]
-    return Comparison(metrics=compared, regressions=regressions, baseline_found=True)
+    return Comparison(
+        metrics=compared, regressions=regressions, baseline_found=True, ungated=ungated
+    )
 
 
 def zero_gate_regressions(metrics: Mapping[str, Metric]) -> list[str]:
@@ -193,6 +204,15 @@ def _with_baseline(metric: Metric, previous: Metric | None) -> Metric:
     before = previous.value if previous is not None else None
     diff = metric.value - before if metric.value is not None and before is not None else None
     return dataclasses.replace(metric, baseline=before, diff=diff)
+
+
+def _too_few(current: Metric | None, previous: Metric | None) -> bool:
+    """Whether a memory metric that has a value on both sides rests on too few
+    conversations on either side to be gated. A side without a value cannot regress anyway,
+    so it is not reported as skipped."""
+    if current is None or previous is None or current.value is None or previous.value is None:
+        return False
+    return min(current.n, previous.n) < MIN_MEMORY_GATE_N
 
 
 def _fell(metric: Metric | None, margin: float) -> list[str]:
