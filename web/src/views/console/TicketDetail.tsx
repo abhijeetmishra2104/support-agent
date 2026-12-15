@@ -51,14 +51,21 @@ function shownTicket(polled: Ticket | undefined, override: Override | null): Tic
 }
 
 export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
-  const polled = usePolling(() => storeApi.getTicket(ticketId), TICKET_POLL_MS, String(ticketId));
   const [override, setOverride] = useState<Override | null>(null);
+  // Polling stops once the ticket is closed, here or already when opened: closing is final,
+  // so there is nothing left to wait for. The component is keyed by ticket, so this resets.
+  const [closed, setClosed] = useState(false);
+  const polled = usePolling(() => storeApi.getTicket(ticketId), closed ? null : TICKET_POLL_MS, String(ticketId));
   const [draft, setDraft] = useState("");
   const [action, setAction] = useState<"reply" | "close" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const replyId = useId();
   const ticket = shownTicket(polled.data, override);
+  // Updated while rendering rather than in an effect, which would cost an extra render.
+  if (!closed && ticket?.status === "closed") {
+    setClosed(true);
+  }
 
   // The ticket was just picked: start reading at its heading (on a phone, this also
   // scrolls the detail into view below the list).

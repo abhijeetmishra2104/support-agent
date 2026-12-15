@@ -21,7 +21,8 @@ interface Snapshot<T> {
 /**
  * Calls `load` now and then every `intervalMs` (or once, when it is null), restarting
  * whenever `key` changes. The next call is scheduled only after the previous one settles,
- * so slow responses never pile up. A response that arrives after the key changed or the
+ * so slow responses never pile up. Setting `intervalMs` to null later stops polling without
+ * one more call (a closed ticket has nothing left to change); `refresh` still loads once. A response that arrives after the key changed or the
  * component unmounted is dropped, so a previous customer's data never shows for the next.
  */
 export function usePolling<T>(
@@ -38,8 +39,12 @@ export function usePolling<T>(
   const [tick, setTick] = useState(0);
   // The latest `load`, so an inline function does not restart polling on every render.
   const loadRef = useRef(load);
+  // Read when each call is due rather than listed as an effect dependency: a change would
+  // restart the effect, and restarting loads at once.
+  const intervalRef = useRef(intervalMs);
   useEffect(() => {
     loadRef.current = load;
+    intervalRef.current = intervalMs;
   });
 
   useEffect(() => {
@@ -62,8 +67,13 @@ export function usePolling<T>(
           }));
         }
       }
-      if (!controller.signal.aborted && intervalMs !== null) {
-        timer = setTimeout(() => void run(), intervalMs);
+      const interval = intervalRef.current;
+      if (!controller.signal.aborted && interval !== null) {
+        timer = setTimeout(() => {
+          if (intervalRef.current !== null) {
+            void run();
+          }
+        }, interval);
       }
     }
 
@@ -72,7 +82,7 @@ export function usePolling<T>(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [key, intervalMs, tick]);
+  }, [key, tick]);
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
   const current = snapshot.key === key;
