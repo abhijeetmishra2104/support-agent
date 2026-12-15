@@ -25,6 +25,7 @@ import {
   findStatus,
   findTrace,
   humanEntry,
+  isBefore,
   jsonResponse,
   mainRegion,
   memory,
@@ -746,5 +747,91 @@ describe("a transcript reload that fails", () => {
       { content: QUESTION },
       { content: SECOND_QUESTION },
     ]);
+  });
+
+  const SECOND_MEMORY = "Ships to the office address on weekdays";
+
+  /** First POST streams the order turn (with MEMORY_USED); the second streams a plain turn
+   * that used SECOND_MEMORY. */
+  function serveTwoTurns(): void {
+    let sends = 0;
+    api.on("POST", "agent", MESSAGES, () => {
+      sends += 1;
+      return sseResponse(
+        sends === 1
+          ? orderTurnStream()
+          : sseEvent("memories", { source: "search", memories: [turnMemory(4, SECOND_MEMORY)] }) +
+              sseEvent("reply", { text: SECOND_ANSWER, outcome: "answered" }),
+      );
+    });
+  }
+
+  async function sendSecondTurn(user: ReturnType<typeof renderApp>["user"]): Promise<void> {
+    await user.click(composer());
+    await user.paste(SECOND_QUESTION);
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: /^send$/i });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await user.click(send);
+  }
+
+  it("files the next turn's memories under that turn once the transcript is read", async () => {
+    serveTwoTurns();
+    let reloads = 0;
+    api.on("GET", "agent", TRANSCRIPT, () => {
+      reloads += 1;
+      return reloads === 1
+        ? errorResponse(503, "service_unavailable", "The agent is unavailable right now.")
+        : jsonResponse(
+            transcript([
+              userEntry(QUESTION),
+              toolCallEntry("call_1", "get_order", ORDER_ARGS),
+              toolResultEntry("call_1", "get_order", ORDER_OUTPUT),
+              assistantEntry(ANSWER),
+              userEntry(SECOND_QUESTION),
+              assistantEntry(SECOND_ANSWER),
+            ]),
+          );
+    });
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion());
+    await sendSecondTurn(user);
+    // The trace for the first turn appears only once the transcript has been read.
+    await findTrace("get_order");
+
+    const firstReply = bubbleWithLabel(await screen.findByText(ANSWER), "Agent");
+    const secondReply = bubbleWithLabel(await screen.findByText(SECOND_ANSWER), "Agent");
+    expect(secondReply.textContent).toContain(SECOND_MEMORY);
+    expect(secondReply.textContent).not.toContain(MEMORY_USED);
+    expect(firstReply.textContent).toContain(MEMORY_USED);
+    expect(firstReply.textContent).not.toContain(SECOND_MEMORY);
+  });
+
+  it("shows both turns once each, in order, when both reloads fail", async () => {
+    const consoleError = vi.spyOn(console, "error");
+    serveTwoTurns();
+    api.error("GET", "agent", TRANSCRIPT, 503, "service_unavailable", "The agent is unavailable right now.");
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+
+    await sendMessage(user, QUESTION);
+    await findAlert(mainRegion());
+    await sendSecondTurn(user);
+    await screen.findByText(SECOND_ANSWER);
+    await findAlert(mainRegion());
+
+    const rows = [QUESTION, ANSWER, SECOND_QUESTION, SECOND_ANSWER].map((text) => {
+      const matches = screen.getAllByText(text);
+      expect(matches, text).toHaveLength(1);
+      return matches[0] as HTMLElement;
+    });
+    for (let index = 1; index < rows.length; index += 1) {
+      expect(isBefore(rows[index - 1] as HTMLElement, rows[index] as HTMLElement)).toBe(true);
+    }
+    // Two turns sharing one identity let React drop or merge one of them on the next update.
+    const keyWarnings = consoleError.mock.calls.filter((args) => args.some((arg) => /same key/i.test(String(arg))));
+    expect(keyWarnings).toEqual([]);
   });
 });
