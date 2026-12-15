@@ -83,8 +83,11 @@ describe("app shell", () => {
   });
 });
 
-describe("a view that fails while rendering", () => {
+// The Console checks a ticket's shape itself and warns, so the view error boundary is never
+// reached here; that boundary is exercised in its own describe below.
+describe("a half-formed ticket", () => {
   const REASON = "Ticket whose body came back half-formed";
+  const BOUNDARY_MESSAGE = /This view could not be shown/;
 
   /** A ticket with its summary fields but none of its lists or handoff: a shape the
    * Console cannot draw, as a store at a different version might send. */
@@ -105,16 +108,18 @@ describe("a view that fails while rendering", () => {
     return rendered;
   }
 
-  it("shows an alert instead of a blank page and keeps the top bar", async () => {
+  it("shows a warning instead of a blank page and keeps the top bar", async () => {
     await openHalfFormedTicket();
     await findAlert();
+    expect(screen.queryByText(BOUNDARY_MESSAGE)).toBeNull();
     expect(tabs()).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
   });
 
-  it("keeps the tabs working after the failure", async () => {
+  it("shows a warning and keeps the app usable", async () => {
     const { user } = await openHalfFormedTicket();
     await findAlert();
+    expect(screen.queryByText(BOUNDARY_MESSAGE)).toBeNull();
 
     await selectView(user, "Chat");
     expect(screen.getByRole("button", { name: /new conversation/i })).toBeTruthy();
