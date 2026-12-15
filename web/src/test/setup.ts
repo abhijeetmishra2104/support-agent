@@ -8,5 +8,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  window.location.hash = "";
+  // Files that run under the node environment (the lint test) have no window.
+  if (typeof window !== "undefined") {
+    window.location.hash = "";
+  }
 });
