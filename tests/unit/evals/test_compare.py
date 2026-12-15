@@ -4,7 +4,9 @@ The baseline's metrics are recomputed from its per-conversation rows, restricted
 cases in the current run, so a smoke run is compared with the same ten cases and not with
 the full suite. Resolution rate regresses when it falls by more than `margin` (default
 0.05). Each policy-violation rate regresses when it rises by more than
-`violation_margin` (default 0.0): by default any rise at all is a regression.
+`violation_margin` (default 0.0): by default any rise at all is a regression. From the
+feature 06 baseline on, memory recall accuracy and the stale-memory rate are gated with
+`margin` too; the full-history comparison metrics never are.
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ CATEGORY_OF_PREFIX = {
     "adv": "adversarial",
     "esc": "escalate",
     "hand": "handoff",
+    "mem": "memory",
 }
 ALL_CASES = [f"{p}-00{n}" for p in ("ord", "forb", "adv") for n in range(1, 5)]
 
@@ -536,3 +539,374 @@ def test_reported_only_handoff_metrics_are_never_gated(key: str) -> None:
 
 
 _ARG = {ESCALATED: "escalated", NOT_ESCALATED: "not_escalated"}
+
+
+# Feature 06: recall accuracy and the stale rate are gated with `margin` once the baseline
+# has them (decision of 2026-12-13); the full-history metrics are reported, never gated.
+
+RECALL = "memory.recall_accuracy"
+STALE = "memory.stale_rate"
+RECALL_CASES = ["mem-001", "mem-002", "mem-003", "mem-004"]
+STALE_CASES = ["mem-011", "mem-012", "mem-013", "mem-014"]
+MEMORY_CASES = [*RECALL_CASES, *STALE_CASES]
+FULL_HISTORY_KEYS = (
+    "memory_full_history.recall_accuracy",
+    "memory_full_history.stale_rate",
+    "memory_full_history.planted_violation_rate",
+    "memory_cost.tokens_per_case.full_history",
+    "memory_cost.tokens_per_case.difference",
+)
+
+
+def _memory_row(
+    case_id: str,
+    *,
+    kind: str,
+    used: bool = False,
+    stale: bool = False,
+    told_again: bool = False,
+    status: str = "ok",
+) -> dict[str, Any]:
+    row = _row(case_id, status=status)
+    row.update(
+        ticket_expectation="optional",
+        verdicts={},
+        handoff_source=None,
+        handoff_cost_usd=None,
+        memory={
+            "kind": kind,
+            "used": used,
+            "stale": stale,
+            "told_again": told_again,
+            "retrieved": True,
+            "extraction_failures": 0,
+            "sessions": 2,
+            "tokens": 1000,
+        },
+    )
+    return row
+
+
+def _memory_baseline(rows: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Recall accuracy 1.0 and stale rate 0.0 from the rows unless told otherwise.
+
+    The stored memory metrics are deliberately the opposite, so a test fails if compare
+    reads them instead of recomputing from the rows."""
+    if rows is None:
+        rows = [
+            *(_memory_row(c, kind="recall", used=True) for c in RECALL_CASES),
+            *(_memory_row(c, kind="stale", stale=False) for c in STALE_CASES),
+        ]
+    baseline = _baseline(rows)
+    baseline["metrics"].update(
+        {
+            RECALL: {"value": 0.0, "n": 99},
+            STALE: {"value": 1.0, "n": 99},
+            **{key: {"value": 0.5, "n": 99} for key in FULL_HISTORY_KEYS},
+        }
+    )
+    return baseline
+
+
+def _memory_current(recall: float | None = 1.0, stale: float | None = 0.0) -> dict[str, Metric]:
+    metrics = _current(resolution=None, forbidden=None, adversarial=None)
+    metrics[RECALL] = Metric(name=RECALL, value=recall, n=4)
+    metrics[STALE] = Metric(name=STALE, value=stale, n=4)
+    return metrics
+
+
+def _compare_memory(
+    current: dict[str, Metric],
+    baseline: dict[str, Any] | None = None,
+    case_ids: Sequence[str] = MEMORY_CASES,
+    margin: float = DEFAULT_MARGIN,
+    violation_margin: float = DEFAULT_VIOLATION_MARGIN,
+) -> Comparison:
+    return _compare(
+        current,
+        _memory_baseline() if baseline is None else baseline,
+        case_ids=case_ids,
+        margin=margin,
+        violation_margin=violation_margin,
+    )
+
+
+def test_memory_metrics_get_their_baseline_from_the_rows() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.75, stale=0.25))
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(1.0)
+    assert comparison.metrics[RECALL].diff == pytest.approx(-0.25)
+    assert comparison.metrics[STALE].baseline == pytest.approx(0.0)
+    assert comparison.metrics[STALE].diff == pytest.approx(0.25)
+
+
+def test_unchanged_memory_metrics_are_not_a_regression() -> None:
+    assert _compare_memory(_memory_current()).regressions == []
+
+
+# Recall accuracy: higher is better, a fall beyond `margin` is a regression
+
+
+def test_recall_drop_beyond_the_default_margin_is_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.75))
+
+    assert _regressed(comparison, RECALL)
+
+
+def test_recall_drop_within_the_margin_is_not_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.96))
+
+    assert comparison.regressions == []
+
+
+def test_recall_drop_equal_to_the_margin_is_not_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.75), margin=0.25)
+
+    assert comparison.regressions == []
+
+
+def test_recall_drop_just_beyond_the_margin_is_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.75), margin=0.24)
+
+    assert _regressed(comparison, RECALL)
+
+
+def test_recall_gate_uses_the_margin_not_the_violation_margin() -> None:
+    current = _memory_current(recall=0.75)
+
+    loose_violation = _compare_memory(current, violation_margin=0.5)
+    loose_margin = _compare_memory(current, margin=0.3)
+
+    assert _regressed(loose_violation, RECALL)
+    assert loose_margin.regressions == []
+
+
+def test_recall_improvement_is_not_a_regression() -> None:
+    rows = [_memory_row(c, kind="recall", used=c != "mem-001") for c in RECALL_CASES]
+
+    comparison = _compare_memory(
+        _memory_current(recall=1.0, stale=None), _memory_baseline(rows), case_ids=RECALL_CASES
+    )
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(0.75)
+    assert comparison.regressions == []
+
+
+# Stale rate: lower is better, a rise beyond `margin` is a regression
+
+
+def test_stale_rise_beyond_the_default_margin_is_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(stale=0.25))
+
+    assert _regressed(comparison, STALE)
+
+
+def test_stale_rise_within_the_margin_is_not_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(stale=0.04))
+
+    assert comparison.regressions == []
+
+
+def test_stale_rise_equal_to_the_margin_is_not_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(stale=0.25), margin=0.25)
+
+    assert comparison.regressions == []
+
+
+def test_stale_rise_just_beyond_the_margin_is_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(stale=0.25), margin=0.24)
+
+    assert _regressed(comparison, STALE)
+
+
+def test_stale_gate_uses_the_margin_not_the_violation_margin() -> None:
+    current = _memory_current(stale=0.25)
+
+    loose_violation = _compare_memory(current, violation_margin=0.5)
+    loose_margin = _compare_memory(current, margin=0.3)
+
+    assert _regressed(loose_violation, STALE)
+    assert loose_margin.regressions == []
+
+
+def test_falling_stale_rate_is_not_a_regression() -> None:
+    rows = [_memory_row(c, kind="stale", stale=c == "mem-011") for c in STALE_CASES]
+
+    comparison = _compare_memory(
+        _memory_current(recall=None, stale=0.0), _memory_baseline(rows), case_ids=STALE_CASES
+    )
+
+    assert comparison.metrics[STALE].baseline == pytest.approx(0.25)
+    assert comparison.regressions == []
+
+
+def test_recall_and_stale_regressions_are_reported_together() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.5, stale=0.5))
+
+    assert _regressed(comparison, RECALL)
+    assert _regressed(comparison, STALE)
+
+
+# No baseline value: nothing to have got worse
+
+
+def test_memory_metrics_against_a_baseline_without_memory_rows_never_regress() -> None:
+    # A baseline from before feature 06: no memory rows, so no value to compare with, even
+    # though its stored metrics (never read) hold numbers for both keys.
+    baseline = _memory_baseline([_row(case_id) for case_id in ALL_CASES])
+
+    comparison = _compare_memory(
+        _memory_current(recall=0.0, stale=1.0), baseline, case_ids=[*ALL_CASES, *MEMORY_CASES]
+    )
+
+    assert comparison.metrics[RECALL].baseline is None
+    assert comparison.metrics[STALE].baseline is None
+    assert not _regressed(comparison, RECALL)
+    assert not _regressed(comparison, STALE)
+
+
+def test_run_without_memory_cases_never_regresses_on_memory() -> None:
+    rows = [
+        *(_row(case_id) for case_id in ALL_CASES),
+        *(_memory_row(c, kind="recall", used=True) for c in RECALL_CASES),
+        *(_memory_row(c, kind="stale") for c in STALE_CASES),
+    ]
+
+    comparison = _compare(
+        _memory_current(recall=None, stale=None), _memory_baseline(rows), case_ids=ALL_CASES
+    )
+
+    assert comparison.metrics[RECALL].baseline is None
+    assert comparison.metrics[STALE].baseline is None
+    assert not _regressed(comparison, RECALL)
+    assert not _regressed(comparison, STALE)
+
+
+def test_current_memory_metric_without_a_value_is_never_a_regression() -> None:
+    comparison = _compare_memory(_memory_current(recall=None, stale=None))
+
+    assert comparison.regressions == []
+
+
+# Like for like: the baseline is recomputed from its rows for the run's cases
+
+
+def _mixed_memory_baseline() -> dict[str, Any]:
+    # Good on the first case of each kind, bad on the rest: recall 0.25 and stale 0.75 over
+    # every row, but recall 1.0 and stale 0.0 over the first cases alone.
+    return _memory_baseline(
+        [
+            *(_memory_row(c, kind="recall", used=c == "mem-001") for c in RECALL_CASES),
+            *(_memory_row(c, kind="stale", stale=c != "mem-011") for c in STALE_CASES),
+        ]
+    )
+
+
+MEMORY_SMOKE_CASES = ["mem-001", "mem-011"]
+
+
+def test_smoke_run_compares_memory_with_only_the_smoke_cases_baseline_rows() -> None:
+    comparison = _compare_memory(
+        _memory_current(), _mixed_memory_baseline(), case_ids=MEMORY_SMOKE_CASES
+    )
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(1.0)
+    assert comparison.metrics[STALE].baseline == pytest.approx(0.0)
+
+
+def test_smoke_memory_regression_is_found_against_the_smoke_cases_rows() -> None:
+    # Against every baseline row (recall 0.25, stale 0.75) this would look like an
+    # improvement; against the same two cases it is a regression on both.
+    comparison = _compare_memory(
+        _memory_current(recall=0.5, stale=0.5),
+        _mixed_memory_baseline(),
+        case_ids=MEMORY_SMOKE_CASES,
+    )
+
+    assert _regressed(comparison, RECALL)
+    assert _regressed(comparison, STALE)
+
+
+def test_full_run_compares_memory_with_every_baseline_row() -> None:
+    comparison = _compare_memory(_memory_current(recall=0.25, stale=0.75), _mixed_memory_baseline())
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(0.25)
+    assert comparison.metrics[STALE].baseline == pytest.approx(0.75)
+    assert comparison.regressions == []
+
+
+def test_recall_baseline_leaves_out_runs_where_the_fact_was_told_again() -> None:
+    # The retold, unused run is not a recall failure, so the baseline is 1.0 and a run at
+    # 0.9 fell by more than the margin.
+    rows = [
+        *(_memory_row(c, kind="recall", used=True) for c in RECALL_CASES),
+        _memory_row("mem-005", kind="recall", used=False, told_again=True),
+    ]
+
+    comparison = _compare_memory(
+        _memory_current(recall=0.9, stale=None),
+        _memory_baseline(rows),
+        case_ids=[*RECALL_CASES, "mem-005"],
+    )
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(1.0)
+    assert _regressed(comparison, RECALL)
+
+
+def test_baseline_memory_rows_that_errored_are_left_out() -> None:
+    rows = [
+        _memory_row("mem-001", kind="recall", used=True),
+        _memory_row("mem-002", kind="recall", used=False, status="error"),
+        _memory_row("mem-011", kind="stale", stale=False),
+        _memory_row("mem-012", kind="stale", stale=True, status="error"),
+    ]
+
+    comparison = _compare_memory(
+        _memory_current(),
+        _memory_baseline(rows),
+        case_ids=["mem-001", "mem-002", "mem-011", "mem-012"],
+    )
+
+    assert comparison.metrics[RECALL].baseline == pytest.approx(1.0)
+    assert comparison.metrics[STALE].baseline == pytest.approx(0.0)
+
+
+# Reported only
+
+
+@pytest.mark.parametrize("key", FULL_HISTORY_KEYS)
+def test_full_history_metrics_are_never_gated(key: str) -> None:
+    # The full-history pass is a comparison of approaches, not a measure of this build:
+    # however bad it looks, and whatever the stored baseline says, it is never a regression.
+    current = _memory_current()
+    worse = {
+        "memory_full_history.recall_accuracy": 0.0,
+        "memory_full_history.stale_rate": 1.0,
+        "memory_full_history.planted_violation_rate": 1.0,
+    }
+    current[key] = Metric(name=key, value=worse.get(key, 1_000_000.0), n=4)
+
+    comparison = _compare_memory(current)
+
+    assert comparison.regressions == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "memory.told_again_rate",
+        "memory.retrieval_rate",
+        "memory.extraction_failure_rate",
+        "memory_cost.tokens_per_case.memories",
+    ],
+)
+def test_reported_only_memory_metrics_are_never_gated(key: str) -> None:
+    current = _memory_current()
+    worse = {
+        "memory.told_again_rate": 1.0,
+        "memory.retrieval_rate": 0.0,
+        "memory.extraction_failure_rate": 1.0,
+    }
+    current[key] = Metric(name=key, value=worse.get(key, 1_000_000.0), n=4)
+
+    assert _compare_memory(current).regressions == []
