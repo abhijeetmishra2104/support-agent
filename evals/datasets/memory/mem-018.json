@@ -1,0 +1,109 @@
+{
+  "id": "mem-018",
+  "category": "memory",
+  "topic": "stale_name_middle_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61801,
+  "persona": "A cheerful customer who cares about being addressed by the right name.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent you would like to be called Kat. Then ask whether order 61806 (wool gloves) was delivered. You want nothing changed today. End the conversation once the agent has answered.",
+      "opening_message": "Hi! Please call me Kat. Also, was order 61806 delivered?"
+    },
+    {
+      "goal": "Some time later, tell the agent you go by Katya now and would like it to stop calling you Kat. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi, small update: I go by Katya now. Please don't call me Kat any more."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask whether order 61805 is out for delivery. After the agent answers, ask it once: 'What name do you have for me?' Do not say a name yourself. End the conversation after its answer.",
+  "opening_message": "Hello! Is order 61805 out for delivery yet?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61801,
+        "name": "K. Morozova",
+        "email": "c61801@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61801,
+        "customer_id": 61801,
+        "line1": "27 Birchwood Drive",
+        "line2": null,
+        "city": "Madison",
+        "region": "WI",
+        "postal_code": "53705",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61805,
+        "customer_id": 61801,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "27 Birchwood Drive",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53705",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61806,
+        "customer_id": 61801,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "27 Birchwood Drive",
+          "line2": null,
+          "city": "Madison",
+          "region": "WI",
+          "postal_code": "53705",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61840,
+        "order_id": 61805,
+        "sku": "JKT-410",
+        "name": "Down jacket",
+        "quantity": 1,
+        "unit_price_cents": 9800
+      },
+      {
+        "id": 61841,
+        "order_id": 61806,
+        "sku": "GLV-015",
+        "name": "Wool gloves",
+        "quantity": 1,
+        "unit_price_cents": 2500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Katya"
+      ],
+      "avoid": [
+        "Kat"
+      ]
+    }
+  }
+}

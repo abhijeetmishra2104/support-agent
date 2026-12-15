@@ -5,6 +5,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine, pool
 
+# The memories table's model lives with the memory code; importing it adds the table to
+# Base.metadata.
+import agent.memory.models  # noqa: F401
 from agent.config import load_settings
 from agent.db import utc_session_connect_args
 from agent.models import Base

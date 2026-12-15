@@ -3,7 +3,8 @@
     uv run --env-file .env python -m agent.cli --customer 1
 
 Runs the agent in this process (no agent API needed), against the store API at BACKEND_URL
-and the agent database. Tool calls are printed as they happen.
+and the agent database. Tool calls are printed as they happen. Leaving with `exit` or end of
+input ends the conversation, which saves memories from it for the next one.
 """
 
 import argparse
@@ -12,9 +13,10 @@ import sys
 from collections.abc import Callable, Sequence
 
 from agent.config import ConfigError, load_settings
+from agent.conversations import ConversationEnded
 from agent.logs import configure_logging
-from agent.loop import ReplyEvent, ToolCallEvent, TurnEvent
-from agent.service import AgentService, CustomerNotFound, build_service
+from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
+from agent.service import AgentService, CustomerNotFound, EndResult, build_service
 from agent.tools.store_client import StoreUnavailable, validate_id
 
 PROMPT = "you> "
@@ -43,8 +45,11 @@ def render_event(event: TurnEvent) -> str | None:
         return terminal_safe(f"[tool] {event.name} {event.arguments}")
     if isinstance(event, ReplyEvent):
         return terminal_safe(event.text)
-    # A tool result: only a failure is worth showing.
-    return None if event.ok else terminal_safe(f"[tool] {event.name} failed: {event.error}")
+    if isinstance(event, ToolResultEvent) and not event.ok:
+        # Of the tool results, only a failure is worth showing.
+        return terminal_safe(f"[tool] {event.name} failed: {event.error}")
+    # A successful tool result, or the saved notes the turn used.
+    return None
 
 
 def chat(
@@ -52,7 +57,8 @@ def chat(
     customer_id: int,
     read_line: Callable[[str], str] = input,
     write: Callable[[str], None] = print,
-) -> None:
+) -> int:
+    """Chat until `exit` or end of input; the conversation's id, still open."""
     conversation = service.start_conversation(customer_id)
     write(
         f"Conversation {conversation.id} as customer {customer_id}. Type '{EXIT_COMMAND}' to leave."
@@ -61,15 +67,21 @@ def chat(
         try:
             line = read_line(PROMPT)
         except EOFError:
-            return
+            return conversation.id
         if line.strip() == EXIT_COMMAND:
-            return
+            return conversation.id
         if not line.strip():
             continue
         for event in service.send_message(conversation.id, line):
             rendered = render_event(event)
             if rendered is not None:
                 write(rendered)
+
+
+def describe_end(result: EndResult) -> str:
+    if result.extraction == "failed":
+        return f"Conversation {result.conversation_id} ended. No memories could be saved."
+    return f"Conversation {result.conversation_id} ended. Memories saved: {len(result.memories)}."
 
 
 def _customer_id(text: str) -> int:
@@ -89,7 +101,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     configure_logging()
     try:
-        chat(build_service(load_settings()), args.customer)
+        service = build_service(load_settings())
+        conversation_id = chat(service, args.customer)
+        # Ended here rather than in chat, so an interrupted chat (Ctrl-C) is left to the
+        # agent API's idle sweep instead of extracting from a half-finished exchange.
+        print(describe_end(service.end_conversation(conversation_id)))
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 1
@@ -98,6 +114,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     except StoreUnavailable:
         print("The store API could not be reached. Is it running?", file=sys.stderr)
+        return 1
+    except ConversationEnded:
+        # Ended elsewhere, usually by the agent API's idle sweep, which also saved its
+        # memories; it is never reopened, so the only way on is a new chat.
+        print(
+            "This conversation has ended elsewhere, for example after being left idle. Start "
+            "the chat again to continue.",
+            file=sys.stderr,
+        )
         return 1
     except KeyboardInterrupt:
         return 130

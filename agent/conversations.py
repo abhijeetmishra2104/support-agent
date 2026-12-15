@@ -6,19 +6,46 @@ The store tickets a conversation opened are kept here too, one row each.
 """
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, func, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
-from agent.llm import HistoryItem, ModelCallRecord
+from agent.llm import (
+    BACKOFF_SECONDS,
+    MAX_ATTEMPTS,
+    MODEL_TIMEOUT_SECONDS,
+    HistoryItem,
+    ModelCallRecord,
+)
+from agent.memory import TranscriptLine
+from agent.memory.extract import MAX_CANDIDATES
 from agent.models import Conversation, ConversationTicket, Message, ModelCall
-from agent.schemas import ModelUsageOut, TranscriptEntry
+from agent.schemas import MemoryMode, ModelUsageOut, TranscriptEntry
 
-CallPurpose = Literal["turn", "handoff"]
+CallPurpose = Literal["turn", "handoff", "memory", "embedding"]
+# How a conversation can end from now on; "migrated" is only ever written by migration 0003.
+EndReason = Literal["requested", "idle"]
 # One stored item as the transcript reads it: (id, kind, item, created_at).
 StoredItem = tuple[int, str, dict[str, Any], datetime]
+
+# A conversation with no message for this long is ended by the idle sweep, which ends at
+# most IDLE_BATCH of them per pass. The one source for both: the sweeper and the service
+# read them from here.
+IDLE_MINUTES = 30
+IDLE_BATCH = 5
+# Forgetting memories also cuts off conversations that ended this recently, so that an
+# extraction still running then drops what it saved. The window must outlast the slowest
+# extraction, so it is derived from the limits that bound one rather than guessed: one
+# extraction call, one batch of embeddings and one add-or-update decision per candidate,
+# each tried MAX_ATTEMPTS times for up to the timeout, with the backoff waits between
+# (about 21 minutes with today's limits). Doubled for the database work between the calls
+# and for a busy host; a longer window costs nothing but cutting off conversations whose
+# extraction has long finished, which changes nothing for them.
+_EXTRACTION_CALLS = 1 + 1 + MAX_CANDIDATES
+_SLOWEST_CALL_SECONDS = MAX_ATTEMPTS * MODEL_TIMEOUT_SECONDS + sum(BACKOFF_SECONDS)
+RECENTLY_ENDED = 2 * timedelta(seconds=_EXTRACTION_CALLS * _SLOWEST_CALL_SECONDS)
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
@@ -32,8 +59,23 @@ class ConversationNotFound(Exception):  # noqa: N818 (the plan fixes the name)
     pass
 
 
-def create_conversation(session: Session, customer_id: int) -> Conversation:
-    conversation = Conversation(customer_id=customer_id)
+class ConversationEnded(Exception):  # noqa: N818 (the plan fixes the name)
+    """The conversation has ended and takes no more messages; it is never reopened."""
+
+
+def create_conversation(
+    session: Session,
+    customer_id: int,
+    *,
+    memory_mode: MemoryMode = "memories",
+    history_conversation_ids: Sequence[int] = (),
+) -> Conversation:
+    """`history_conversation_ids` must already be checked as this customer's."""
+    conversation = Conversation(
+        customer_id=customer_id,
+        memory_mode=memory_mode,
+        history_conversation_ids=list(history_conversation_ids),
+    )
     session.add(conversation)
     session.flush()
     # created_at is set by the database; load it now so it is there after commit.
@@ -171,6 +213,145 @@ def _message_text(item: dict[str, Any]) -> str:
         return content
     parts = [part.get("text") or part.get("refusal") or "" for part in content]
     return "".join(parts)
+
+
+# The end of a conversation, and what the memory system reads from it
+
+
+def mark_ended(
+    session: Session,
+    conversation_id: int,
+    reason: EndReason,
+    *,
+    idle_minutes: int = IDLE_MINUTES,
+) -> Conversation | None:
+    """End the conversation, if it is still open: the conversation, or None when it does
+    not exist, has already ended or, for an idle end, is no longer idle.
+
+    One conditional UPDATE, so of two concurrent ends exactly one gets the row back: the
+    second waits for the first's row lock, then finds `ended_at` set. Only that winner may
+    go on to extract memories. An idle end checks idleness in the same UPDATE: the sweep
+    read the id a moment ago, and the customer may have written since.
+    """
+    conditions = [Conversation.id == conversation_id, Conversation.ended_at.is_(None)]
+    if reason == "idle":
+        conditions.append(_idle_for(idle_minutes))
+    query = (
+        update(Conversation)
+        .where(*conditions)
+        .values(ended_at=func.now(), end_reason=reason)
+        .returning(Conversation)
+    )
+    return session.scalars(query).one_or_none()
+
+
+def idle_conversation_ids(session: Session, minutes: int, limit: int) -> list[int]:
+    """Open conversations with no message for more than `minutes`, oldest activity first.
+
+    A conversation with no messages counts from when it started.
+    """
+    query = (
+        select(Conversation.id)
+        .where(Conversation.ended_at.is_(None), _idle_for(minutes))
+        .order_by(_last_activity(), Conversation.id)
+        .limit(limit)
+    )
+    return list(session.scalars(query))
+
+
+def _last_activity() -> ColumnElement[datetime]:
+    """When the conversation last had a message, or when it started if it has none."""
+    last_message = (
+        select(func.max(Message.created_at))
+        .where(Message.conversation_id == Conversation.id)
+        .scalar_subquery()
+    )
+    return func.coalesce(last_message, Conversation.created_at)
+
+
+def _idle_for(minutes: int) -> ColumnElement[bool]:
+    return _last_activity() < func.now() - timedelta(minutes=minutes)
+
+
+def transcript_lines(
+    session: Session, conversation_id: int, *, since: datetime | None = None
+) -> list[TranscriptLine]:
+    """What the customer and the agent said, in order: the input for memory extraction and
+    for a full-history replay. With `since`, only what was saved after that moment.
+
+    Tool calls and their output are left out (they hold store data the customer never
+    said), and so are handoff records. Empty messages are skipped.
+    """
+    query = select(Message.kind, Message.item).where(
+        Message.conversation_id == conversation_id, Message.kind.in_(("user", "assistant"))
+    )
+    if since is not None:
+        query = query.where(Message.created_at > since)
+    lines: list[TranscriptLine] = []
+    for kind, item in session.execute(query.order_by(Message.id)):
+        message = _message_text(item).strip()
+        if message:
+            lines.append(TranscriptLine("customer" if kind == "user" else "agent", message))
+    return lines
+
+
+def set_memory_cutoff(session: Session, customer_id: int) -> None:
+    """Mark now as the memory cutoff of the customer's open conversations and of those that
+    ended within RECENTLY_ENDED.
+
+    Called in the transaction that forgets their memories: what those conversations said
+    before now may hold the forgotten facts, so extraction must not read it. One that
+    ended recently may have an extraction still running, which sees the changed cutoff
+    when it finishes and drops what it saved.
+    """
+    session.execute(
+        update(Conversation)
+        .where(
+            Conversation.customer_id == customer_id,
+            or_(
+                Conversation.ended_at.is_(None),
+                Conversation.ended_at > func.now() - RECENTLY_ENDED,
+            ),
+        )
+        .values(memory_cutoff_at=func.now())
+    )
+
+
+def cut_off_conversation(session: Session, conversation_id: int) -> None:
+    """Mark now as this conversation's memory cutoff, ended or not: after a turn that asked
+    to forget, so neither the request nor the reply to it is ever extracted."""
+    session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id)
+        .values(memory_cutoff_at=func.now())
+    )
+
+
+def memory_cutoff(session: Session, conversation_id: int) -> datetime | None:
+    """The conversation's memory cutoff as committed now."""
+    return session.scalars(
+        select(Conversation.memory_cutoff_at).where(Conversation.id == conversation_id)
+    ).one_or_none()
+
+
+def set_context_memory_ids(session: Session, conversation_id: int, ids: Sequence[int]) -> None:
+    """Record which memories the conversation's context block holds, chosen once."""
+    session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id)
+        .values(context_memory_ids=list(ids))
+    )
+
+
+def owned_conversation_ids(session: Session, customer_id: int, ids: Sequence[int]) -> list[int]:
+    """The ids among `ids` that are conversations of this customer, in the order given and
+    without repeats. Anything else (another customer's, or no such conversation) is
+    dropped, so the caller can compare lengths to refuse the request."""
+    query = select(Conversation.id).where(
+        Conversation.id.in_(ids), Conversation.customer_id == customer_id
+    )
+    owned = set(session.scalars(query))
+    return [conversation_id for conversation_id in dict.fromkeys(ids) if conversation_id in owned]
 
 
 # The store tickets a conversation opened

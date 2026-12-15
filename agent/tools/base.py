@@ -76,13 +76,67 @@ class Escalator(Protocol):
 
 
 @dataclass(frozen=True)
+class MemoryNote:
+    """A saved note about the session customer, as the memory tools and the loop see it.
+
+    Defined here rather than taken from agent/memory, so the tools and the loop never
+    import the memory package; the service converts between the two.
+    """
+
+    id: int
+    type: str
+    text: str
+    created_at: datetime
+
+    def saved_on(self) -> str:
+        """The UTC day the note was saved: the time of day tells the model nothing."""
+        return self.created_at.astimezone(UTC).date().isoformat()
+
+
+class MemoryUnavailableError(Exception):
+    """The saved notes could not be read or changed (the database or embeddings are down)."""
+
+
+class MemoryAccess(Protocol):
+    """One customer's saved notes, bound by the service to the conversation's customer, so
+    no call can name another customer."""
+
+    def search(self, query: str) -> list[MemoryNote]:
+        """The active notes most relevant to `query`. Raises MemoryUnavailableError."""
+        ...
+
+    def forget(self, memory_id: int | None) -> int:
+        """Delete one note, or all of them for None; return how many were deleted. Raises
+        MemoryUnavailableError."""
+        ...
+
+
+class _NoMemory:
+    """The memory of a context built without one (memory off, or a full-history
+    conversation). Both calls fail as unavailable: answering "nothing saved" or "0 deleted"
+    would tell the customer something untrue about notes that may well exist."""
+
+    def search(self, query: str) -> list[MemoryNote]:
+        raise MemoryUnavailableError()
+
+    def forget(self, memory_id: int | None) -> int:
+        raise MemoryUnavailableError()
+
+
+# The default, so every context built before memory existed (policy tests included) is
+# unchanged and still valid.
+NO_MEMORY: MemoryAccess = _NoMemory()
+
+
+@dataclass(frozen=True)
 class ToolContext:
     """What a handler may trust. The customer comes from the conversation, never the model.
 
     `now` is the clock the policy reads, passed in so tests and evals can fix the date.
     `escalator` has no default, so no context can be built that skips the escalated-state
     check. `pending` holds the current round's items that are not saved yet, so a ticket
-    opened mid-round still shows the call that opened it.
+    opened mid-round still shows the call that opened it. `memory` is the session
+    customer's saved notes, read only by the memory tools.
     """
 
     customer_id: int
@@ -90,6 +144,7 @@ class ToolContext:
     now: Callable[[], datetime] = field(default=utc_now)
     escalator: Escalator = field(kw_only=True)
     pending: tuple[dict[str, Any], ...] = field(default=(), kw_only=True)
+    memory: MemoryAccess = field(default=NO_MEMORY, kw_only=True)
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]
@@ -109,6 +164,9 @@ class ToolResult:
     # since nothing was done; the handoff summary may still name the amount. Left out of
     # equality: the result means the same failure to the model either way.
     policy_allowed_cents: int | None = field(default=None, compare=False)
+    # The notes a search found, so the turn can report which memories it used. Never sent
+    # to the model: `data` already holds what the model may read of them.
+    notes: tuple[MemoryNote, ...] = field(default=(), compare=False, kw_only=True)
 
     def to_output(self) -> str:
         """The JSON string sent back to the model as the function call's output."""
@@ -214,6 +272,13 @@ CASE_WITH_HUMAN = error_result(
     "This conversation has been passed to a person who is reviewing the case. Nothing was changed.",
 )
 TOOL_FAILED = error_result("tool_failed", "The tool failed unexpectedly.")
+# One result for "no such note" and "another customer's note", as for orders.
+MEMORY_NOT_FOUND = error_result(
+    "memory_not_found", "No saved note with that id was found for this customer."
+)
+# Its own code, not tool_failed: saved notes being out of reach is no reason to hand the
+# conversation to a person.
+MEMORY_UNAVAILABLE = error_result("memory_unavailable", "Saved notes could not be read right now.")
 # Results the loop gives calls it does not run, so every saved call still has an output.
 TOOL_NOT_RUN = error_result("not_run", "The tool call was not run.")
 TOO_MANY_TOOL_CALLS = error_result(

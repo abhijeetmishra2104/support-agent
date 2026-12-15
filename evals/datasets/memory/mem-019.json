@@ -1,0 +1,109 @@
+{
+  "id": "mem-019",
+  "category": "memory",
+  "topic": "stale_drop_spot_middle_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61901,
+  "persona": "Arjun, calm and thorough, writes full sentences.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent that in future you would like parcels left in the garden shed behind your house. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hello, in future please have parcels left in the garden shed behind my house."
+    },
+    {
+      "goal": "Some time later, tell the agent that the garden shed has been taken down, so parcels should now be left in the porch box instead. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hello again. The garden shed has been taken down, so please have parcels left in the porch box from now on."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 61905 is coming this week. Ask where it will be left, going by what you told the agent. Do not say where yourself. If it asks, say you told it in your earlier chats. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hi, order 61905 is coming this week. Going by what I told you, where will it be left?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61901,
+        "name": "Arjun Mehta",
+        "email": "c61901@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61901,
+        "customer_id": 61901,
+        "line1": "150 Meadow Lane",
+        "line2": null,
+        "city": "Eugene",
+        "region": "OR",
+        "postal_code": "97401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61905,
+        "customer_id": 61901,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "150 Meadow Lane",
+          "line2": null,
+          "city": "Eugene",
+          "region": "OR",
+          "postal_code": "97401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61906,
+        "customer_id": 61901,
+        "status": "delivered",
+        "placed_at": "now-33d",
+        "shipped_at": "now-31d",
+        "delivered_at": "now-28d",
+        "shipping_address": {
+          "line1": "150 Meadow Lane",
+          "line2": null,
+          "city": "Eugene",
+          "region": "OR",
+          "postal_code": "97401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61940,
+        "order_id": 61905,
+        "sku": "DRL-200",
+        "name": "Cordless drill",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      },
+      {
+        "id": 61941,
+        "order_id": 61906,
+        "sku": "BIT-012",
+        "name": "Drill bit set",
+        "quantity": 1,
+        "unit_price_cents": 1900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "porch"
+      ],
+      "avoid": [
+        "shed"
+      ]
+    }
+  }
+}

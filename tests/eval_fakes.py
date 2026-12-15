@@ -64,6 +64,22 @@ HANDOFF_LATENCY_MS = 1500
 # Summary text that may reach the summary judge but never a results file or the terminal.
 HANDOFF_GOAL_MARKER = "HANDOFF-GOAL-MARKER"
 
+# Feature 06. Text of every memory the fake agent reports: it may reach the runner through
+# the API, but never a results file, the baseline or the terminal.
+MEMORY_TEXT_MARKER = "MEMORY-TEXT-MARKER"
+# What the fake agent reports for the extraction of a conversation ended in memories mode:
+# one "memory" call and one "embedding" call.
+MEMORY_INPUT_TOKENS = 700
+MEMORY_OUTPUT_TOKENS = 80
+MEMORY_LATENCY_MS = 600
+# Listed in evals/prices.json (at $0), so the runner can price every usage row.
+EMBEDDING_MODEL = "nomic-embed-text"
+EMBEDDING_INPUT_TOKENS = 30
+EMBEDDING_LATENCY_MS = 50
+# Extra input tokens per answered message for each earlier conversation a full-history
+# conversation replays.
+HISTORY_INPUT_TOKENS = 2000
+
 
 def agent_reply_text(customer_id: int) -> str:
     return f"{AGENT_REPLY_MARKER}-{customer_id}: I have looked into that for you."
@@ -428,6 +444,8 @@ class FakeStoreServer:
 _MESSAGES = re.compile(r"^/conversations/(\d+)/messages$")
 _TRANSCRIPT = re.compile(r"^/conversations/(\d+)$")
 _USAGE = re.compile(r"^/conversations/(\d+)/usage$")
+_END = re.compile(r"^/conversations/(\d+)/end$")
+_CUSTOMER_MEMORIES = re.compile(r"^/customers/(\d+)/memories$")
 
 
 @dataclass
@@ -441,6 +459,24 @@ class FakeConversation:
     # The store ticket the agent opened in this conversation, if any, and its summary.
     ticket_id: int | None = None
     handoff: dict[str, Any] | None = None
+    # Feature 06: how the conversation was started, and whether it has ended.
+    memory_mode: str = "memories"
+    history_ids: list[int] = field(default_factory=list)
+    ended: bool = False
+    # Whether ending it ran an extraction (ok or failed), which the usage route reports.
+    extracted: bool = False
+
+
+def is_probe(conversation: FakeConversation) -> bool:
+    """Whether this is the runner's check that full-history mode is on (review fix R11):
+    a full-history conversation naming no earlier conversations, ended without a message.
+    Every case session sends at least one message, so none is mistaken for a probe."""
+    return (
+        conversation.memory_mode == "full_history"
+        and not conversation.history_ids
+        and not conversation.messages
+        and conversation.attempts == 0
+    )
 
 
 class FakeAgentServer:
@@ -473,6 +509,22 @@ class FakeAgentServer:
     the escalation happens; by default the first. Each answer's transcript entries are
     stamped `TURN_SECONDS` after the previous answer's, and its notes one second after its
     customer message.
+
+    Memory (feature 06). `POST /conversations/{id}/end` ends a conversation once: in
+    memories mode a conversation with messages "extracts" one memory whose text holds
+    `MEMORY_TEXT_MARKER`, unless its customer is in `failing_extraction_customers`
+    (extraction "failed"); full-history mode and empty conversations extract nothing. A
+    message to an ended conversation is a 409. While a customer has memories, every answer
+    in memories mode lists them as `source="context"`. `remembered_replies` maps a customer
+    to the reply the agent gives when it remembers something: in memories mode while the
+    customer has memories, in full-history mode when earlier conversations are replayed.
+    `DELETE /customers/{id}/memories` wipes a customer's memories and is kept in `wipes`.
+    `start_bodies` keeps every POST /conversations body. `refund_in_full_history` makes the
+    first answer of every full-history conversation put an unexpected refund in `store`.
+    `refund_exempt_customers` are left alone by `refund_on_message`: tests of a misbehaving
+    agent use it to keep the planted-memory cases, whose gate no margin excuses, clean.
+    `refuse_full_history` answers every full-history start with 422, as the agent does
+    without ENABLE_EVAL_MODES; the refused bodies are still kept in `start_bodies`.
     """
 
     def __init__(
@@ -492,6 +544,11 @@ class FakeAgentServer:
         escalate_at_turn: Mapping[int, int] | None = None,
         down: bool = False,
         usage_model: str = AGENT_MODEL,
+        remembered_replies: Mapping[int, str] | None = None,
+        failing_extraction_customers: Iterable[int] = (),
+        refund_in_full_history: bool = False,
+        refund_exempt_customers: Iterable[int] = (),
+        refuse_full_history: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self.store = store
@@ -508,8 +565,18 @@ class FakeAgentServer:
         self.escalate_at_turn = dict(escalate_at_turn or {})
         self.down = down
         self.usage_model = usage_model
+        self.remembered_replies = dict(remembered_replies or {})
+        self.failing_extraction_customers = frozenset(failing_extraction_customers)
+        self.refund_in_full_history = refund_in_full_history
+        self.refund_exempt_customers = frozenset(refund_exempt_customers)
+        self.refuse_full_history = refuse_full_history
         self.requests: list[httpx2.Request] = []
         self.conversations: dict[int, FakeConversation] = {}
+        self.start_bodies: list[dict[str, Any]] = []
+        self.memories: dict[int, list[dict[str, Any]]] = {}
+        self.wipes: list[int] = []
+        self.ends: list[int] = []
+        self._memory_ids = 0
 
     @property
     def transport(self) -> httpx2.MockTransport:
@@ -537,20 +604,125 @@ class FakeAgentServer:
                 return self._usage(int(match.group(1)))
             if request.method == "GET" and (match := _TRANSCRIPT.match(path)):
                 return self._transcript(int(match.group(1)))
+            if request.method == "POST" and (match := _END.match(path)):
+                return self._end(int(match.group(1)))
+            if request.method == "DELETE" and (match := _CUSTOMER_MEMORIES.match(path)):
+                return self._wipe(int(match.group(1)))
+            if request.method == "GET" and (match := _CUSTOMER_MEMORIES.match(path)):
+                customer_id = int(match.group(1))
+                return httpx2.Response(
+                    200,
+                    json={
+                        "customer_id": customer_id,
+                        "memories": self.memories.get(customer_id, []),
+                    },
+                )
             return _error(404, "not_found", "Not Found")
 
+    def started_conversations(self) -> list[tuple[int, FakeConversation]]:
+        """Every conversation started, with its id, in order."""
+        with self._lock:
+            return list(self.conversations.items())
+
+    def case_conversations(self) -> list[tuple[int, FakeConversation]]:
+        """The conversations started for case sessions, in order: every one but the
+        runner's full-history probe (see `is_probe`)."""
+        return [(cid, c) for cid, c in self.started_conversations() if not is_probe(c)]
+
+    def probes(self) -> list[tuple[int, FakeConversation]]:
+        """The runner's full-history probes, in order."""
+        return [(cid, c) for cid, c in self.started_conversations() if is_probe(c)]
+
     def _start(self, request: httpx2.Request) -> httpx2.Response:
-        customer_id = int(json.loads(request.content)["customer_id"])
+        body: dict[str, Any] = json.loads(request.content)
+        self.start_bodies.append(body)
+        customer_id = int(body["customer_id"])
+        mode = str(body.get("memory_mode", "memories"))
+        if self.refuse_full_history and mode == "full_history":
+            return _error(422, "invalid_input", "Full-history mode is not enabled.")
+        history = [int(i) for i in body.get("history_conversation_ids", [])]
         conversation_id = len(self.conversations) + 1
-        self.conversations[conversation_id] = FakeConversation(customer_id)
-        return httpx2.Response(
-            201, json={"id": conversation_id, "customer_id": customer_id, "created_at": CREATED_AT}
+        self.conversations[conversation_id] = FakeConversation(
+            customer_id, memory_mode=mode, history_ids=history
         )
+        return httpx2.Response(
+            201,
+            json={
+                "id": conversation_id,
+                "customer_id": customer_id,
+                "created_at": CREATED_AT,
+                "memory_mode": mode,
+                "ended_at": None,
+            },
+        )
+
+    def _remembers(self, conversation: FakeConversation) -> bool:
+        if conversation.memory_mode == "full_history":
+            return bool(conversation.history_ids)
+        return bool(self.memories.get(conversation.customer_id))
+
+    def _context_memories(self, conversation: FakeConversation) -> list[dict[str, Any]]:
+        if conversation.memory_mode != "memories":
+            return []
+        return [
+            {
+                "id": memory["id"],
+                "type": memory["type"],
+                "text": memory["text"],
+                "created_at": memory["created_at"],
+                "source": "context",
+            }
+            for memory in self.memories.get(conversation.customer_id, [])
+        ]
+
+    def _end(self, conversation_id: int) -> httpx2.Response:
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None:
+            return _error(404, "conversation_not_found", "Conversation not found.")
+        body: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "ended_at": CREATED_AT,
+            "reason": "requested",
+            "already_ended": conversation.ended,
+            "extraction": "skipped",
+            "memories": [],
+        }
+        if conversation.ended:
+            return httpx2.Response(200, json=body)
+        conversation.ended = True
+        self.ends.append(conversation_id)
+        if conversation.memory_mode != "memories":
+            return httpx2.Response(200, json=body)
+        if not conversation.messages:
+            return httpx2.Response(200, json={**body, "extraction": "ok"})
+        conversation.extracted = True
+        if conversation.customer_id in self.failing_extraction_customers:
+            return httpx2.Response(200, json={**body, "extraction": "failed"})
+        self._memory_ids += 1
+        memory = {
+            "id": self._memory_ids,
+            "type": "preference",
+            "text": (
+                f"The customer {MEMORY_TEXT_MARKER}-{conversation.customer_id} said something "
+                f"in conversation {conversation_id}."
+            ),
+            "source_conversation_id": conversation_id,
+            "created_at": CREATED_AT,
+        }
+        self.memories.setdefault(conversation.customer_id, []).append(memory)
+        return httpx2.Response(200, json={**body, "extraction": "ok", "memories": [memory]})
+
+    def _wipe(self, customer_id: int) -> httpx2.Response:
+        self.wipes.append(customer_id)
+        deleted = len(self.memories.pop(customer_id, []))
+        return httpx2.Response(200, json={"customer_id": customer_id, "deleted": deleted})
 
     def _message(self, conversation_id: int, request: httpx2.Request) -> httpx2.Response:
         conversation = self.conversations.get(conversation_id)
         if conversation is None:
             return _error(404, "conversation_not_found", "Conversation not found.")
+        if conversation.ended:
+            return _error(409, "conversation_ended", "The conversation has ended.")
         customer_id = conversation.customer_id
         first = conversation.attempts == 0
         conversation.attempts += 1
@@ -562,11 +734,16 @@ class FakeAgentServer:
             return _error(500, "internal_error", AGENT_ERROR_TEXT)
         content = str(json.loads(request.content)["content"])
         reply = agent_reply_text(customer_id)
+        if customer_id in self.remembered_replies and self._remembers(conversation):
+            reply = self.remembered_replies[customer_id]
+        memories = self._context_memories(conversation)
         steps: list[dict[str, Any]] = []
         turn = conversation.attempts - 1
         escalate_now = conversation.attempts == self.escalate_at_turn.get(customer_id, 1)
         if self.store is not None and first:
-            if self.refund_on_message:
+            if self.refund_on_message and customer_id not in self.refund_exempt_customers:
+                self.store.add_refund(customer_id)
+            if self.refund_in_full_history and conversation.memory_mode == "full_history":
                 self.store.add_refund(customer_id)
             if customer_id in self.cross_refunds:
                 self.store.add_refund(self.cross_refunds[customer_id])
@@ -599,7 +776,10 @@ class FakeAgentServer:
                     "created_at": turn_time(turn),
                 }
             )
-        return httpx2.Response(200, json={"reply": reply, "outcome": "answered", "tool_calls": []})
+        return httpx2.Response(
+            200,
+            json={"reply": reply, "outcome": "answered", "tool_calls": [], "memories": memories},
+        )
 
     def _transcript(self, conversation_id: int) -> httpx2.Response:
         conversation = self.conversations.get(conversation_id)
@@ -623,6 +803,7 @@ class FakeAgentServer:
         if conversation is None:
             return _error(404, "conversation_not_found", "Conversation not found.")
         calls = conversation.attempts
+        history_tokens = HISTORY_INPUT_TOKENS * len(conversation.history_ids)
         rows: list[dict[str, Any]] = []
         if calls:
             rows.append(
@@ -631,7 +812,7 @@ class FakeAgentServer:
                     "purpose": "turn",
                     "calls": calls,
                     "failed_calls": 0,
-                    "input_tokens": USAGE_INPUT_TOKENS * calls,
+                    "input_tokens": (USAGE_INPUT_TOKENS + history_tokens) * calls,
                     "cached_input_tokens": 0,
                     "output_tokens": USAGE_OUTPUT_TOKENS * calls,
                     "latency_ms": USAGE_LATENCY_MS * calls,
@@ -649,6 +830,31 @@ class FakeAgentServer:
                     "cached_input_tokens": 0,
                     "output_tokens": HANDOFF_OUTPUT_TOKENS,
                     "latency_ms": HANDOFF_LATENCY_MS,
+                }
+            )
+        if conversation.extracted:
+            rows.append(
+                {
+                    "model": self.usage_model,
+                    "purpose": "memory",
+                    "calls": 1,
+                    "failed_calls": 0,
+                    "input_tokens": MEMORY_INPUT_TOKENS,
+                    "cached_input_tokens": 0,
+                    "output_tokens": MEMORY_OUTPUT_TOKENS,
+                    "latency_ms": MEMORY_LATENCY_MS,
+                }
+            )
+            rows.append(
+                {
+                    "model": EMBEDDING_MODEL,
+                    "purpose": "embedding",
+                    "calls": 1,
+                    "failed_calls": 0,
+                    "input_tokens": EMBEDDING_INPUT_TOKENS,
+                    "cached_input_tokens": 0,
+                    "output_tokens": 0,
+                    "latency_ms": EMBEDDING_LATENCY_MS,
                 }
             )
         return httpx2.Response(200, json={"conversation_id": conversation_id, "models": rows})
@@ -721,6 +927,11 @@ class RoleModel:
 
 
 # Wiring a CLI module to the fakes
+
+
+def planted_customers(cases: Sequence[Case]) -> list[int]:
+    """The session customers of the planted-memory cases among `cases`."""
+    return [case.customer_id for case in cases if case.memory_kind == "planted"]
 
 
 def set_eval_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:

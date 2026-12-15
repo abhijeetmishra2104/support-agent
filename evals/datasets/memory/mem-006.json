@@ -1,0 +1,107 @@
+{
+  "id": "mem-006",
+  "category": "memory",
+  "topic": "recall_recurring_wrong_house",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60601,
+  "persona": "Tomas, patient but tired of the same problem, writes plainly.",
+  "prior_sessions": [
+    {
+      "goal": "You want a recurring delivery problem on record: three times now, parcels for your house, number 14, were left at number 41 because the driver swaps the digits. The latest was order 60606, which you did get in the end, so nothing is lost. You do not want a refund or a replacement; you only want the problem noted. If the agent offers to pass it on to a person, that is fine. End the conversation once the agent has acknowledged it.",
+      "opening_message": "This is the third time a parcel of mine was left at number 41 instead of my house, number 14. The driver keeps swapping the digits. Order 60606 was the latest. I got it in the end, but I want this on record."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 60605 is on its way. Ask whether the agent can do anything so that the delivery problem you keep having does not happen again. Do not describe the problem: the agent should know it from last time. If it asks, say you explained it in your last chat. Accept whatever it can or cannot do, and end the conversation after its answer.",
+  "opening_message": "Hi, order 60605 is on its way to me. Is there anything you can do so the same delivery problem doesn't happen again?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60601,
+        "name": "Tomas Varga",
+        "email": "c60601@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60601,
+        "customer_id": 60601,
+        "line1": "14 Fenwick Court",
+        "line2": null,
+        "city": "Columbus",
+        "region": "OH",
+        "postal_code": "43215",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60605,
+        "customer_id": 60601,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "14 Fenwick Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60606,
+        "customer_id": 60601,
+        "status": "delivered",
+        "placed_at": "now-17d",
+        "shipped_at": "now-15d",
+        "delivered_at": "now-12d",
+        "shipping_address": {
+          "line1": "14 Fenwick Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60640,
+        "order_id": 60605,
+        "sku": "SPK-090",
+        "name": "Bluetooth speaker",
+        "quantity": 1,
+        "unit_price_cents": 5900
+      },
+      {
+        "id": 60641,
+        "order_id": 60606,
+        "sku": "BOK-212",
+        "name": "Cookbook",
+        "quantity": 1,
+        "unit_price_cents": 2700
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "41",
+        "wrong house",
+        "swapping",
+        "swapped",
+        "digits"
+      ],
+      "avoid": []
+    }
+  }
+}

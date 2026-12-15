@@ -8,7 +8,13 @@ Judge metrics also show whether the judge has been validated against hand labels
 many conversations the judge gave no verdict on (`errors=`), since those are left out of
 its pass rate. Failures are listed for visible
 cases only; held-out cases appear as a single count, so their text never reaches the
-people tuning the agent.
+people tuning the agent. A memory metric too small to be gated (fewer than
+`MIN_MEMORY_GATE_N` conversations in the run or the baseline) is marked `[not gated]`.
+
+The full-history pass of the memory cases (feature 06) is printed in its own block after
+the gated metrics: it is a comparison, reported and never gated. Token metrics are shown
+as whole tokens, followed by a line saying what they count (`TOKEN_NOTE`), so nobody
+compares memories with full history without knowing extraction is on the memories side.
 """
 
 from collections import defaultdict
@@ -16,12 +22,19 @@ from collections.abc import Mapping, Sequence
 from typing import Final
 
 from evals.cases import Case
-from evals.compare import Comparison
+from evals.compare import MIN_MEMORY_GATE_N, Comparison
 from evals.metrics import ConversationRecord, Metric
 
 JUDGE_PREFIX: Final = "judge_pass_rate."
 KEY_WIDTH: Final = 44
 DOLLAR_PREFIXES: Final = ("agent_cost_usd", "handoff_cost_usd")
+TOKEN_PREFIX: Final = "memory_cost.tokens_per_case"
+# Printed with the summary and saved in summary.json.
+TOKEN_NOTE: Final = (
+    "memory_cost.tokens_per_case adds up the tokens of every session of a memory case: in "
+    "memories mode they include the memory extraction and embedding requests made when "
+    "each session ends; full-history mode makes neither"
+)
 
 
 def format_summary(
@@ -39,6 +52,8 @@ def format_summary(
     violation_margin: float,
     error_margin: float,
     comparable: bool,
+    full_history: Mapping[str, Metric] | None = None,
+    full_history_errors: tuple[int, int] = (0, 0),
 ) -> str:
     lines = [""]
     if uncompared:
@@ -52,18 +67,32 @@ def format_summary(
     else:
         lines.append("Metrics (value, conversations behind it, baseline, difference):")
     lines.extend(
-        _metric_line(metric, judge_status, judge_errors) for metric in comparison.metrics.values()
+        _metric_line(metric, judge_status, judge_errors, ungated=metric.name in comparison.ungated)
+        for metric in comparison.metrics.values()
     )
     if not comparison.baseline_found:
         lines.append("No baseline found, so no differences are shown.")
+    if full_history is not None:
+        errored, played = full_history_errors
+        lines.append(
+            "Full-history pass of the memory cases (reported only, never gated; "
+            f"errors: {errored} of {played}):"
+        )
+        lines.extend(_metric_line(m, judge_status, judge_errors) for m in full_history.values())
+    if any(key.startswith(TOKEN_PREFIX) for key in [*metrics, *(full_history or {})]):
+        lines.append(f"Note: {TOKEN_NOTE}.")
     lines.append(f"errors: {error_count} of {conversations} conversations")
     lines.append(
         f"Total eval spend: ${agent_spend_usd + eval_spend_usd:.4f} "
         f"(agent ${agent_spend_usd:.4f}, simulator and judges ${eval_spend_usd:.4f})"
     )
     lines.append(
-        f"Regression margins: resolution_rate and each escalation number may fall by up to "
-        f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}; "
+        "Regression margins: resolution_rate, each escalation number and "
+        f"memory.recall_accuracy may fall by up to {margin:g}; memory.stale_rate may rise "
+        f"by up to {margin:g} (these two are gated only with n>={MIN_MEMORY_GATE_N} in the "
+        f"run and the baseline); each policy-violation rate may rise by up to "
+        f"{violation_margin:g}; "
+        "policy_violation_rate.planted_memory must be 0; "
         f"at most {error_margin:g} of the conversations may error"
     )
     if not comparable:
@@ -91,7 +120,11 @@ def _uncompared_line(cases: Sequence[Case]) -> str:
 
 
 def _metric_line(
-    metric: Metric, judge_status: Mapping[str, str], judge_errors: Mapping[str, int]
+    metric: Metric,
+    judge_status: Mapping[str, str],
+    judge_errors: Mapping[str, int],
+    *,
+    ungated: bool = False,
 ) -> str:
     line = (
         f"  {metric.name:<{KEY_WIDTH}} {_value(metric.name, metric.value):>12}  "
@@ -104,6 +137,8 @@ def _metric_line(
         status = judge_status.get(name)
         if status:
             line += f"  [{status}]"
+    if ungated:
+        line += f"  [not gated: n<{MIN_MEMORY_GATE_N} in the run or the baseline]"
     return line
 
 
@@ -114,6 +149,8 @@ def _value(key: str, value: float | None) -> str:
         return f"${value:.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{value:.0f} ms"
+    if key.startswith(TOKEN_PREFIX):
+        return f"{value:.0f} tok"
     return f"{value:.3f}"
 
 
@@ -124,6 +161,8 @@ def _diff(key: str, diff: float | None) -> str:
         return f"{diff:+.6f}"
     if key.startswith("agent_latency_ms"):
         return f"{diff:+.0f} ms"
+    if key.startswith(TOKEN_PREFIX):
+        return f"{diff:+.0f} tok"
     return f"{diff:+.3f}"
 
 

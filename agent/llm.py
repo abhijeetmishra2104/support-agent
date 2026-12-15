@@ -10,7 +10,8 @@ off, so each attempt is timed, logged and recorded as its own `model_calls` row.
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
 
@@ -128,6 +129,23 @@ class ModelClient(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class EmbeddingResponse:
+    # One vector per input text, in the order the texts were given.
+    vectors: list[list[float]]
+    input_tokens: int | None
+    request_id: str | None
+
+
+class EmbeddingClient(Protocol):
+    @property
+    def model(self) -> str: ...
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
+        """Make exactly one attempt; retrying is the caller's job."""
+        ...
+
+
 class OpenAIModelClient:
     def __init__(
         self, client: openai.OpenAI, model: str, reasoning_effort: str | None = None
@@ -141,7 +159,7 @@ class OpenAIModelClient:
         return self._model
 
     def create(self, request: ModelRequest) -> ModelResponse:
-        try:
+        with _sdk_errors_mapped():
             response = self._client.responses.create(
                 model=self._model,
                 instructions=request.instructions,
@@ -156,16 +174,55 @@ class OpenAIModelClient:
                 text=_text_config(request.text_format),
                 reasoning=self._reasoning,
             )
-        # `from None` keeps the SDK exception, whose message can quote the request, out of
-        # any traceback that reaches a log.
-        except openai.APIConnectionError as error:  # includes APITimeoutError
-            raise TransientModelError(type(error).__name__) from None
-        except openai.APIStatusError as error:
-            raise _status_error(error) from None
-        except openai.APIError as error:
-            # A response the SDK could not read. Retrying the same request is unlikely to help.
-            raise PermanentModelError(type(error).__name__) from None
         return _parse_response(response)
+
+
+class OpenAIEmbeddingClient:
+    def __init__(self, client: openai.OpenAI, model: str, dimensions: int) -> None:
+        self._client = client
+        self._model = model
+        self._dimensions = dimensions
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
+        with _sdk_errors_mapped():
+            response = self._client.embeddings.create(
+                model=self._model,
+                input=list(texts),
+                # Sent on every call so a model with another native size either shortens its
+                # vectors to ours or refuses (400); the caller still checks each length.
+                dimensions=self._dimensions,
+                # Explicit, because the SDK otherwise asks for base64 and decodes it itself,
+                # and a server that only speaks floats would then send something else.
+                encoding_format="float",
+            )
+        usage = response.usage
+        # The API numbers each vector by its input's position; the list order is not promised.
+        ordered = sorted(response.data, key=lambda item: item.index)
+        return EmbeddingResponse(
+            vectors=[list(item.embedding) for item in ordered],
+            input_tokens=getattr(usage, "prompt_tokens", None),
+            request_id=response._request_id,
+        )
+
+
+@contextmanager
+def _sdk_errors_mapped() -> Iterator[None]:
+    """Turn the SDK's exceptions into TransientModelError or PermanentModelError."""
+    # `from None` keeps the SDK exception, whose message can quote the request, out of any
+    # traceback that reaches a log.
+    try:
+        yield
+    except openai.APIConnectionError as error:  # includes APITimeoutError
+        raise TransientModelError(type(error).__name__) from None
+    except openai.APIStatusError as error:
+        raise _status_error(error) from None
+    except openai.APIError as error:
+        # A response the SDK could not read. Retrying the same request is unlikely to help.
+        raise PermanentModelError(type(error).__name__) from None
 
 
 def _reasoning_config(effort: str | None) -> Reasoning | openai.Omit:
@@ -242,15 +299,46 @@ def make_openai_model_client(
     ]
     if missing:
         raise ConfigError(f"Set {' and '.join(missing)} before starting the agent.")
+    client = _openai_sdk_client(api_key, transport, base_url)
+    return OpenAIModelClient(client, model, reasoning_effort)
+
+
+def make_openai_embedding_client(
+    api_key: str,
+    model: str,
+    transport: httpx2.BaseTransport | None = None,
+    *,
+    base_url: str | None = None,
+    dimensions: int,
+) -> OpenAIEmbeddingClient:
+    """Build the real embeddings client. `transport` lets tests answer HTTP requests.
+
+    `base_url` points it at another server that speaks the embeddings API, such as a local
+    Ollama; None means the OpenAI API. Every request asks for `dimensions`-long vectors.
+    """
+    missing = [
+        name
+        for name, value in (("EMBEDDING_MODEL", model), ("OPENAI_API_KEY", api_key))
+        if not value
+    ]
+    if missing:
+        raise ConfigError(f"Set {' and '.join(missing)} before starting the agent.")
+    client = _openai_sdk_client(api_key, transport, base_url)
+    return OpenAIEmbeddingClient(client, model, dimensions)
+
+
+def _openai_sdk_client(
+    api_key: str, transport: httpx2.BaseTransport | None, base_url: str | None
+) -> openai.OpenAI:
     http_client = openai.DefaultHttpx2Client(transport=transport) if transport else None
-    client = openai.OpenAI(
+    return openai.OpenAI(
         api_key=api_key,
         base_url=base_url or DEFAULT_OPENAI_BASE_URL,
-        max_retries=0,  # complete_with_retries retries, so every attempt is recorded
+        # Our retry loop retries instead, so every attempt is timed, logged and recorded.
+        max_retries=0,
         timeout=MODEL_TIMEOUT_SECONDS,
         http_client=http_client,
     )
-    return OpenAIModelClient(client, model, reasoning_effort)
 
 
 def complete_with_retries(
@@ -269,27 +357,89 @@ def complete_with_retries(
     after MAX_ATTEMPTS transient failures or on the first permanent one; any other exception
     is raised as it is, without a retry.
     """
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    return _with_retries(
+        model.model, lambda: model.create(request), _ok_record, on_call, sleep, clock, purpose
+    )
+
+
+def embed_with_retries(
+    client: EmbeddingClient,
+    texts: Sequence[str],
+    on_call: Callable[[ModelCallRecord], None],
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.perf_counter,
+    *,
+    purpose: str = "embedding",
+    max_attempts: int = MAX_ATTEMPTS,
+) -> EmbeddingResponse:
+    """Embed `texts`, with the same attempts, backoff, logging and errors as a model call.
+
+    `max_attempts` below MAX_ATTEMPTS gives up sooner, for a caller that can do without the
+    answer and should not make the customer wait for the retries (1: a single attempt)."""
+    return _with_retries(
+        client.model,
+        lambda: client.embed(texts),
+        _embedding_ok_record,
+        on_call,
+        sleep,
+        clock,
+        purpose,
+        max_attempts,
+    )
+
+
+def _with_retries[T](
+    model: str,
+    attempt_once: Callable[[], T],
+    ok_record: Callable[[str, int, T, float], ModelCallRecord],
+    on_call: Callable[[ModelCallRecord], None],
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    purpose: str,
+    max_attempts: int = MAX_ATTEMPTS,
+) -> T:
+    """The retry loop shared by model and embedding calls; see complete_with_retries."""
+    # Never more than MAX_ATTEMPTS: BACKOFF_SECONDS has a wait for each retry up to it.
+    max_attempts = max(1, min(max_attempts, MAX_ATTEMPTS))
+    for attempt in range(1, max_attempts + 1):
         start = clock()
         try:
-            response = model.create(request)
+            response = attempt_once()
         except (TransientModelError, PermanentModelError) as error:
             error_type = str(error.args[0]) if error.args else type(error).__name__
-            record = _error_record(model.model, attempt, error_type, clock() - start)
+            record = _error_record(model, attempt, error_type, clock() - start)
             _report(on_call, record, purpose)
-            if isinstance(error, PermanentModelError) or attempt == MAX_ATTEMPTS:
+            if isinstance(error, PermanentModelError) or attempt == max_attempts:
                 raise ModelUnavailable(error_type) from error
             sleep(BACKOFF_SECONDS[attempt - 1])
             continue
         except Exception as error:
             # Not a model outage but a bug or an error type we did not expect: recorded like
             # any attempt, then raised unchanged, because retrying would hide it.
-            record = _error_record(model.model, attempt, type(error).__name__, clock() - start)
+            record = _error_record(model, attempt, type(error).__name__, clock() - start)
             _report(on_call, record, purpose)
             raise
-        _report(on_call, _ok_record(model.model, attempt, response, clock() - start), purpose)
+        _report(on_call, ok_record(model, attempt, response, clock() - start), purpose)
         return response
     raise AssertionError("unreachable: the last attempt returns or raises")
+
+
+def _embedding_ok_record(
+    model: str, attempt: int, response: EmbeddingResponse, seconds: float
+) -> ModelCallRecord:
+    # An embedding produces no tokens, so output is 0 rather than unknown (None).
+    return ModelCallRecord(
+        model=model,
+        attempt=attempt,
+        status="ok",
+        error_type=None,
+        input_tokens=response.input_tokens,
+        output_tokens=0,
+        cached_input_tokens=None,
+        latency_ms=_milliseconds(seconds),
+        tools_requested=[],
+        request_id=response.request_id,
+    )
 
 
 def _ok_record(

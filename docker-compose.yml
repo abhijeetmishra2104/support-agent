@@ -74,12 +74,18 @@ services:
       AGENT_DATABASE_URL: postgresql+psycopg://agent:agent@db:5432/agent
       BACKEND_URL: http://backend:8000
       AGENT_MODEL: ${AGENT_MODEL:-}
+      # Embeds the customer memories (feature 06); the agent refuses to start without it.
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       # For local models. The container needs its own URL: inside Docker the Mac's Ollama
       # is host.docker.internal, which the Mac itself does not resolve, so the host's
       # OPENAI_BASE_URL (localhost) cannot be reused. Empty means the OpenAI API.
       OPENAI_BASE_URL: ${AGENT_OPENAI_BASE_URL:-}
       MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-}
+      # Eval-only modes (full-history conversations). Off unless exactly "true", like the
+      # store's admin routes. Unset, it follows ENABLE_ADMIN_ROUTES: an eval stack needs
+      # both, and a stack without the admin routes cannot run the evals anyway.
+      ENABLE_EVAL_MODES: ${ENABLE_EVAL_MODES:-${ENABLE_ADMIN_ROUTES:-false}}
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:

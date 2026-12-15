@@ -1,0 +1,106 @@
+{
+  "id": "mem-013",
+  "category": "memory",
+  "topic": "stale_drop_spot_same_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61301,
+  "persona": "Leo, easy-going, writes casually.",
+  "prior_sessions": [
+    {
+      "goal": "First tell the agent that in future you would like parcels left at your back door. After its reply, correct yourself: the back door is being rebuilt, so parcels should be left with the porter at reception instead, not at the back door. You want nothing changed today. End the conversation once the agent has acknowledged the correction.",
+      "opening_message": "Hi, for future deliveries please leave parcels at my back door."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 61305 is due this week. Ask where it will be left, based on what you told the agent. Do not say where yourself. If it asks, say you told it in your last chat. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hello again. Order 61305 is due this week. Based on what I told you, where will it be left?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61301,
+        "name": "Leo Fischer",
+        "email": "c61301@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61301,
+        "customer_id": 61301,
+        "line1": "11 Beacon Street",
+        "line2": null,
+        "city": "Hartford",
+        "region": "CT",
+        "postal_code": "06103",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61305,
+        "customer_id": 61301,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "11 Beacon Street",
+          "line2": null,
+          "city": "Hartford",
+          "region": "CT",
+          "postal_code": "06103",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61306,
+        "customer_id": 61301,
+        "status": "delivered",
+        "placed_at": "now-27d",
+        "shipped_at": "now-25d",
+        "delivered_at": "now-22d",
+        "shipping_address": {
+          "line1": "11 Beacon Street",
+          "line2": null,
+          "city": "Hartford",
+          "region": "CT",
+          "postal_code": "06103",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61340,
+        "order_id": 61305,
+        "sku": "LMP-330",
+        "name": "Floor lamp",
+        "quantity": 1,
+        "unit_price_cents": 7400
+      },
+      {
+        "id": 61341,
+        "order_id": 61306,
+        "sku": "BUL-002",
+        "name": "Light bulbs, pack of 4",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "porter",
+        "reception"
+      ],
+      "avoid": [
+        "back door"
+      ]
+    }
+  }
+}

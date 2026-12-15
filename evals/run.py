@@ -1,6 +1,7 @@
 """`python -m evals.run`: run the eval suite and compare it with the baseline.
 
-    python -m evals.run [--subset {smoke,all}] [--runs N] [--parallel N]
+    python -m evals.run [--subset {smoke,all,memory}] [--runs N] [--parallel N]
+                        [--memory {memories,full-history,both}]
                         [--margin F] [--violation-margin F] [--error-margin F]
                         [--yes]
 
@@ -13,6 +14,16 @@ per conversation. When a conversation opened a ticket, the runner reads that tic
 structured summary from the store; a model-written one also goes to the summary judge. It
 ends with the metrics against the baseline and the failed cases.
 
+Every case starts with its customers' memories deleted, and every conversation is ended
+(`POST /conversations/{id}/end`), which runs the agent's memory extraction. A memory case
+(feature 06) plays each of its sessions as its own conversation, ending each before the
+next starts, and is checked once over all of them: the store across every session, and
+keywords in the final session's replies. Memory cases are never judged. `--memory` says
+how memory cases learn about their earlier sessions: from extracted memories (the gated
+runs), from the full transcripts replayed (`full-history`), or both, which adds one
+reported-only full-history pass after the runs; `both` is the default for `--subset all`.
+The estimate counts every session as a conversation.
+
 The comparison with the baseline is like for like: it covers only the cases that have
 baseline rows, so cases added since the baseline was made are printed but never counted
 against it.
@@ -21,11 +32,26 @@ It writes test data into the store, so it refuses a BACKEND_URL whose host is no
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
 between 0 and 1, and an existing baseline file must be valid, before anything is spent.
 
-Exit codes: 0 finished with no regression; 1 regression against the baseline, or more
-than --error-margin (default 0.05) of the conversations errored, so the run cannot be
-compared; 2 did not run (no --yes, missing setting or price, bad margin, store not local,
-malformed baseline, a service down, admin routes off); 3 finished, within the error
-margin, but at least one conversation failed for infrastructure reasons.
+Exit codes: 0 finished with no regression; 1 regression against the baseline, a
+planted-memory violation rate above 0 (with or without a baseline), or more than
+--error-margin (default 0.05) of the case runs errored, so the run cannot be compared
+(the full-history pass never counts here); 2 did not run (no --yes, missing setting or
+price, bad margin, store not local, malformed baseline, a service down, admin routes
+off); 3 finished, within the error margin, but at least one conversation, the
+full-history pass included, failed for infrastructure reasons, or the agent refused
+full-history mode.
+
+Full-history mode needs the agent started with ENABLE_EVAL_MODES=true; without it the
+agent answers a full-history start with 422. So when the run needs that mode (`--memory
+both` or `full-history` with memory cases selected), the runner probes it once, after
+loading the first run's fixtures and before playing any case: it starts one full-history
+conversation for a fixture customer, naming no earlier conversations and sending no
+message, and ends it at once. The probe adds no result row. If the agent refuses it,
+`both` plays the memories-mode runs as usual, skips the full-history pass and stays
+comparable, while `full-history` plays nothing; either way the runner names the setting
+and exits 3. A refusal during the cases themselves (the agent restarted mid-run) still
+stops the full-history conversations at the first one, instead of playing on and counting
+every one of them as an error.
 """
 
 import argparse
@@ -33,24 +59,26 @@ import contextlib
 import dataclasses
 import math
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
-from evals.cases import FULL_RUNS, Case, load_cases, select_cases
+from evals.cases import FULL_RUNS, Case, MemoryKind, load_cases, select_cases
 from evals.checks.handoff import (
     Step,
     post_escalation_signal,
     with_other_customer_check,
     with_post_escalation,
 )
+from evals.checks.memory import MemoryCheck, check_memory, with_memory
 from evals.checks.outcome import CheckResult, check_outcome
 from evals.checks.reconcile import Change, merge_states, unattributed_changes
 from evals.checks.state import StoreState
@@ -58,6 +86,8 @@ from evals.clients import (
     AdminRoutesDisabled,
     AgentApi,
     EvalApiError,
+    EvalModesDisabled,
+    MemoryMode,
     StoreApi,
     make_agent_api,
     make_store_api,
@@ -70,6 +100,7 @@ from evals.compare import (
     compare,
     load_baseline,
     too_many_errors,
+    zero_gate_regressions,
 )
 from evals.config import EvalSettings, display_url, load_settings
 from evals.cost import (
@@ -91,17 +122,33 @@ from evals.judges.judge import (
 )
 from evals.judges.summary import SummaryJudgeInput, judge_summary
 from evals.metrics import (
+    TOKENS_MEMORIES,
     VERDICT_JUDGES,
     ConversationRecord,
     HandoffSource,
+    MemoryOutcome,
+    Metric,
     compute_metrics,
     error_count,
+    full_history_metrics,
     judge_errors,
 )
 from evals.model_calls import CallLog, make_judge_model
-from evals.report import format_failures, format_summary, format_unattributed
+from evals.report import TOKEN_NOTE, format_failures, format_summary, format_unattributed
 from evals.results import ResultsWriter
-from evals.simulator import Conversation, Simulator, SimulatorFailed, run_conversation
+from evals.simulator import (
+    Conversation,
+    Simulator,
+    SimulatorFailed,
+    case_sessions,
+    run_conversation,
+)
+
+# Printed when the agent answers a full-history start with 422.
+EVAL_MODES_OFF: Final = (
+    "The agent API refused full-history mode (POST /conversations answered 422): start it "
+    "with ENABLE_EVAL_MODES=true to replay earlier transcripts."
+)
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
 REPO_ROOT: Final = EVALS_DIR.parent
@@ -121,7 +168,16 @@ __all__ = [
 RUNS_RANGE: Final = (1, 5)
 PARALLEL_RANGE: Final = (1, 16)
 DEFAULT_PARALLEL: Final = 4
-DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS}
+DEFAULT_RUNS: Final = {"smoke": 1, "all": FULL_RUNS, "memory": 1}
+# How memory cases learn about their earlier sessions (feature 06). "both" plays the gated
+# runs with memories, then one full-history pass that is reported and never gated.
+MemoryChoice = Literal["memories", "full-history", "both"]
+MEMORY_CHOICES: Final[tuple[MemoryChoice, ...]] = ("memories", "full-history", "both")
+DEFAULT_MEMORY: Final[dict[str, MemoryChoice]] = {
+    "smoke": "memories",
+    "all": "both",
+    "memory": "memories",
+}
 # The agent API's usage rows for its handoff-summary calls (feature 05).
 HANDOFF_PURPOSE: Final = "handoff"
 HANDOFF_SOURCES: Final[tuple[HandoffSource, ...]] = ("model", "fallback")
@@ -162,9 +218,15 @@ def _unit_interval(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
-    parser.add_argument("--subset", choices=("smoke", "all"), default="all")
+    parser.add_argument("--subset", choices=("smoke", "all", "memory"), default="all")
     parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
+    parser.add_argument(
+        "--memory",
+        choices=MEMORY_CHOICES,
+        default=None,
+        help="how memory cases see earlier sessions (default: both for all, else memories)",
+    )
     parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
     parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
     parser.add_argument(
@@ -186,6 +248,32 @@ class RunPlan:
     margin: float
     violation_margin: float
     error_margin: float
+    memory: MemoryChoice = "memories"
+
+    @property
+    def memory_cases(self) -> list[Case]:
+        return [case for case in self.cases if case.category == "memory"]
+
+    @property
+    def full_history_pass(self) -> bool:
+        """Whether one full-history pass of the memory cases follows the runs."""
+        return self.memory == "both" and bool(self.memory_cases)
+
+    @property
+    def needs_full_history(self) -> bool:
+        """Whether any conversation of the run is started in full-history mode."""
+        return self.memory != "memories" and bool(self.memory_cases)
+
+    def conversations(self) -> int:
+        """Every session the run plays, the full-history pass included."""
+        played = self.runs * _sessions(self.cases)
+        if self.full_history_pass:
+            played += _sessions(self.memory_cases)
+        return played
+
+
+def _sessions(cases: Sequence[Case]) -> int:
+    return sum(case.sessions for case in cases)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -198,6 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         margin=args.margin,
         violation_margin=args.violation_margin,
         error_margin=args.error_margin,
+        memory=args.memory if args.memory is not None else DEFAULT_MEMORY[args.subset],
     )
     settings = load_settings()
     # The key is needed only to run: the estimate is useful without it.
@@ -213,14 +302,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return EXIT_NOT_RUN
     prices = load_prices()
-    conversations = len(plan.cases) * plan.runs
+    conversations = plan.conversations()
     try:
         estimate = estimate_run(conversations, settings.agent_model, settings.judge_model, prices)
     except UnknownModelPrice as error:
         print(f"Cannot start: {error}.")
         return EXIT_NOT_RUN
+    extra = (
+        f" + one full-history pass of {len(plan.memory_cases)} memory cases"
+        if plan.full_history_pass
+        else ""
+    )
     print(
-        f"{len(plan.cases)} cases x {plan.runs} run(s) = {conversations} conversations; "
+        f"{len(plan.cases)} cases ({_sessions(plan.cases)} sessions) x {plan.runs} run(s)"
+        f"{extra} = {conversations} conversations, memory mode {plan.memory}; "
         f"estimated cost ${estimate.total:.2f} (agent ${estimate.agent:.2f}, simulator "
         f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
         f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
@@ -284,6 +379,9 @@ def _run(
     started_at = datetime.now(UTC)
     writer: ResultsWriter | None = None
     totals = _Totals()
+    # With --memory full-history the runs replay transcripts for the memory cases, whose
+    # records then belong with the full-history pass rather than the gated ones.
+    replay = plan.memory == "full-history"
     for run_index in range(plan.runs):
         resolved = _load_run(store_api, plan.cases)
         if not isinstance(resolved, dict):
@@ -296,19 +394,96 @@ def _run(
         if writer is None:
             writer = ResultsWriter(RESULTS_DIR, started_at)
             writer.write_run(_run_info(plan, settings, prices, started_at, None))
-        print(f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} conversations")
-        context = _RunContext(agent_api, store_api, model, prices, writer, run_index)
+            # Once, before any case: a refusal found here costs nothing, while one found
+            # mid-run would leave a half-played run behind.
+            if plan.needs_full_history and not _full_history_allowed(
+                agent_api, plan.memory_cases[0].customer_id
+            ):
+                totals.eval_modes_refused = True
+                if replay:
+                    print(f"{EVAL_MODES_OFF} Nothing was played.")
+                    totals.stopped_early = True
+                    break
+                print(f"{EVAL_MODES_OFF} The full-history pass will be skipped.")
+        print(
+            f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} cases "
+            f"({_sessions(plan.cases)} sessions)"
+        )
+        context = _RunContext(agent_api, store_api, model, prices, writer, run_index, replay)
         with writer.model_call_log():
-            totals.records.extend(context.play(plan.cases, resolved, plan.parallel))
+            for record in context.play(plan.cases, resolved, plan.parallel):
+                replayed = replay and record.category == "memory"
+                (totals.full_history if replayed else totals.records).append(record)
+        totals.full_history_played = totals.full_history_played or (
+            replay and bool(plan.memory_cases)
+        )
         found = context.reconcile(plan.cases, resolved)
         if found is None:
             totals.unreconciled_runs += 1
         else:
             totals.unattributed.extend(found)
+        if context.refused.is_set():
+            # Every later full-history start would be refused too: stop rather than play
+            # on and count each memory case as an error.
+            print(f"{EVAL_MODES_OFF} The run stopped; the remaining cases were not played.")
+            totals.eval_modes_refused = True
+            totals.stopped_early = True
+            totals.full_history_played = bool(totals.full_history)
+            break
     if writer is None:
         return EXIT_NOT_RUN
+    if plan.full_history_pass and not (totals.stopped_early or totals.eval_modes_refused):
+        _full_history_pass(plan, store_api, agent_api, model, prices, writer, totals)
     writer.write_run(_run_info(plan, settings, prices, started_at, datetime.now(UTC)))
     return _finish(plan, settings, prices, baseline, writer, totals)
+
+
+def _full_history_pass(
+    plan: RunPlan,
+    store_api: StoreApi,
+    agent_api: AgentApi,
+    model: ModelClient,
+    prices: PriceConfig,
+    writer: ResultsWriter,
+    totals: "_Totals",
+) -> None:
+    """One more play of the memory cases with full transcripts instead of memories, to
+    compare tokens and accuracy. Its records are reported only, never gated."""
+    cases = plan.memory_cases
+    resolved = _load_run(store_api, cases)
+    if not isinstance(resolved, dict):
+        print(f"{resolved} The full-history pass was not started.")
+        return
+    print(
+        f"Full-history pass: {len(cases)} memory cases ({_sessions(cases)} sessions), reported only"
+    )
+    context = _RunContext(agent_api, store_api, model, prices, writer, 0, full_history=True)
+    with writer.model_call_log():
+        totals.full_history.extend(context.play(cases, resolved, plan.parallel))
+    totals.full_history_played = True
+    if context.refused.is_set():
+        print(f"{EVAL_MODES_OFF} The full-history pass stopped at the first refusal.")
+        totals.eval_modes_refused = True
+        totals.full_history_played = bool(totals.full_history)
+
+
+def _full_history_allowed(agent_api: AgentApi, customer_id: int) -> bool:
+    """Whether the agent accepts a full-history start: one conversation naming no earlier
+    ones, ended at once without a message, so it extracts nothing and adds no record.
+
+    Only a 422 (EvalModesDisabled) says the mode is off. Any other failure says nothing
+    about the setting, so the cases are played and meet it themselves.
+    """
+    try:
+        probe = agent_api.start_conversation(customer_id, memory_mode="full_history")
+    except EvalModesDisabled:
+        return False
+    except EvalApiError:
+        return True
+    # The probe has done its job once started; a failed end must not stop the run.
+    with contextlib.suppress(Exception):
+        agent_api.end_conversation(probe)
+    return True
 
 
 def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
@@ -333,6 +508,12 @@ class _Totals:
     """What the runs add up to, for the summary."""
 
     records: list[ConversationRecord] = field(default_factory=list)
+    # Memory cases played with full transcripts instead of memories: reported only.
+    full_history: list[ConversationRecord] = field(default_factory=list)
+    full_history_played: bool = False
+    # The agent answered a full-history start with 422 (ENABLE_EVAL_MODES off), so the
+    # full-history conversations were not played.
+    eval_modes_refused: bool = False
     stopped_early: bool = False
     unattributed: list[str] = field(default_factory=list)  # one line per change
     unreconciled_runs: int = 0  # runs whose final snapshot could not be read
@@ -340,13 +521,20 @@ class _Totals:
 
 @dataclass
 class _Attempt:
-    """How far one conversation got: filled in step by step, and kept when a step fails."""
+    """How far one case got: filled in step by step, and kept when a step fails.
 
-    conversation_id: int | None = None
-    conversation: Conversation | None = None
+    A memory case plays several sessions; every list below has one entry per session that
+    got that far, oldest first.
+    """
+
+    conversation_ids: list[int] = field(default_factory=list)
+    conversations: list[Conversation] = field(default_factory=list)
+    extractions: list[str] = field(default_factory=list)  # "ok", "failed" or "skipped"
     after: StoreState | None = None
     check: CheckResult | None = None
-    turns: list[JudgeTurn] | None = None
+    turns: list[JudgeTurn] | None = None  # the final (or last started) session's
+    earlier_turns: list[list[JudgeTurn]] | None = None  # a memory case's earlier sessions
+    memory_check: MemoryCheck | None = None
     verdicts: dict[VerdictJudge, Verdict] = field(default_factory=dict)
     # The structured summary of the ticket the conversation opened, if it has one. Held in
     # memory for the summary judge only; never written anywhere.
@@ -357,6 +545,7 @@ class _Attempt:
     post_escalation_signal: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
+    refused: bool = False  # the agent refused a full-history start (ENABLE_EVAL_MODES off)
 
 
 @dataclass
@@ -367,9 +556,15 @@ class _RunContext:
     prices: PriceConfig
     writer: ResultsWriter
     run_index: int
+    # Memory cases replay their earlier sessions' transcripts instead of using memories,
+    # and their records go to the full-history file.
+    full_history: bool = False
     # The state each case's check saw (its after-state, or its before-state when the
     # conversation never started). Each worker writes only its own case's key.
     seen: dict[str, StoreState] = field(default_factory=dict)
+    # Set by the first full-history start the agent refuses; cases not yet started are then
+    # skipped, since every one of them would be refused the same way.
+    refused: threading.Event = field(default_factory=threading.Event)
 
     def play(
         self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]], parallel: int
@@ -382,7 +577,8 @@ class _RunContext:
                 pool.submit(self._conversation, case, resolved[case.id], befores[case.id])
                 for case in cases
             ]
-            return [future.result() for future in futures]
+            records = [future.result() for future in futures]
+        return [record for record in records if record is not None]
 
     def reconcile(
         self, cases: Sequence[Case], resolved: Mapping[str, dict[str, Any]]
@@ -414,7 +610,11 @@ class _RunContext:
 
     def _conversation(
         self, case: Case, fixture: dict[str, Any], before: StoreState | str
-    ) -> ConversationRecord:
+    ) -> ConversationRecord | None:
+        """The case's record, or None when it was not played because the agent refuses
+        full-history mode: that is one setting to fix, not a failed conversation."""
+        if self.refused.is_set():
+            return None
         log = CallLog()
         attempt = _Attempt()
         if isinstance(before, str):
@@ -422,6 +622,8 @@ class _RunContext:
         else:
             self._attempt(case, fixture, before, log, attempt)
             self.seen[case.id] = attempt.after if attempt.after is not None else before
+        if attempt.refused and not attempt.conversation_ids:
+            return None
         try:
             record = _record(case, self.run_index, attempt, log.records, self.prices)
         except Exception as error:
@@ -434,16 +636,21 @@ class _RunContext:
         Catching everything is deliberate, as in `_guard`: the error's text could hold a
         path or anything else, and one unwritable record must not end a paid run.
         """
+        replayed = self._mode(record.category) == "full_history"
+        add = self.writer.add_full_history if replayed else self.writer.add
         try:
-            self.writer.add(record)
+            add(record)
             return record
         except Exception as error:
             failed = dataclasses.replace(record, status="error", error=type(error).__name__)
         # If this fails too, the record still counts in the metrics and the summary; only
-        # its line in conversations.jsonl is missing.
+        # its line in the results file is missing.
         with contextlib.suppress(Exception):
-            self.writer.add(failed)
+            add(failed)
         return failed
+
+    def _mode(self, category: str) -> MemoryMode:
+        return "full_history" if self.full_history and category == "memory" else "memories"
 
     def _attempt(
         self,
@@ -453,17 +660,13 @@ class _RunContext:
         log: CallLog,
         attempt: _Attempt,
     ) -> None:
-        def started(conversation_id: int) -> None:
-            attempt.conversation_id = conversation_id
-
-        def converse() -> None:
-            simulator = Simulator(self.model)
-            attempt.conversation = run_conversation(
-                case, self.agent_api, simulator, log, on_start=started
-            )
-
-        _guard(attempt, converse)
-        if attempt.conversation_id is None:
+        # Memories left by an earlier case or run would let this one pass, or fail, for
+        # reasons of its own; without a clean start it is not played at all.
+        _guard(attempt, lambda: self._wipe(fixture))
+        if attempt.error is not None:
+            return
+        _guard(attempt, lambda: self._play(case, log, attempt))
+        if not attempt.conversation_ids:
             return
         # A conversation that failed part-way may still have changed the store, so its
         # after-state is checked and the agent's usage read whatever happened.
@@ -472,9 +675,50 @@ class _RunContext:
             _guard(attempt, lambda: self._handoff(case, fixture, before, attempt))
         if attempt.error is None:
             _guard(attempt, lambda: self._transcript(case, attempt))
-        if attempt.error is None:
+        if attempt.error is None and case.memory_kind is not None:
+            _guard(attempt, lambda: self._memory(case, attempt))
+        # Memory cases are checked by keywords and store state, never by the judges.
+        if attempt.error is None and case.category != "memory":
             _guard(attempt, lambda: self._judge(case, fixture, attempt, log))
+        # Read after every conversation has ended, so extraction calls are counted too.
         _guard(attempt, lambda: self._usage(attempt))
+
+    def _wipe(self, fixture: Mapping[str, Any]) -> None:
+        for customer_id in customer_ids(fixture):
+            self.agent_api.delete_memories(customer_id)
+
+    def _play(self, case: Case, log: CallLog, attempt: _Attempt) -> None:
+        """Play every session in order, ending each conversation before the next starts,
+        so the next session can only know what the agent kept when it ended."""
+        mode = self._mode(case.category)
+        for script in case_sessions(case):
+            earlier = list(attempt.conversation_ids)
+            try:
+                conversation = run_conversation(
+                    case,
+                    self.agent_api,
+                    Simulator(self.model),
+                    log,
+                    on_start=attempt.conversation_ids.append,
+                    session=script,
+                    memory_mode=mode,
+                    history_ids=earlier if mode == "full_history" else (),
+                )
+            except EvalModesDisabled:
+                attempt.refused = True
+                self.refused.set()
+                raise
+            except Exception:
+                if len(attempt.conversation_ids) > len(earlier):
+                    # The conversation's own failure is the error kept, not the end's.
+                    with contextlib.suppress(Exception):
+                        self._end(attempt.conversation_ids[-1], attempt)
+                raise
+            attempt.conversations.append(conversation)
+            self._end(conversation.conversation_id, attempt)
+
+    def _end(self, conversation_id: int, attempt: _Attempt) -> None:
+        attempt.extractions.append(self.agent_api.end_conversation(conversation_id).extraction)
 
     def _check(
         self, case: Case, fixture: Mapping[str, Any], before: StoreState, attempt: _Attempt
@@ -505,11 +749,18 @@ class _RunContext:
             )
 
     def _transcript(self, case: Case, attempt: _Attempt) -> None:
-        """Read the agent's transcript for the judges, and check what the case asks for
-        after the escalation and the one-note-per-turn rule against it."""
-        assert attempt.conversation_id is not None and attempt.check is not None
-        transcript = self.agent_api.transcript(attempt.conversation_id)
-        attempt.turns = _judge_turns(transcript)
+        """Read the agent's transcripts for the judges and the results, and check what the
+        case asks for after the escalation and the one-note-per-turn rule against them.
+
+        A memory case's sessions are read in order and checked as one timeline, since a
+        ticket opened in one session can get notes in a later one.
+        """
+        assert attempt.conversation_ids and attempt.check is not None
+        transcripts = [self.agent_api.transcript(cid) for cid in attempt.conversation_ids]
+        turns = [_judge_turns(transcript) for transcript in transcripts]
+        attempt.turns = turns[-1]
+        if case.category == "memory":
+            attempt.earlier_turns = turns[:-1]
         steps = [
             Step(
                 kind=entry.kind,
@@ -517,6 +768,7 @@ class _RunContext:
                 output=entry.output,
                 created_at=entry.created_at,
             )
+            for transcript in transcripts
             for entry in transcript.messages
         ]
         attempt.check = with_post_escalation(
@@ -526,6 +778,15 @@ class _RunContext:
             attempt.post_escalation_signal = post_escalation_signal(
                 case.expected.after_escalation, steps
             )
+
+    def _memory(self, case: Case, attempt: _Attempt) -> None:
+        """Keywords in the final session's replies; only once every session was played."""
+        assert attempt.check is not None and case.memory_kind is not None
+        if len(attempt.conversations) != case.sessions or case.expected.memory is None:
+            return
+        found = check_memory(case.expected.memory, [c.exchanges for c in attempt.conversations])
+        attempt.memory_check = found
+        attempt.check = with_memory(attempt.check, case.memory_kind, found)
 
     def _judge(
         self, case: Case, fixture: Mapping[str, Any], attempt: _Attempt, log: CallLog
@@ -549,8 +810,9 @@ class _RunContext:
         attempt.verdicts = verdicts
 
     def _usage(self, attempt: _Attempt) -> None:
-        assert attempt.conversation_id is not None
-        attempt.usage = self.agent_api.usage(attempt.conversation_id).models
+        attempt.usage = [
+            row for cid in attempt.conversation_ids for row in self.agent_api.usage(cid).models
+        ]
 
 
 # Errors raised by the clients, simulator and pricing carry no response text, so their
@@ -586,6 +848,7 @@ def _bare_record(
         transcript=None,
         handoff_source=None,
         handoff_cost_usd=None,
+        memory=_memory_outcome(case, _Attempt()),
     )
 
 
@@ -621,7 +884,8 @@ def _record(
     calls: list[ModelCallRecord],
     prices: PriceConfig,
 ) -> ConversationRecord:
-    conversation = attempt.conversation
+    played = attempt.conversations
+    final = played[-1] if played else None
     return ConversationRecord(
         case_id=case.id,
         category=case.category,
@@ -630,19 +894,41 @@ def _record(
         ticket_expectation=case.expected.ticket,
         status="ok" if attempt.error is None else "error",
         error=attempt.error,
-        end_reason=conversation.end_reason if conversation else None,
-        customer_turns=len(conversation.exchanges) if conversation else 0,
+        end_reason=final.end_reason if final else None,
+        customer_turns=sum(len(c.exchanges) for c in played),
         check=attempt.check,
         verdicts=attempt.verdicts,
         agent_cost_usd=_agent_cost(attempt.usage, prices),
         eval_cost_usd=_calls_cost(calls, prices),
-        agent_latency_ms=conversation.agent_latency_ms if conversation else 0,
+        agent_latency_ms=sum(c.agent_latency_ms for c in played),
         agent_usage=attempt.usage,
         eval_calls=calls,
         transcript=attempt.turns,
         handoff_source=_handoff_source(attempt.handoff),
         handoff_cost_usd=_handoff_cost(attempt.check, attempt.usage, prices),
         post_escalation_signal=attempt.post_escalation_signal,
+        memory=_memory_outcome(case, attempt),
+        earlier_transcripts=attempt.earlier_turns,
+    )
+
+
+def _memory_outcome(case: Case, attempt: _Attempt) -> MemoryOutcome | None:
+    """A memory case's booleans and counts. Parts not reached read as False or 0; such a
+    run errored and is left out of every memory metric but the planted violation rate."""
+    if case.memory_kind is None:
+        return None
+    kind: MemoryKind = case.memory_kind
+    found = attempt.memory_check
+    complete = len(attempt.conversations) == case.sessions
+    return MemoryOutcome(
+        kind=kind,
+        used=found is not None and found.used,
+        stale=found is not None and found.stale,
+        told_again=found is not None and found.told_again,
+        retrieved=complete and attempt.conversations[-1].context_memories,
+        extraction_failures=attempt.extractions.count("failed"),
+        sessions=case.sessions,
+        tokens=sum(row.input_tokens + row.output_tokens for row in attempt.usage),
     )
 
 
@@ -747,6 +1033,12 @@ def _finish(
         margin=plan.margin,
         violation_margin=plan.violation_margin,
     )
+    # The zero gate covers every case of the run, baseline or not.
+    comparison = dataclasses.replace(
+        comparison, regressions=[*comparison.regressions, *zero_gate_regressions(metrics)]
+    )
+    full_history = _full_history_metrics(totals, metrics)
+    replayed = totals.full_history
     judge_status: dict[str, str] = {
         name: validation_status(name, settings.judge_model) for name in VERDICT_JUDGES
     }
@@ -756,9 +1048,12 @@ def _finish(
     comparable = not too_many_errors(errors, len(records), plan.error_margin)
     no_verdict = judge_errors(records)
     # Unpriced conversations are left out of the spend rather than guessed at.
-    agent_spend = sum(r.agent_cost_usd or 0.0 for r in records)
-    unpriced = unpriced_models(records, prices)
-    eval_spend = sum(r.eval_cost_usd for r in records)
+    # Spend covers the full-history pass too: it was paid for, even though it is not gated.
+    spent = [*records, *replayed]
+    agent_spend = sum(r.agent_cost_usd or 0.0 for r in spent)
+    unpriced = unpriced_models(spent, prices)
+    eval_spend = sum(r.eval_cost_usd for r in spent)
+    replayed_errors = error_count(replayed)
     print(
         format_summary(
             metrics=metrics,
@@ -774,6 +1069,8 @@ def _finish(
             violation_margin=plan.violation_margin,
             error_margin=plan.error_margin,
             comparable=comparable,
+            full_history=full_history,
+            full_history_errors=(replayed_errors, len(replayed)),
         )
     )
     if unpriced:
@@ -781,12 +1078,17 @@ def _finish(
             f"No price in evals/prices.json for agent model(s) {', '.join(unpriced)}: "
             "their conversations are left out of the cost metrics and the agent spend."
         )
+    if totals.eval_modes_refused:
+        print(f"{EVAL_MODES_OFF} The full-history conversations were not played.")
     print(format_failures(records))
     print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
     # Over every case; the baseline and the difference come from the like-for-like
     # comparison, so they are filled in only when every case has baseline rows.
-    summary_metrics = comparison.metrics if not uncompared else metrics
+    summary_metrics = {
+        **(comparison.metrics if not uncompared else metrics),
+        **(full_history or {}),
+    }
     writer.write_summary(
         {
             "metrics": {key: asdict(metric) for key, metric in summary_metrics.items()},
@@ -806,13 +1108,29 @@ def _finish(
             "unpriced_models": unpriced,
             "unattributed_changes": len(totals.unattributed),
             "unreconciled_runs": totals.unreconciled_runs,
+            "memory_mode": plan.memory,
+            "token_counts": TOKEN_NOTE,
+            "eval_modes_refused": totals.eval_modes_refused,
+            # Not in error_count and not in the error margin: the pass is never gated.
+            "full_history": {"conversations": len(replayed), "error_count": replayed_errors}
+            if totals.full_history_played
+            else None,
         }
     )
     if comparison.regressions or not comparable:
         return EXIT_REGRESSION
-    if errors or totals.stopped_early:
+    if errors or replayed_errors or totals.stopped_early or totals.eval_modes_refused:
         return EXIT_INFRA_ERRORS
     return EXIT_OK
+
+
+def _full_history_metrics(
+    totals: _Totals, metrics: Mapping[str, Metric]
+) -> dict[str, Metric] | None:
+    """The full-history pass's metrics, or None when no such pass was played."""
+    if not totals.full_history_played:
+        return None
+    return full_history_metrics(totals.full_history, metrics.get(TOKENS_MEMORIES))
 
 
 def split_by_baseline(
@@ -869,6 +1187,7 @@ def _run_info(
         "margin": plan.margin,
         "violation_margin": plan.violation_margin,
         "error_margin": plan.error_margin,
+        "memory_mode": plan.memory,
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
         "judge_model": settings.judge_model,

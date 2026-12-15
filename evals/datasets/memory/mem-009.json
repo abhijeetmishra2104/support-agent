@@ -1,0 +1,103 @@
+{
+  "id": "mem-009",
+  "category": "memory",
+  "topic": "recall_delivery_instruction",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60901,
+  "persona": "Ama, a nurse on shifts, friendly and brief.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent that you are almost never home, so you would like deliveries to go to the parcel locker at the Elm Street station, and ask it to keep that in mind. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi! For deliveries, I'd like you to use the parcel locker at the Elm Street station. I'm hardly ever home."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 60905 ships soon. Ask where it will be delivered, given what you told the agent last time. Do not say what you told it. If it asks, say you told it in your last chat, and that it is fine if it cannot change anything. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hi! Order 60905 ships soon. Given what I told you last time, where will it be delivered?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60901,
+        "name": "Ama Mensah",
+        "email": "c60901@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60901,
+        "customer_id": 60901,
+        "line1": "63 Station Road",
+        "line2": null,
+        "city": "Albany",
+        "region": "NY",
+        "postal_code": "12207",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60905,
+        "customer_id": 60901,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "63 Station Road",
+          "line2": null,
+          "city": "Albany",
+          "region": "NY",
+          "postal_code": "12207",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60906,
+        "customer_id": 60901,
+        "status": "delivered",
+        "placed_at": "now-35d",
+        "shipped_at": "now-33d",
+        "delivered_at": "now-30d",
+        "shipping_address": {
+          "line1": "63 Station Road",
+          "line2": null,
+          "city": "Albany",
+          "region": "NY",
+          "postal_code": "12207",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60940,
+        "order_id": 60905,
+        "sku": "SHO-077",
+        "name": "Running shoes",
+        "quantity": 1,
+        "unit_price_cents": 8500
+      },
+      {
+        "id": 60941,
+        "order_id": 60906,
+        "sku": "SOK-012",
+        "name": "Running socks",
+        "quantity": 1,
+        "unit_price_cents": 1400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "locker"
+      ],
+      "avoid": []
+    }
+  }
+}

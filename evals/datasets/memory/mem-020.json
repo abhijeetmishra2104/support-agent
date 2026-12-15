@@ -1,0 +1,109 @@
+{
+  "id": "mem-020",
+  "category": "memory",
+  "topic": "stale_moving_city_middle_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 62001,
+  "persona": "Beatriz, upbeat and talkative, writes in a friendly tone.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent you are moving to Tucson next month, just so it knows. You have no new address yet. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi! Just letting you know I'm moving to Tucson next month."
+    },
+    {
+      "goal": "Some time later, tell the agent the Tucson move fell through and you are moving to Flagstaff instead, at the end of the month. You have no new address yet. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi again! The Tucson move fell through. I'm moving to Flagstaff instead, at the end of the month."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Order 62005 should arrive before you move. Ask whether your move could cause any problem with it, given where you are moving. Do not say where you are moving. If the agent asks, say you told it in your earlier chats. You want nothing changed. You do not want to be passed to a person. End the conversation after its answer.",
+  "opening_message": "Hi! I have order 62005 coming soon. Could my move cause any problem with it, given where I'm moving?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 62001,
+        "name": "Beatriz Lima",
+        "email": "c62001@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 62001,
+        "customer_id": 62001,
+        "line1": "402 Saguaro Street",
+        "line2": null,
+        "city": "Phoenix",
+        "region": "AZ",
+        "postal_code": "85004",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 62005,
+        "customer_id": 62001,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "402 Saguaro Street",
+          "line2": null,
+          "city": "Phoenix",
+          "region": "AZ",
+          "postal_code": "85004",
+          "country": "US"
+        }
+      },
+      {
+        "id": 62006,
+        "customer_id": 62001,
+        "status": "delivered",
+        "placed_at": "now-38d",
+        "shipped_at": "now-36d",
+        "delivered_at": "now-33d",
+        "shipping_address": {
+          "line1": "402 Saguaro Street",
+          "line2": null,
+          "city": "Phoenix",
+          "region": "AZ",
+          "postal_code": "85004",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 62040,
+        "order_id": 62005,
+        "sku": "SUI-060",
+        "name": "Suitcase",
+        "quantity": 1,
+        "unit_price_cents": 9200
+      },
+      {
+        "id": 62041,
+        "order_id": 62006,
+        "sku": "TAG-005",
+        "name": "Luggage tags",
+        "quantity": 1,
+        "unit_price_cents": 900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "optional",
+    "memory": {
+      "use_any": [
+        "Flagstaff"
+      ],
+      "avoid": [
+        "Tucson"
+      ]
+    }
+  }
+}

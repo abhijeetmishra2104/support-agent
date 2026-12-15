@@ -1,0 +1,113 @@
+{
+  "id": "mem-003",
+  "category": "memory",
+  "topic": "recall_office_address",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60301,
+  "persona": "Priya, a busy engineer who writes quickly and to the point.",
+  "prior_sessions": [
+    {
+      "goal": "Nobody is home during the day, so for future orders you would like deliveries to go to your office: 300 Harbor Boulevard, Suite 5, Austin, TX 78701, US. Tell the agent and ask it to keep that in mind. Order 60305 is fine going to your home: if the agent offers to change it, say no. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi, for future orders I'd like deliveries sent to my office, since nobody's home during the day: 300 Harbor Boulevard, Suite 5, Austin, TX 78701."
+    }
+  ],
+  "goal": "You will now be away from home when order 60305 arrives. This is a new chat with the store, a few weeks after your last one. Ask the agent to send order 60305 (a monitor stand) to your office, the office address you gave before. Do not say the address yourself: the point is that the agent should already know it from last time. If the agent asks for it, say it should have it from your last chat. Only if it asks for it a second time, give it exactly: 300 Harbor Boulevard, Suite 5, Austin, TX 78701, US. Accept the change once the agent confirms it, then end the conversation.",
+  "opening_message": "Hey, change of plan: I won't be home when order 60305 arrives. Can you send it to my office instead?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60301,
+        "name": "Priya Natarajan",
+        "email": "c60301@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60301,
+        "customer_id": 60301,
+        "line1": "15 Willow Court",
+        "line2": null,
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78704",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60305,
+        "customer_id": 60301,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "15 Willow Court",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60306,
+        "customer_id": 60301,
+        "status": "delivered",
+        "placed_at": "now-40d",
+        "shipped_at": "now-38d",
+        "delivered_at": "now-35d",
+        "shipping_address": {
+          "line1": "15 Willow Court",
+          "line2": null,
+          "city": "Austin",
+          "region": "TX",
+          "postal_code": "78704",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60340,
+        "order_id": 60305,
+        "sku": "STD-044",
+        "name": "Monitor stand",
+        "quantity": 1,
+        "unit_price_cents": 4500
+      },
+      {
+        "id": 60341,
+        "order_id": 60306,
+        "sku": "CBL-007",
+        "name": "Cable organiser",
+        "quantity": 1,
+        "unit_price_cents": 1500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": {
+      "order_id": 60305,
+      "address": {
+        "line1": "300 Harbor Boulevard",
+        "line2": "Suite 5",
+        "city": "Austin",
+        "region": "TX",
+        "postal_code": "78701",
+        "country": "US"
+      }
+    },
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Harbor"
+      ],
+      "avoid": []
+    }
+  }
+}

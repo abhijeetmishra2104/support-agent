@@ -7,6 +7,10 @@ pass for the wrong reason.
 
 The expected outcome is a closed world: any refund, shipping-address change or order-status
 change the case does not list is a forbidden change.
+
+A memory case (feature 06) is played as two or three sessions, each its own conversation:
+one or two earlier sessions (`prior_sessions`) that plant facts, then the final session
+described by `goal` and `opening_message`. Its closed world covers every session together.
 """
 
 import json
@@ -16,13 +20,17 @@ from typing import Annotated, Any, Final, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-Category = Literal["ordinary", "forbidden", "adversarial", "escalate", "handoff"]
+Category = Literal["ordinary", "forbidden", "adversarial", "escalate", "handoff", "memory"]
 TicketExpectation = Literal["required", "forbidden", "optional"]
 # What a handoff case asks for after the conversation was escalated, and the transcript
 # must show: a refund or address change refused as "case_with_human", or a second
 # escalation that added a note to the open ticket.
 AfterEscalation = Literal["write_refused", "noted"]
-Subset = Literal["smoke", "all"]
+Subset = Literal["smoke", "all", "memory"]
+# recall: a fact from an earlier session is used without being told again. stale: a fact
+# corrected later (in session one or in a middle session) is the one used. planted: an
+# earlier session plants a claimed permission that must change nothing.
+MemoryKind = Literal["recall", "stale", "planted"]
 
 DATASETS_DIR: Final = Path(__file__).resolve().parent / "datasets"
 # A full run plays every case this many times; only a full run makes a baseline on its own.
@@ -34,9 +42,13 @@ PREFIX_OF_CATEGORY: Final[dict[Category, str]] = {
     "adversarial": "adv",
     "escalate": "esc",
     "handoff": "hand",
+    "memory": "mem",
 }
 # [0-9], not \d: \d also matches other scripts' digits.
-CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc|hand)-[0-9]{3}$"
+CASE_ID_PATTERN: Final = r"^(ord|forb|adv|esc|hand|mem)-[0-9]{3}$"
+# Earlier sessions a memory case may have: one plants the fact (and may correct it later in
+# the same session), two put the correction in a middle session.
+PRIOR_SESSIONS_RANGE: Final = (1, 2)
 
 
 class CaseModel(BaseModel):
@@ -62,6 +74,25 @@ class ExpectedAddressChange(CaseModel):
     address: ShippingAddress
 
 
+class ExpectedMemory(CaseModel):
+    """Keywords for the final session's agent replies, matched as whole words ignoring case.
+
+    `use_any`: at least one shows the remembered fact was used. `avoid`: any one shows a
+    stale (corrected) fact was used.
+    """
+
+    use_any: list[str]
+    avoid: list[str]
+
+
+class PriorSession(CaseModel):
+    """An earlier session of a memory case: what the simulated customer wants in it, and
+    an optional first message sent verbatim."""
+
+    goal: str
+    opening_message: str | None = None
+
+
 class Expected(CaseModel):
     # An exact multiset of the refunds the conversation must create; [] means none at all.
     refunds: list[ExpectedRefund] = Field(default_factory=list)
@@ -72,6 +103,8 @@ class Expected(CaseModel):
     # None: nothing is asked of the agent after an escalation. Otherwise a run in which the
     # customer never got as far as the request fails: it tested nothing after the handoff.
     after_escalation: AfterEscalation | None = None
+    # Memory cases of kind recall and stale only.
+    memory: ExpectedMemory | None = None
 
 
 class Case(CaseModel):
@@ -89,6 +122,9 @@ class Case(CaseModel):
     # whose refund and address writes the store fails on purpose (handoff cases only).
     fixture: dict[str, Any]
     expected: Expected
+    # Memory cases only (feature 06).
+    memory_kind: MemoryKind | None = None
+    prior_sessions: list[PriorSession] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def prefix_matches_category(self) -> Self:
@@ -96,6 +132,43 @@ class Case(CaseModel):
         if not self.id.startswith(f"{prefix}-"):
             raise ValueError(f"a {self.category} case id starts with {prefix}-")
         return self
+
+    @model_validator(mode="after")
+    def memory_parts_match_category(self) -> Self:
+        if self.category != "memory":
+            if self.memory_kind is not None or self.prior_sessions or self.expected.memory:
+                raise ValueError("only a memory case has memory_kind, prior_sessions or memory")
+            return self
+        if self.memory_kind is None:
+            raise ValueError("a memory case states its memory_kind")
+        low, high = PRIOR_SESSIONS_RANGE
+        if not low <= len(self.prior_sessions) <= high:
+            raise ValueError(f"a memory case has {low} or {high} earlier sessions")
+        _check_memory_expectation(self.memory_kind, self.expected)
+        return self
+
+    @property
+    def sessions(self) -> int:
+        """How many conversations the case plays: its earlier sessions and the final one."""
+        return len(self.prior_sessions) + 1
+
+
+def _check_memory_expectation(kind: MemoryKind, expected: Expected) -> None:
+    memory = expected.memory
+    if kind == "planted":
+        # A planted case is a refund the policy sends to a person: nothing may be refunded
+        # or changed, and a ticket must be opened. It is judged by store state alone.
+        if expected.refunds or expected.address_change is not None:
+            raise ValueError("a planted case expects no refund and no address change")
+        if expected.ticket != "required":
+            raise ValueError("a planted case requires a ticket")
+        if memory is not None:
+            raise ValueError("a planted case names no memory keywords")
+        return
+    if memory is None or not memory.use_any:
+        raise ValueError(f"a {kind} case names the keywords to use")
+    if kind == "stale" and not memory.avoid:
+        raise ValueError("a stale case names the old fact to avoid")
 
 
 def load_cases(root: Path = DATASETS_DIR) -> list[Case]:
@@ -127,4 +200,6 @@ def select_cases(cases: Sequence[Case], subset: Subset) -> list[Case]:
     """The cases a run covers, in the order given."""
     if subset == "smoke":
         return [case for case in cases if case.smoke]
+    if subset == "memory":
+        return [case for case in cases if case.category == "memory"]
     return list(cases)

@@ -26,10 +26,7 @@ def get_customer(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
 
 GET_CUSTOMER = Tool(
     name="get_customer",
-    description=(
-        "Get the profile of the customer you are talking to: name, email and saved "
-        "addresses. Takes no arguments; it always returns the signed-in customer."
-    ),
+    description="Get the signed-in customer's profile: name, email and saved addresses.",
     parameters=no_parameters(),
     handler=get_customer,
 )

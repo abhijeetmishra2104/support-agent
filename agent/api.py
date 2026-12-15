@@ -7,32 +7,44 @@ answers on the event loop even when every worker thread is busy with a turn.
 
 Two guards run before any route: a Host check (a web page on another site cannot reach
 the API through DNS rebinding) and a cap on the request body size.
+
+When the app builds its own service, it also runs the idle sweeper for as long as it
+serves, so conversations left open are ended and their memories saved.
 """
 
 import json
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.config import AgentSettings, load_settings
 from agent.errors import register_error_handlers
+from agent.idle import IdleSweeper
 from agent.logs import configure_logging
-from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
+from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.middleware import BodySizeLimit
 from agent.schemas import (
     ConversationCreate,
     ConversationOut,
+    EndOut,
     ErrorBody,
     HealthOut,
+    MemoriesDeletedOut,
+    MemoriesEventOut,
+    MemoryListOut,
+    MemoryOut,
     MessageIn,
+    NoteOut,
     PathId,
     ToolCallOut,
     TranscriptOut,
+    TurnMemoryOut,
     TurnOut,
     UsageOut,
 )
@@ -68,8 +80,13 @@ async def health() -> HealthOut:
 
 @router.post("/conversations", status_code=201, responses=_errors(404, 422, 503))
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
-    """Start a conversation for a customer the store knows."""
-    return ConversationOut.model_validate(service.start_conversation(body.customer_id))
+    """Start a conversation for a customer the store knows. In full_history mode, the
+    named earlier conversations (this customer's own) are replayed instead of the notes;
+    that mode is for the evals and is refused with 422 unless eval modes are on."""
+    conversation = service.start_conversation(
+        body.customer_id, body.memory_mode, body.history_conversation_ids
+    )
+    return ConversationOut.model_validate(conversation)
 
 
 @router.post(
@@ -81,18 +98,26 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
             "description": "The turn as server-sent events, or whole with stream=false.",
             "content": {"text/event-stream": {}},
         },
-        **_errors(404, 422),
+        **_errors(404, 409, 422),
     },
 )
 def send_message(
     conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
 ) -> TurnOut | EventSourceResponse:
     """Send the customer's message and get the agent's reply."""
-    # Raises ConversationNotFound here, before any streaming starts, so it is a JSON 404.
+    # Raises ConversationNotFound or ConversationEnded here, before any streaming starts,
+    # so it is a JSON 404 or 409.
     events = service.send_message(conversation_id, body.content)
     if stream:
         return EventSourceResponse(sse_stream(events), headers=SSE_HEADERS)
     return collect_turn(events)
+
+
+@router.post("/conversations/{conversation_id}/end", responses=_errors(404, 422))
+def end_conversation(conversation_id: PathId, service: ServiceDep) -> EndOut:
+    """End the conversation and save memories from it. Ending again changes nothing and
+    reports the first end."""
+    return EndOut.model_validate(service.end_conversation(conversation_id), from_attributes=True)
 
 
 @router.get("/conversations/{conversation_id}", responses=_errors(404, 422))
@@ -107,19 +132,65 @@ def get_usage(conversation_id: PathId, service: ServiceDep) -> UsageOut:
     return service.usage(conversation_id)
 
 
+# Memory routes. They never call the store: memories live in the agent database only.
+
+
+@router.get("/customers/{customer_id}/memories", responses=_errors(422, 503))
+def list_memories(customer_id: PathId, service: ServiceDep) -> MemoryListOut:
+    """The customer's active memories, newest first."""
+    memories = service.list_memories(customer_id)
+    return MemoryListOut(
+        customer_id=customer_id,
+        memories=[MemoryOut.model_validate(memory) for memory in memories],
+    )
+
+
+@router.delete(
+    "/customers/{customer_id}/memories/{memory_id}",
+    status_code=204,
+    response_class=Response,
+    responses=_errors(404, 422, 503),
+)
+def delete_memory(customer_id: PathId, memory_id: PathId, service: ServiceDep) -> None:
+    """Delete one memory for good, with the older versions it replaced. 404 when it is not
+    this customer's."""
+    service.delete_memory(customer_id, memory_id)
+
+
+@router.delete("/customers/{customer_id}/memories", responses=_errors(422, 503))
+def delete_memories(customer_id: PathId, service: ServiceDep) -> MemoriesDeletedOut:
+    """Delete all the customer's memories for good, superseded ones included."""
+    return MemoriesDeletedOut(customer_id=customer_id, deleted=service.delete_memories(customer_id))
+
+
 def collect_turn(events: Iterator[TurnEvent]) -> TurnOut:
-    """Run the whole turn and gather its events into one body."""
+    """Run the whole turn and gather its events into one body.
+
+    Runs the events to their end, past the reply: the turn may still write after it (the
+    memory cutoff after a forget), and that must be done before the response goes out, with
+    any failure raised here as a 500 rather than lost when the generator is collected.
+    """
     tool_calls: list[ToolCallOut] = []
+    memories: list[TurnMemoryOut] = []
     pending: ToolCallEvent | None = None
+    reply: ReplyEvent | None = None
     for event in events:
         if isinstance(event, ToolCallEvent):
             pending = event
         elif isinstance(event, ToolResultEvent) and pending is not None:
             tool_calls.append(ToolCallOut(**asdict(pending), ok=event.ok, error=event.error))
             pending = None
-        elif isinstance(event, ReplyEvent):
-            return TurnOut(reply=event.text, outcome=event.outcome, tool_calls=tool_calls)
-    raise RuntimeError("the turn ended without a reply")
+        elif isinstance(event, MemoriesEvent):
+            memories.extend(
+                TurnMemoryOut(**asdict(note), source=event.source) for note in event.memories
+            )
+        elif isinstance(event, ReplyEvent) and reply is None:
+            reply = event
+    if reply is None:
+        raise RuntimeError("the turn ended without a reply")
+    return TurnOut(
+        reply=reply.text, outcome=reply.outcome, tool_calls=tool_calls, memories=memories
+    )
 
 
 def sse_stream(events: Iterator[TurnEvent]) -> Iterator[bytes]:
@@ -127,7 +198,7 @@ def sse_stream(events: Iterator[TurnEvent]) -> Iterator[bytes]:
     `error` event, because the 200 status has already been sent."""
     try:
         for event in events:
-            yield format_sse_event(event=_event_name(event), data_str=json.dumps(asdict(event)))
+            yield format_sse_event(event=_event_name(event), data_str=_event_data(event))
     except Exception:
         logger.exception("Turn failed while streaming")
         error = {"code": "internal_error", "message": STREAM_ERROR_MESSAGE}
@@ -139,7 +210,17 @@ def _event_name(event: TurnEvent) -> str:
         return "tool_call"
     if isinstance(event, ToolResultEvent):
         return "tool_result"
+    if isinstance(event, MemoriesEvent):
+        return "memories"
     return "reply"
+
+
+def _event_data(event: TurnEvent) -> str:
+    if isinstance(event, MemoriesEvent):
+        # Through the schema, so the notes' datetimes become ISO strings.
+        notes = [NoteOut(**asdict(note)) for note in event.memories]
+        return MemoriesEventOut(source=event.source, memories=notes).model_dump_json()
+    return json.dumps(asdict(event))
 
 
 def create_app(
@@ -149,15 +230,30 @@ def create_app(
     allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
 ) -> FastAPI:
     """Build the app. Without an injected service, it builds the real one from settings and
-    raises ConfigError when the model name or API key is missing, so the server never starts
-    half-configured."""
+    raises ConfigError when a model name (agent or embedding) or the API key is missing, so
+    the server never starts half-configured."""
     configure_logging()
+    sweeper: IdleSweeper | None = None
     if service is None:
         service = build_service(settings or load_settings())
+        # Only for the app's own service: a test's injected service is swept by the test.
+        sweeper = IdleSweeper(service)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if sweeper is not None:
+            sweeper.start()
+        try:
+            yield
+        finally:
+            if sweeper is not None:
+                sweeper.stop()
+
     app = FastAPI(
         title="Support agent API",
         version="0.1.0",
         description="Chat with the store's support agent.",
+        lifespan=lifespan,
     )
     app.state.service = service
     register_error_handlers(app)

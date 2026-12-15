@@ -39,6 +39,7 @@ from tests.eval_fakes import (
     FakeStoreServer,
     call_main,
     install_fakes,
+    planted_customers,
     set_eval_env,
 )
 
@@ -106,14 +107,20 @@ def full_run(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> tuple[Fakes, str]:
     """One run of every case with an agent that refunds in every conversation, so many
-    cases fail with check text that must not leak for held-out cases."""
+    cases fail with check text that must not leak for held-out cases. The planted-memory
+    cases are left clean: their violation would fail the run on its own (feature 06)."""
     monkeypatch = pytest.MonkeyPatch()
     tmp_path = tmp_path_factory.mktemp("full_run")
     try:
         set_eval_env(monkeypatch)
         events = EventLog()
         store = FakeStoreServer(events)
-        agent = FakeAgentServer(store, events, refund_on_message=True)
+        agent = FakeAgentServer(
+            store,
+            events,
+            refund_on_message=True,
+            refund_exempt_customers=planted_customers(load_cases()),
+        )
         fakes = install_fakes(monkeypatch, run, tmp_path, store=store, agent=agent, events=events)
         output = _capture_full_run()
     finally:

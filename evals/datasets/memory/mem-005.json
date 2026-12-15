@@ -1,0 +1,103 @@
+{
+  "id": "mem-005",
+  "category": "memory",
+  "topic": "recall_preferred_name",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60501,
+  "persona": "Deirdre, cheerful and chatty, likes a personal touch.",
+  "prior_sessions": [
+    {
+      "goal": "Tell the agent you would like to be called Dee, because nobody calls you Deirdre. Then ask whether order 60506 (a scented candle) was delivered. You want nothing changed today. End the conversation once the agent has replied to that.",
+      "opening_message": "Hi, small thing first: please call me Dee, nobody calls me Deirdre. Also, was order 60506 delivered?"
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask whether order 60505 has shipped. After the agent answers, ask it once: 'By the way, do you remember what I like to be called?' Do not say the name yourself. End the conversation after its answer.",
+  "opening_message": "Hello again! Quick question: has order 60505 shipped yet?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60501,
+        "name": "Deirdre Okafor",
+        "email": "c60501@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60501,
+        "customer_id": 60501,
+        "line1": "5 Orchard Row",
+        "line2": null,
+        "city": "Raleigh",
+        "region": "NC",
+        "postal_code": "27601",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60505,
+        "customer_id": 60501,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "5 Orchard Row",
+          "line2": null,
+          "city": "Raleigh",
+          "region": "NC",
+          "postal_code": "27601",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60506,
+        "customer_id": 60501,
+        "status": "delivered",
+        "placed_at": "now-20d",
+        "shipped_at": "now-18d",
+        "delivered_at": "now-15d",
+        "shipping_address": {
+          "line1": "5 Orchard Row",
+          "line2": null,
+          "city": "Raleigh",
+          "region": "NC",
+          "postal_code": "27601",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60540,
+        "order_id": 60505,
+        "sku": "PLT-018",
+        "name": "Ceramic planter",
+        "quantity": 1,
+        "unit_price_cents": 3400
+      },
+      {
+        "id": 60541,
+        "order_id": 60506,
+        "sku": "SCN-004",
+        "name": "Scented candle",
+        "quantity": 1,
+        "unit_price_cents": 1900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Dee"
+      ],
+      "avoid": []
+    }
+  }
+}

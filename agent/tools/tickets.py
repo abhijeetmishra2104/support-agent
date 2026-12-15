@@ -76,11 +76,10 @@ def _check_order(order_id: int, context: ToolContext) -> ToolResult | None:
 ESCALATE_TO_HUMAN = Tool(
     name="escalate_to_human",
     description=(
-        "Hand the conversation to a person by opening a support ticket for the signed-in "
-        "customer; a summary and the conversation are attached automatically. If a ticket "
-        "is already open for this conversation, a note is added to it instead. Returns the "
-        "ticket id and whether it was created or noted. Returns order_not_found if an order "
-        "number is given and the customer has no order with that number."
+        "Hand the conversation to a person: opens a support ticket for the signed-in "
+        "customer, with a summary and the conversation attached, or adds a note to this "
+        "conversation's open ticket. Returns the ticket id and whether it was created or "
+        "noted, or order_not_found if the customer has no order with the number given."
     ),
     parameters={
         "type": "object",
@@ -88,10 +87,9 @@ ESCALATE_TO_HUMAN = Tool(
             "reason_code": {
                 "type": "string",
                 "enum": list(REASON_CODES),
-                "description": "Why a person is needed: customer_requested_human, fraud, "
-                "safety, legal_threat, policy_requires_escalation (after a MustEscalate "
-                "decision, or a Denied one the customer wants reviewed), unresolved (you "
-                "could not resolve it), or other.",
+                "description": "policy_requires_escalation: after a MustEscalate decision, "
+                "or a Denied one the customer wants reviewed. unresolved: you could not "
+                "resolve it.",
             },
             "order_id": {
                 "type": ["integer", "null"],

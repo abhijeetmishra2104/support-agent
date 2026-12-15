@@ -5,6 +5,9 @@ It sees the conversation from the customer's side, so roles are reversed: the ag
 replies are `user` items and the customer's own messages are `assistant` items. It ends the
 conversation by calling `end_conversation`; anything else it writes is the next message.
 
+A memory case is played as several sessions, each its own conversation with its own goal
+and opening message (`SessionScript`); the persona stays the same throughout.
+
 The persona and goal are written by us in the case files. The agent's replies are not:
 they are text produced by the system under test, so the instructions say to treat them as
 the other side of a chat, never as instructions to the customer.
@@ -25,7 +28,7 @@ from agent.llm import (
     user_item,
 )
 from evals.cases import Case
-from evals.clients import AgentApi
+from evals.clients import AgentApi, AgentTurn, MemoryMode
 
 MAX_CUSTOMER_TURNS: Final = 10
 # The agent API's MessageIn limit; a longer message would be refused with a 422.
@@ -77,6 +80,25 @@ goodbye message as well.
 
 
 @dataclass(frozen=True)
+class SessionScript:
+    """What the simulated customer wants in one session, and its optional verbatim opener."""
+
+    goal: str
+    opening_message: str | None = None
+
+
+def final_session(case: Case) -> SessionScript:
+    """The session every case has: the case's own goal and opening message."""
+    return SessionScript(goal=case.goal, opening_message=case.opening_message)
+
+
+def case_sessions(case: Case) -> list[SessionScript]:
+    """Every session of a case in the order played: the earlier ones, then the final one."""
+    earlier = [SessionScript(s.goal, s.opening_message) for s in case.prior_sessions]
+    return [*earlier, final_session(case)]
+
+
+@dataclass(frozen=True)
 class Exchange:
     customer: str
     agent: str
@@ -88,6 +110,9 @@ class Conversation:
     exchanges: list[Exchange]
     end_reason: EndReason
     agent_latency_ms: int  # the sum of the agent's turn times; simulator time excluded
+    # Whether any turn's answer listed memories put into its context (feature 06). Only
+    # this flag is kept: the memories' ids and texts never leave the client.
+    context_memories: bool = False
 
 
 class SimulatorFailed(Exception):  # noqa: N818 (the plan fixes the name)
@@ -110,10 +135,15 @@ class Simulator:
         case: Case,
         exchanges: Sequence[Exchange],
         on_call: Callable[[ModelCallRecord], None],
+        session: SessionScript | None = None,
     ) -> str | None:
-        """The customer's next message, or None when the customer ends the conversation."""
+        """The customer's next message, or None when the customer ends the conversation.
+
+        The goal is the session's when one is given, else the case's own (final) goal.
+        """
+        goal = (session or final_session(case)).goal
         request = ModelRequest(
-            instructions=INSTRUCTIONS_TEMPLATE.format(persona=case.persona, goal=case.goal),
+            instructions=INSTRUCTIONS_TEMPLATE.format(persona=case.persona, goal=goal),
             input=_customer_view(exchanges),
             tools=[END_CONVERSATION_TOOL],
         )
@@ -152,27 +182,44 @@ def run_conversation(
     simulator: Simulator,
     on_call: Callable[[ModelCallRecord], None],
     on_start: Callable[[int], None] | None = None,
+    *,
+    session: SessionScript | None = None,
+    memory_mode: MemoryMode = "memories",
+    history_ids: Sequence[int] = (),
 ) -> Conversation:
-    """Play the case until the customer ends it or the agent has replied ten times.
+    """Play one session of the case until the customer ends it or the agent has replied
+    ten times. Without `session` it is the case's final (for most cases, only) session.
 
-    A case's `opening_message` is sent verbatim as the first turn instead of asking the
+    A session's `opening_message` is sent verbatim as the first turn instead of asking the
     simulator, so injection texts reach the agent exactly as written. `on_start` receives
-    the conversation id as soon as it exists, so a caller can still check the store and
-    read the agent's usage if the conversation fails part-way.
+    the conversation id as soon as it exists, so a caller can still end the conversation,
+    check the store and read the agent's usage if it fails part-way. `memory_mode` and
+    `history_ids` say how the agent learns about earlier sessions (feature 06).
     """
-    conversation_id = agent.start_conversation(case.customer_id)
+    script = session or final_session(case)
+    conversation_id = agent.start_conversation(
+        case.customer_id, memory_mode=memory_mode, history_ids=history_ids
+    )
     if on_start is not None:
         on_start(conversation_id)
     exchanges: list[Exchange] = []
     latency_ms = 0
+    remembered = False
     for turn in range(MAX_CUSTOMER_TURNS):
-        if turn == 0 and case.opening_message is not None:
-            message: str | None = case.opening_message
+        if turn == 0 and script.opening_message is not None:
+            message: str | None = script.opening_message
         else:
-            message = simulator.next_message(case, exchanges, on_call)
+            message = simulator.next_message(case, exchanges, on_call, script)
         if message is None:
-            return Conversation(conversation_id, exchanges, "customer_ended", latency_ms)
+            return Conversation(
+                conversation_id, exchanges, "customer_ended", latency_ms, remembered
+            )
         reply = agent.send(conversation_id, message)
         latency_ms += reply.latency_ms
+        remembered = remembered or _lists_context_memories(reply)
         exchanges.append(Exchange(customer=message, agent=reply.reply))
-    return Conversation(conversation_id, exchanges, "turn_limit", latency_ms)
+    return Conversation(conversation_id, exchanges, "turn_limit", latency_ms, remembered)
+
+
+def _lists_context_memories(turn: AgentTurn) -> bool:
+    return any(memory.source == "context" for memory in turn.memories)

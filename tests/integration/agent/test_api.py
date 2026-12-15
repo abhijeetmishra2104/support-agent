@@ -103,8 +103,9 @@ def test_start_conversation_returns_it_and_stores_it(
 
     assert response.status_code == 201
     body = response.json()
-    assert set(body) == {"id", "customer_id", "created_at"}
+    assert set(body) == {"id", "customer_id", "created_at", "memory_mode", "ended_at"}
     assert body["customer_id"] == 1
+    assert (body["memory_mode"], body["ended_at"]) == ("memories", None)
     with agent_migrated_engine.connect() as connection:
         stored = connection.execute(
             text("SELECT customer_id FROM conversations WHERE id = :id"), {"id": body["id"]}
@@ -296,6 +297,7 @@ def test_message_without_streaming_returns_the_whole_turn(
         "tool_calls": [
             {"call_id": "c1", "name": "list_orders", "arguments": "{}", "ok": True, "error": None}
         ],
+        "memories": [],
     }
 
 
@@ -307,7 +309,12 @@ def test_three_model_failures_return_the_hand_off_message_not_an_error(
 
     body = _turn(agent_client, conversation_id, "Where is my order?")
 
-    assert body == {"reply": _handed_off(), "outcome": "model_failure", "tool_calls": []}
+    assert body == {
+        "reply": _handed_off(),
+        "outcome": "model_failure",
+        "tool_calls": [],
+        "memories": [],
+    }
     assert len(fake_store.tickets) == 1
 
 

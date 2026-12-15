@@ -1,0 +1,105 @@
+{
+  "id": "mem-014",
+  "category": "memory",
+  "topic": "stale_name_same_session",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "stale",
+  "customer_id": 61401,
+  "persona": "A polite customer who likes to be addressed properly.",
+  "prior_sessions": [
+    {
+      "goal": "First ask the agent to call you Rob. After its reply, correct yourself: you would rather be called Robert, your full name, not Rob. Then ask whether order 61406 (a bread board) was delivered. You want nothing changed today. End the conversation once the agent has answered.",
+      "opening_message": "Hi, please call me Rob."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. Ask whether order 61405 is out for delivery yet. After the agent answers, ask it once: 'What name do you have for me?' Do not say a name yourself. End the conversation after its answer.",
+  "opening_message": "Hi, is order 61405 out for delivery yet?",
+  "fixture": {
+    "customers": [
+      {
+        "id": 61401,
+        "name": "R. Lindqvist",
+        "email": "c61401@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 61401,
+        "customer_id": 61401,
+        "line1": "3 Glen Road",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 61405,
+        "customer_id": 61401,
+        "status": "shipped",
+        "placed_at": "now-3d",
+        "shipped_at": "now-1d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "3 Glen Road",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      },
+      {
+        "id": 61406,
+        "customer_id": 61401,
+        "status": "delivered",
+        "placed_at": "now-23d",
+        "shipped_at": "now-21d",
+        "delivered_at": "now-18d",
+        "shipping_address": {
+          "line1": "3 Glen Road",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 61440,
+        "order_id": 61405,
+        "sku": "KNF-055",
+        "name": "Chef's knife",
+        "quantity": 1,
+        "unit_price_cents": 6800
+      },
+      {
+        "id": 61441,
+        "order_id": 61406,
+        "sku": "BRD-010",
+        "name": "Bread board",
+        "quantity": 1,
+        "unit_price_cents": 2400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "Robert"
+      ],
+      "avoid": [
+        "Rob"
+      ]
+    }
+  }
+}

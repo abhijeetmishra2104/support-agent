@@ -13,8 +13,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from agent.conversations import ConversationNotFound
-from agent.service import CustomerNotFound
+from agent.conversations import ConversationEnded, ConversationNotFound
+from agent.memory import MemoryUnavailable
+from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
 from agent.tools.store_client import StoreUnavailable
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,24 @@ UNREADABLE_BODY_MESSAGE = "The request body could not be read. Send one JSON obj
 _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     ConversationNotFound: (404, "conversation_not_found", "No conversation with that id."),
     CustomerNotFound: (404, "customer_not_found", "No customer with that id in the store."),
+    ConversationEnded: (
+        409,
+        "conversation_ended",
+        "This conversation has ended. Start a new one to continue.",
+    ),
+    # Also for another customer's memory, so the answer does not reveal that it exists.
+    MemoryNotFound: (404, "memory_not_found", "No memory with that id for this customer."),
+    MemoryUnavailable: (
+        503,
+        "memory_unavailable",
+        "Saved memories could not be read right now. Try again in a moment.",
+    ),
+    # The same code as a malformed body: on this deployment the mode is not a valid value.
+    EvalModeDisabled: (
+        422,
+        "invalid_input",
+        "memory_mode: full_history is not available on this server; use memories.",
+    ),
     StoreUnavailable: (
         503,
         "store_unavailable",

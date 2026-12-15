@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import itertools
 import json
+import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -24,6 +26,7 @@ import httpx2
 
 if TYPE_CHECKING:
     from agent.llm import (
+        EmbeddingResponse,
         HistoryItem,
         ModelCallRecord,
         ModelRequest,
@@ -31,7 +34,13 @@ if TYPE_CHECKING:
         PermanentModelError,
         TransientModelError,
     )
-    from agent.tools.base import EscalationRequest, EscalationResult, ToolContext
+    from agent.tools.base import (
+        EscalationRequest,
+        EscalationResult,
+        MemoryAccess,
+        MemoryNote,
+        ToolContext,
+    )
     from agent.tools.store_client import StoreClient
 
 FAKE_MODEL = "fake-model"
@@ -60,6 +69,9 @@ class ScriptedModel:
         self._steps: list[ModelResponse | Exception] = list(steps)
         self._model = model
         self.requests: list[ModelRequest] = []
+        # Called with each request before its step is returned, so a test can act while
+        # the service waits on the model (for example, forget memories mid-extraction).
+        self.before_call: Callable[[ModelRequest], None] | None = None
 
     @property
     def model(self) -> str:
@@ -81,6 +93,8 @@ class ScriptedModel:
                 tools=copy.deepcopy(list(request.tools)),
             )
         )
+        if self.before_call is not None:
+            self.before_call(self.requests[-1])
         if not self._steps:
             raise AssertionError("ScriptedModel was called more times than it was scripted for")
         step = self._steps.pop(0)
@@ -323,6 +337,169 @@ class FakeEscalator:
         action: Literal["created", "noted"] = "noted" if self.escalated else "created"
         self.escalated = True
         return EscalationResult(ticket_id=self.ticket_id, action=action)
+
+
+# Memory side (feature 06)
+
+FAKE_EMBEDDING_MODEL = "fake-embedding-model"
+EMBEDDING_DIMENSIONS = 768
+# Words that carry no meaning for the hashing embedder, so "The customer lives in Pune" and
+# "The customer lives in Berlin" are close (they share "lives") but not identical.
+EMBEDDING_STOP_WORDS = frozenset({"the", "customer", "a", "to", "of", "and", "in", "is", "i", "my"})
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def embedding_tokens(text: str) -> list[str]:
+    return [word for word in _WORD.findall(text.lower()) if word not in EMBEDDING_STOP_WORDS]
+
+
+def embedding_vector(text: str, dimensions: int = EMBEDDING_DIMENSIONS) -> list[float]:
+    """The hashing embedder's vector for `text`: one count per word bucket, L2-normalised.
+
+    Texts that share words have a high cosine similarity; the same text always gives the
+    same vector. Text with no meaningful word is the unit vector on the first axis.
+    """
+    vector = [0.0] * dimensions
+    tokens = embedding_tokens(text)
+    if not tokens:
+        vector[0] = 1.0
+        return vector
+    for token in tokens:
+        bucket = int.from_bytes(hashlib.sha256(token.encode("utf-8")).digest(), "big") % dimensions
+        vector[bucket] += 1.0
+    norm = math.sqrt(sum(value * value for value in vector))
+    return [value / norm for value in vector]
+
+
+def vector_literal(vector: Sequence[float]) -> str:
+    """A vector as pgvector's text form, for seeding rows with plain SQL."""
+    return "[" + ",".join(repr(value) for value in vector) + "]"
+
+
+class HashingEmbedder:
+    """An EmbeddingClient that never calls a model: a deterministic bag of hashed words.
+
+    `requests` keeps the texts of every call, in order, so a test can count embedding calls.
+    """
+
+    def __init__(
+        self, model: str = FAKE_EMBEDDING_MODEL, dimensions: int = EMBEDDING_DIMENSIONS
+    ) -> None:
+        self._model = model
+        self._dimensions = dimensions
+        self.requests: list[list[str]] = []
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
+        from agent.llm import EmbeddingResponse
+
+        self.requests.append(list(texts))
+        return EmbeddingResponse(
+            vectors=[embedding_vector(text, self._dimensions) for text in texts],
+            input_tokens=sum(max(len(_WORD.findall(text.lower())), 1) for text in texts),
+            request_id="req_embed",
+        )
+
+
+class FailingEmbedder(HashingEmbedder):
+    """Raises `error` on every call, or on the first `times` calls and embeds after that."""
+
+    def __init__(self, error: Exception, times: int | None = None) -> None:
+        super().__init__()
+        self.error = error
+        self.times = times
+        self.failures = 0
+
+    def embed(self, texts: Sequence[str]) -> EmbeddingResponse:
+        if self.times is None or self.failures < self.times:
+            self.failures += 1
+            self.requests.append(list(texts))
+            raise self.error
+        return super().embed(texts)
+
+
+class WrongDimensionEmbedder(HashingEmbedder):
+    """Answers with vectors of the wrong length, as a model that ignores `dimensions` would."""
+
+    def __init__(self, dimensions: int = EMBEDDING_DIMENSIONS - 1) -> None:
+        super().__init__(dimensions=dimensions)
+
+
+def candidate(
+    text: str,
+    memory_type: str = "preference",
+    *,
+    about_third_party: bool = False,
+    contains_payment_or_password: bool = False,
+    evidence: str = "",
+) -> dict[str, Any]:
+    """One extracted memory exactly as the extraction schema asks the model to write it.
+
+    `evidence` is the store's own words a promise rests on, quoted from the transcript;
+    the schema requires it on every candidate, and it may be empty."""
+    return {
+        "type": memory_type,
+        "text": text,
+        "about_third_party": about_third_party,
+        "contains_payment_or_password": contains_payment_or_password,
+        "evidence": evidence,
+    }
+
+
+def extraction_reply(*memories: dict[str, Any]) -> ModelResponse:
+    """The extraction call's answer: the candidate memories as structured-output JSON."""
+    return text_reply(json.dumps({"memories": list(memories)}), request_id="req_extract")
+
+
+def decision_reply(action: str, replaces_id: int | None = None) -> ModelResponse:
+    """The add/update/skip decision call's answer for one candidate."""
+    return text_reply(
+        json.dumps({"action": action, "replaces_id": replaces_id}), request_id="req_decide"
+    )
+
+
+def memory_note(
+    note_id: int,
+    text: str,
+    memory_type: str = "preference",
+    created_at: datetime | None = None,
+) -> MemoryNote:
+    from agent.tools.base import MemoryNote
+
+    when = created_at if created_at is not None else datetime(2026, 11, 2, 9, 30, tzinfo=UTC)
+    return MemoryNote(id=note_id, type=memory_type, text=text, created_at=when)
+
+
+class FakeMemoryAccess:
+    """A MemoryAccess holding one customer's notes in a list.
+
+    `search` returns every note (or raises `error`); `forget` removes the note with that id,
+    or every note for None, and returns how many it removed. Both record what they were
+    asked, so a test can see the model never chose the customer.
+    """
+
+    def __init__(self, notes: Iterable[MemoryNote] = (), *, error: Exception | None = None) -> None:
+        self.notes: list[MemoryNote] = list(notes)
+        self.error = error
+        self.queries: list[str] = []
+        self.forgotten: list[int | None] = []
+
+    def search(self, query: str) -> list[MemoryNote]:
+        self.queries.append(query)
+        if self.error is not None:
+            raise self.error
+        return list(self.notes)
+
+    def forget(self, memory_id: int | None) -> int:
+        self.forgotten.append(memory_id)
+        if self.error is not None:
+            raise self.error
+        before = len(self.notes)
+        self.notes = [n for n in self.notes if memory_id is not None and n.id != memory_id]
+        return before - len(self.notes)
 
 
 # Store side
@@ -873,14 +1050,20 @@ def tool_context(
     now: datetime | None = None,
     *,
     escalator: FakeEscalator | None = None,
+    memory: MemoryAccess | None = None,
 ) -> ToolContext:
-    """A context for `customer_id`. Pass `now` to fix the clock the write tools read, and
-    `escalator` to control the conversation's escalated state (not escalated by default)."""
+    """A context for `customer_id`. Pass `now` to fix the clock the write tools read,
+    `escalator` to control the conversation's escalated state (not escalated by default),
+    and `memory` to give the memory tools a customer's notes (none by default)."""
     from agent.tools.base import ToolContext
 
     store = store_client(transport)
     chosen = escalator if escalator is not None else FakeEscalator()
+    # Left out unless given, so a context built for the older tools is exactly as before.
+    extra: dict[str, Any] = {} if memory is None else {"memory": memory}
     if now is None:
-        return ToolContext(customer_id=customer_id, store=store, escalator=chosen)
+        return ToolContext(customer_id=customer_id, store=store, escalator=chosen, **extra)
     moment = now
-    return ToolContext(customer_id=customer_id, store=store, now=lambda: moment, escalator=chosen)
+    return ToolContext(
+        customer_id=customer_id, store=store, now=lambda: moment, escalator=chosen, **extra
+    )

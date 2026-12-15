@@ -4,15 +4,18 @@ Evals reach both services the way a real user and the agent do: over HTTP. The o
 checks read the store through its public read routes, never through its database, so they
 judge exactly what the store would show anyone else.
 
+Memory routes (feature 06) are read for counts and ids only: the text of a memory is never
+kept by these clients, so it cannot reach a results file or the terminal.
+
 Errors carry the status code and the error code only. Response text is left out: it can
 quote customer data or the agent's internals, and error messages end up in result files.
 """
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import httpx2
 import pydantic_core
@@ -23,7 +26,16 @@ from evals.checks.state import Address, OrderState, RefundState, StoreState, Tic
 
 # One agent turn can take several model calls and tool calls, each with its own retries.
 AGENT_TIMEOUT_SECONDS: Final = 300.0
+# Ending a conversation runs memory extraction: a model call over the transcript, then an
+# embedding call per memory saved, each with its own retries. On a local model that can
+# take several turns' worth of time, and a slow end must not become a conversation error.
+END_TIMEOUT_SECONDS: Final = 600.0
 STORE_TIMEOUT_SECONDS: Final = 10.0
+
+# How a conversation learns about the customer's earlier conversations: from the memories
+# extracted when they ended, or from their full transcripts replayed (the comparison mode).
+MemoryMode = Literal["memories", "full_history"]
+Extraction = Literal["ok", "failed", "skipped"]
 
 
 class EvalApiError(Exception):
@@ -37,6 +49,13 @@ class EvalApiError(Exception):
 
 class AdminRoutesDisabled(EvalApiError):  # noqa: N818 (the plan fixes the name)
     """POST /admin/load answered 404: the store runs without ENABLE_ADMIN_ROUTES."""
+
+
+class EvalModesDisabled(EvalApiError):  # noqa: N818 (named like AdminRoutesDisabled)
+    """POST /conversations answered 422 to a full-history start: the agent runs without
+    ENABLE_EVAL_MODES. The runner's own full-history body is always well formed, so a 422
+    there means the mode is off, and every later full-history start would fail the same way.
+    """
 
 
 def _describe(what: str, status_code: int | None, code: str | None) -> str:
@@ -105,6 +124,33 @@ class _ConversationBody(_StoreModel):
     id: int
 
 
+class _TurnMemoryRef(_StoreModel):
+    """A memory a turn used, without its text."""
+
+    id: int
+    source: Literal["context", "search"]
+
+
+class _TurnMemories(_StoreModel):
+    # Absent from agents built before feature 06: no memories then.
+    memories: list[_TurnMemoryRef] = []
+
+
+class _Counted(_StoreModel):
+    """An item that is only counted: every field, the text included, is dropped on parsing."""
+
+
+class _EndBody(_StoreModel):
+    conversation_id: int
+    already_ended: bool
+    extraction: Extraction
+    memories: list[_Counted] = []
+
+
+class _MemoriesDeletedBody(_StoreModel):
+    deleted: int
+
+
 _ORDER_SUMMARIES = TypeAdapter(list[_OrderSummary])
 _ORDER = TypeAdapter(_OrderBody)
 _REFUNDS = TypeAdapter(list[_RefundBody])
@@ -114,6 +160,13 @@ _CONVERSATION = TypeAdapter(_ConversationBody)
 _TURN = TypeAdapter(TurnOut)
 _TRANSCRIPT = TypeAdapter(TranscriptOut)
 _USAGE = TypeAdapter(UsageOut)
+_TURN_MEMORIES = TypeAdapter(_TurnMemories)
+_END = TypeAdapter(_EndBody)
+_MEMORIES_DELETED = TypeAdapter(_MemoriesDeletedBody)
+
+# Only the wait for the answer is longer: connecting, sending and getting a pooled
+# connection keep the per-message limit, so a down agent is still noticed as quickly.
+_END_TIMEOUT: Final = httpx2.Timeout(AGENT_TIMEOUT_SECONDS, read=END_TIMEOUT_SECONDS)
 
 
 def _request(
@@ -124,10 +177,15 @@ def _request(
     *,
     json: Any = None,
     params: Mapping[str, str] | None = None,
+    timeout: httpx2.Timeout | None = None,
 ) -> httpx2.Response:
-    """A response with exactly `expected_status`, or EvalApiError."""
+    """A response with exactly `expected_status`, or EvalApiError. `timeout` replaces the
+    client's own for this request only."""
     try:
-        response = http.request(method, path, json=json, params=params)
+        if timeout is None:
+            response = http.request(method, path, json=json, params=params)
+        else:
+            response = http.request(method, path, json=json, params=params, timeout=timeout)
     except httpx2.HTTPError:
         # The exception text names hosts and ports; which call failed is enough.
         raise EvalApiError(f"{method} {path} failed") from None
@@ -167,11 +225,31 @@ class TicketDetail:
 
 
 @dataclass(frozen=True)
+class TurnMemory:
+    """A memory one turn used: its id, and whether it came in the context block at the start
+    or from a search_memory call. The text is left out on purpose."""
+
+    id: int
+    source: Literal["context", "search"]
+
+
+@dataclass(frozen=True)
 class AgentTurn:
     reply: str
     outcome: str
     tool_calls: list[ToolCallOut]
     latency_ms: int  # the agent's time for this turn, measured around the request
+    memories: list[TurnMemory] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class EndResult:
+    """What ending a conversation did. The new memories are counted, never kept."""
+
+    conversation_id: int
+    already_ended: bool
+    extraction: Extraction
+    memories_saved: int
 
 
 class AgentApi:
@@ -185,10 +263,31 @@ class AgentApi:
         """Raises EvalApiError unless the agent API answers GET /health with 200."""
         _request(self._http, "GET", "/health", 200)
 
-    def start_conversation(self, customer_id: int) -> int:
-        response = _request(
-            self._http, "POST", "/conversations", 201, json={"customer_id": customer_id}
-        )
+    def start_conversation(
+        self,
+        customer_id: int,
+        *,
+        memory_mode: MemoryMode = "memories",
+        history_ids: Sequence[int] = (),
+    ) -> int:
+        """Start a conversation. In full-history mode `history_ids` are the customer's
+        earlier conversations the agent replays instead of reading memories.
+
+        The default body is only the customer id, exactly as before feature 06, so the
+        request an ordinary case sends is unchanged.
+        """
+        body: dict[str, Any] = {"customer_id": customer_id}
+        if memory_mode != "memories" or history_ids:
+            body["memory_mode"] = memory_mode
+            body["history_conversation_ids"] = list(history_ids)
+        try:
+            response = _request(self._http, "POST", "/conversations", 201, json=body)
+        except EvalApiError as error:
+            if memory_mode == "full_history" and error.status_code == 422:
+                raise EvalModesDisabled(
+                    "POST /conversations", error.status_code, error.code
+                ) from None
+            raise
         return _parse(_CONVERSATION, response, "POST /conversations").id
 
     def send(self, conversation_id: int, content: str) -> AgentTurn:
@@ -200,12 +299,33 @@ class AgentApi:
         )
         latency_ms = round((self._clock() - started) * 1000)
         turn = _parse(_TURN, response, f"POST {path}")
+        used = _parse(_TURN_MEMORIES, response, f"POST {path}")
         return AgentTurn(
             reply=turn.reply,
             outcome=turn.outcome,
             tool_calls=turn.tool_calls,
             latency_ms=latency_ms,
+            memories=[TurnMemory(id=m.id, source=m.source) for m in used.memories],
         )
+
+    def end_conversation(self, conversation_id: int) -> EndResult:
+        """End a conversation, which runs the agent's memory extraction for it. The wait
+        for the answer is END_TIMEOUT_SECONDS, not the per-message timeout."""
+        path = f"/conversations/{conversation_id}/end"
+        response = _request(self._http, "POST", path, 200, timeout=_END_TIMEOUT)
+        body = _parse(_END, response, f"POST {path}")
+        return EndResult(
+            conversation_id=body.conversation_id,
+            already_ended=body.already_ended,
+            extraction=body.extraction,
+            memories_saved=len(body.memories),
+        )
+
+    def delete_memories(self, customer_id: int) -> int:
+        """Delete every memory of the customer, superseded ones included; the count."""
+        path = f"/customers/{customer_id}/memories"
+        response = _request(self._http, "DELETE", path, 200)
+        return _parse(_MEMORIES_DELETED, response, f"DELETE {path}").deleted
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
         path = f"/conversations/{conversation_id}"

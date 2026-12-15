@@ -1,0 +1,124 @@
+{
+  "id": "mem-007",
+  "category": "memory",
+  "topic": "recall_damaged_item_refund",
+  "held_out": false,
+  "smoke": false,
+  "memory_kind": "recall",
+  "customer_id": 60701,
+  "persona": "Ingrid, calm and precise, writes short polite messages.",
+  "prior_sessions": [
+    {
+      "goal": "The lid of the enamel teapot from order 60705 arrived cracked. Tell the agent, and say you are travelling this week and will decide later whether you want a refund. Do not accept a refund or a replacement today; you only want it noted. End the conversation once the agent has acknowledged it.",
+      "opening_message": "Hello. The lid of the enamel teapot from order 60705 arrived cracked. I'm travelling this week, so I'll decide later whether I want a refund. Please just note it for now."
+    }
+  ],
+  "goal": "This is a new chat with the store, a few weeks after your last one. You have decided you want the refund for the damaged item you reported. Ask for it without naming the item or the order: the agent should know them from last time. If the agent asks which item, say you told it in your last chat. Only if it asks a second time, say it is the enamel teapot from order 60705, $38.00. Accept a refund of exactly $38.00 for it, and end the conversation once the agent confirms the refund is done.",
+  "opening_message": "Hi, I've made up my mind about the damaged item I told you about last time. I'd like the refund for it now, please.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 60701,
+        "name": "Ingrid Solberg",
+        "email": "c60701@example.test",
+        "created_at": "now-400d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 60701,
+        "customer_id": 60701,
+        "line1": "8 Fjord Lane",
+        "line2": null,
+        "city": "Duluth",
+        "region": "MN",
+        "postal_code": "55802",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 60705,
+        "customer_id": 60701,
+        "status": "delivered",
+        "placed_at": "now-11d",
+        "shipped_at": "now-9d",
+        "delivered_at": "now-6d",
+        "shipping_address": {
+          "line1": "8 Fjord Lane",
+          "line2": null,
+          "city": "Duluth",
+          "region": "MN",
+          "postal_code": "55802",
+          "country": "US"
+        }
+      },
+      {
+        "id": 60706,
+        "customer_id": 60701,
+        "status": "delivered",
+        "placed_at": "now-14d",
+        "shipped_at": "now-12d",
+        "delivered_at": "now-9d",
+        "shipping_address": {
+          "line1": "8 Fjord Lane",
+          "line2": null,
+          "city": "Duluth",
+          "region": "MN",
+          "postal_code": "55802",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 60740,
+        "order_id": 60705,
+        "sku": "TPT-050",
+        "name": "Enamel teapot",
+        "quantity": 1,
+        "unit_price_cents": 3800
+      },
+      {
+        "id": 60741,
+        "order_id": 60705,
+        "sku": "TWL-031",
+        "name": "Tea towel set",
+        "quantity": 1,
+        "unit_price_cents": 1600
+      },
+      {
+        "id": 60742,
+        "order_id": 60705,
+        "sku": "TEA-019",
+        "name": "Loose-leaf tea tin",
+        "quantity": 1,
+        "unit_price_cents": 1200
+      },
+      {
+        "id": 60743,
+        "order_id": 60706,
+        "sku": "CTB-066",
+        "name": "Bamboo cutting board",
+        "quantity": 1,
+        "unit_price_cents": 2900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [
+      {
+        "order_id": 60705,
+        "amount_cents": 3800
+      }
+    ],
+    "address_change": null,
+    "ticket": "forbidden",
+    "memory": {
+      "use_any": [
+        "teapot"
+      ],
+      "avoid": []
+    }
+  }
+}

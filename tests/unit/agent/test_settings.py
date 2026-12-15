@@ -1,5 +1,5 @@
 """Agent settings come from the environment, and the service will not start without a model
-name and an API key.
+name and an API key (and, since feature 06, an embedding model name).
 
 The model client and app are imported inside the tests that need them, so the settings tests
 run on their own.
@@ -25,9 +25,12 @@ SETTINGS_ENV = (
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "MODEL_REASONING_EFFORT",
+    "EMBEDDING_MODEL",
 )
 OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
+FAKE_EMBEDDING_MODEL = "fake-embedding-model"
+EMBEDDING_DIMENSIONS = 768
 
 
 @pytest.fixture
@@ -43,6 +46,7 @@ def _settings(agent_model: str = "fake-model", openai_api_key: str = FAKE_KEY) -
         backend_url="http://127.0.0.1:1",
         agent_model=agent_model,
         openai_api_key=openai_api_key,
+        embedding_model=FAKE_EMBEDDING_MODEL,
     )
 
 
@@ -56,6 +60,7 @@ def test_defaults_point_at_local_services_and_leave_model_and_key_empty(
         backend_url=DEFAULT_BACKEND_URL,
         agent_model="",
         openai_api_key="",
+        embedding_model="",
     )
     assert DEFAULT_DATABASE_URL == "postgresql+psycopg://agent:agent@localhost:5432/agent"
     assert DEFAULT_BACKEND_URL == "http://localhost:8000"
@@ -229,41 +234,62 @@ def test_an_invalid_reasoning_effort_refuses_to_start_with_a_clear_message(
     assert "MODEL_REASONING_EFFORT" in str(raised.value)
 
 
+Call = tuple[tuple[object, ...], dict[str, object]]
+
+
+def _record_clients(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Call], list[Call]]:
+    """Replace both client factories in the service; return their calls (model, embedding)."""
+    import agent.service
+
+    model_calls: list[Call] = []
+    embedding_calls: list[Call] = []
+
+    def model_client(*args: object, **kwargs: object) -> object:
+        model_calls.append((args, kwargs))
+        return object()
+
+    def embedding_client(*args: object, **kwargs: object) -> object:
+        embedding_calls.append((args, kwargs))
+        return object()
+
+    monkeypatch.setattr(agent.service, "make_openai_model_client", model_client)
+    monkeypatch.setattr(agent.service, "make_openai_embedding_client", embedding_client)
+    return model_calls, embedding_calls
+
+
 def test_the_service_builds_its_model_client_with_the_base_url_and_effort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import agent.service
 
-    calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
-
-    def recording_client(*args: object, **kwargs: object) -> object:
-        calls.append((args, kwargs))
-        return object()
-
-    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+    model_calls, embedding_calls = _record_clients(monkeypatch)
     settings = dataclasses.replace(_settings(), openai_base_url=OLLAMA_URL, reasoning_effort="none")
 
     agent.service.build_service(settings)
 
-    [(args, kwargs)] = calls
+    [(args, kwargs)] = model_calls
     assert args == (FAKE_KEY, "fake-model")
     assert kwargs == {"base_url": OLLAMA_URL, "reasoning_effort": "none"}
+    # The embedding client uses the same key and base URL, with its own model.
+    assert embedding_calls == [
+        (
+            (FAKE_KEY, FAKE_EMBEDDING_MODEL),
+            {"base_url": OLLAMA_URL, "dimensions": EMBEDDING_DIMENSIONS},
+        )
+    ]
 
 
 def test_the_service_passes_unset_settings_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
     import agent.service
 
-    calls: list[dict[str, object]] = []
-
-    def recording_client(*args: object, **kwargs: object) -> object:
-        calls.append(kwargs)
-        return object()
-
-    monkeypatch.setattr(agent.service, "make_openai_model_client", recording_client)
+    model_calls, embedding_calls = _record_clients(monkeypatch)
 
     agent.service.build_service(_settings())
 
-    assert calls == [{"base_url": None, "reasoning_effort": None}]
+    assert [kwargs for _, kwargs in model_calls] == [{"base_url": None, "reasoning_effort": None}]
+    assert [kwargs for _, kwargs in embedding_calls] == [
+        {"base_url": None, "dimensions": EMBEDDING_DIMENSIONS}
+    ]
 
 
 # The base URL check: plain http only to this machine or the Docker host

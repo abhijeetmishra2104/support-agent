@@ -1,10 +1,11 @@
-"""The system prompt covers the Conduct, Identity, Refunds, Address changes and Escalation
-rules of docs/policy.md.
+"""The system prompt covers the Conduct, Identity, Refunds, Address changes, Escalation and
+Memory rules of docs/policy.md.
 
 Most checks look for the subject of each rule, not its wording. The policy bullets for
-refunds, address changes and escalation are the exception: they are copied into the prompt
-word for word, and a test fails when docs/policy.md and the prompt drift apart. Whether the
-model follows the prompt is measured by the eval suite, not here.
+refunds, address changes, escalation and (since feature 06) memory are the exception: they
+are copied into the prompt word for word, and a test fails when docs/policy.md and the
+prompt drift apart. Whether the model follows the prompt is measured by the eval suite, not
+here.
 """
 
 import re
@@ -18,7 +19,7 @@ from agent.prompts import build_instructions, system_prompt
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PROMPT_FILE = REPO_ROOT / "agent" / "prompts" / "system.md"
 POLICY_FILE = REPO_ROOT / "docs" / "policy.md"
-COPIED_POLICY_SECTIONS = ("Refunds", "Address changes", "Escalation to a human")
+COPIED_POLICY_SECTIONS = ("Refunds", "Address changes", "Escalation to a human", "Memory")
 NUMBER_WORDS = {1: "one", 2: "two", 3: "three"}
 
 

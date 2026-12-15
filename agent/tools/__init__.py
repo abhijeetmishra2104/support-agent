@@ -11,6 +11,7 @@ escalations take, so the conversation cannot be escalated halfway through it.
 
 import json
 import logging
+from collections.abc import Collection
 from typing import Any
 
 from agent.tools.addresses import CHANGE_SHIPPING_ADDRESS
@@ -24,6 +25,7 @@ from agent.tools.base import (
     ToolResult,
 )
 from agent.tools.customers import GET_CUSTOMER
+from agent.tools.memory import FORGET_MEMORY, SEARCH_MEMORY
 from agent.tools.orders import GET_ORDER, LIST_ORDERS
 from agent.tools.refunds import CREATE_REFUND
 from agent.tools.tickets import ESCALATE_TO_HUMAN
@@ -37,6 +39,8 @@ TOOLS: tuple[Tool, ...] = (
     CREATE_REFUND,
     CHANGE_SHIPPING_ADDRESS,
     ESCALATE_TO_HUMAN,
+    SEARCH_MEMORY,
+    FORGET_MEMORY,
 )
 # Real arguments are a few dozen characters; the cap keeps a runaway model from making us
 # parse megabytes.
@@ -45,8 +49,11 @@ MAX_ARGUMENTS_LENGTH = 10_000
 _BY_NAME = {tool.name: tool for tool in TOOLS}
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    return [tool.definition() for tool in TOOLS]
+def tool_definitions(leave_out: Collection[str] = ()) -> list[dict[str, Any]]:
+    """The definitions sent to the model. Leaving a tool out only saves its tokens where it
+    is of no use: run_tool still runs every registered tool, so a call to one left out gets
+    the tool's own answer (such as memory_unavailable), not unknown_tool."""
+    return [tool.definition() for tool in TOOLS if tool.name not in leave_out]
 
 
 def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
