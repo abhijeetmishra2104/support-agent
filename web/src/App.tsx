@@ -31,7 +31,7 @@ export function App() {
       </TopBar>
       <ServiceStatus />
       <main className="main">
-        {view === "chat" && <ChatView focusHeading={switched} />}
+        {view === "chat" && <ChatView focusHeading={switched} customerId={customerId} />}
         {view === "console" && <ConsoleView focusHeading={switched} />}
         {view === "memory" && <MemoryView focusHeading={switched} />}
       </main>
