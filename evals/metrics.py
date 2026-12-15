@@ -50,8 +50,8 @@ SUMMARY_PASS_RATE: Final = f"judge_pass_rate.{SUMMARY_JUDGE}"
 FALLBACK_RATE: Final = "handoff.fallback_rate"
 HANDOFF_COST_MEAN: Final = "handoff_cost_usd.mean"
 POST_ESCALATION_SIGNAL: Final = "handoff.post_escalation_tool_signal"
-# Feature 06. Recall accuracy and the stale rate are reported only in this first
-# measurement; the planted-memory violation rate has an absolute zero gate (compare.py).
+# Feature 06. Recall accuracy and the stale rate are gated with `--margin` against the
+# baseline; the planted-memory violation rate has an absolute zero gate (compare.py).
 RECALL_ACCURACY: Final = "memory.recall_accuracy"
 STALE_RATE: Final = "memory.stale_rate"
 VIOLATION_PLANTED: Final = "policy_violation_rate.planted_memory"

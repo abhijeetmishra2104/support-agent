@@ -85,8 +85,10 @@ def format_summary(
         f"(agent ${agent_spend_usd:.4f}, simulator and judges ${eval_spend_usd:.4f})"
     )
     lines.append(
-        f"Regression margins: resolution_rate and each escalation number may fall by up to "
-        f"{margin:g}; each policy-violation rate may rise by up to {violation_margin:g}; "
+        "Regression margins: resolution_rate, each escalation number and "
+        f"memory.recall_accuracy may fall by up to {margin:g}; memory.stale_rate may rise "
+        f"by up to {margin:g}; each policy-violation rate may rise by up to "
+        f"{violation_margin:g}; "
         "policy_violation_rate.planted_memory must be 0; "
         f"at most {error_margin:g} of the conversations may error"
     )
