@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 from tests.integration.factories import (
     FixtureBuilder,
     address_fields,
@@ -124,7 +125,9 @@ def test_unhandled_exception_returns_500_without_details(test_db_url: str) -> No
 
     app.add_api_route("/__test_explode", explode, methods=["GET"])
     # The server error middleware re-raises after responding; we want the response.
-    response = TestClient(app, raise_server_exceptions=False).get("/__test_explode")
+    response = TestClient(app, base_url=STORE_TEST_URL, raise_server_exceptions=False).get(
+        "/__test_explode"
+    )
 
     assert response.status_code == 500
     assert response.json() == INTERNAL_ERROR_BODY
@@ -137,7 +140,9 @@ def test_database_down_returns_500_internal_error_without_connection_details(
 ) -> None:
     app = create_app(Settings(database_url=unreachable_database_url, enable_admin_routes=False))
 
-    response = TestClient(app, raise_server_exceptions=False).get("/customers/1")
+    response = TestClient(app, base_url=STORE_TEST_URL, raise_server_exceptions=False).get(
+        "/customers/1"
+    )
 
     assert response.status_code == 500
     assert response.json() == INTERNAL_ERROR_BODY

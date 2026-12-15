@@ -6,7 +6,13 @@ reads the customer list and orders. The origin comes from WEB_ORIGIN; with it un
 no CORS at all. With it set, one exact origin may use GET and POST, without credentials and
 never as a wildcard. The store has no DELETE route, so DELETE is not allowed.
 
-The app is built against an unreachable database: preflights and /health never need one.
+The store also refuses a Host header it does not know, even from the web origin: a page
+on another domain whose name is re-pointed at 127.0.0.1 (DNS rebinding) would otherwise be
+same-origin with the store and could read it without any CORS at all. It answers to
+localhost, 127.0.0.1 and backend (the compose service name the agent uses), on any port.
+
+The app is built against an unreachable database: preflights, /health and a refused Host
+never need one.
 """
 
 from collections.abc import Iterator
@@ -18,7 +24,14 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings, load_settings
 from backend.main import create_app
-from tests.conftest import UNREACHABLE_DATABASE_URL
+from tests.conftest import STORE_TEST_URL, UNREACHABLE_DATABASE_URL
+from tests.unit.web_origin_cases import (
+    ACCEPTED_ORIGINS,
+    BLANK_ORIGINS,
+    REFUSED_ORIGINS,
+    SECRET_ORIGIN,
+    SECRET_PARTS,
+)
 
 WEB_ORIGIN = "http://localhost:5173"
 FOREIGN_ORIGIN = "http://evil.example"
@@ -28,7 +41,8 @@ ACAM = "access-control-allow-methods"
 
 
 # check_web_origin: the same rules as the agent's. Imported inside the tests, so a missing
-# name fails these tests alone instead of stopping the whole run at collection.
+# name fails these tests alone instead of stopping the whole run at collection. The cases
+# live in web_origin_cases.py, shared with the other service's check.
 
 
 def check_web_origin(value: str | None) -> str | None:
@@ -43,27 +57,6 @@ def _config_error() -> type[Exception]:
     return ConfigError
 
 
-ACCEPTED_ORIGINS = {
-    "localhost-port": ("http://localhost:5173", "http://localhost:5173"),
-    "https-port": ("https://x.example:8443", "https://x.example:8443"),
-    "trailing-slash": ("http://localhost:5173/", "http://localhost:5173"),
-    "upper-case-host": ("http://LocalHost:5173", "http://localhost:5173"),
-}
-REFUSED_ORIGINS = {
-    "wildcard": "*",
-    "null": "null",
-    "no-scheme": "localhost:5173",
-    "ftp": "ftp://x.example",
-    "path": "http://a.example/b",
-    "query": "http://localhost:5173?q",
-    "fragment": "http://localhost:5173#f",
-    "userinfo": "http://user@host.example",
-    "comma-list": "http://a.example,http://b.example",
-    "no-host": "http://",
-}
-SECRET_ORIGIN = "http://user:pw-8841@private-8841.example/path"
-
-
 @pytest.mark.parametrize(
     ("value", "expected"), ACCEPTED_ORIGINS.values(), ids=ACCEPTED_ORIGINS.keys()
 )
@@ -71,7 +64,7 @@ def test_check_web_origin_accepts_an_http_or_https_origin(value: str, expected: 
     assert check_web_origin(value) == expected
 
 
-@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+@pytest.mark.parametrize("value", BLANK_ORIGINS.values(), ids=BLANK_ORIGINS.keys())
 def test_check_web_origin_treats_unset_or_blank_as_no_origin(value: str | None) -> None:
     assert check_web_origin(value) is None
 
@@ -88,8 +81,8 @@ def test_check_web_origin_never_echoes_the_refused_value() -> None:
     with pytest.raises(_config_error()) as raised:
         check_web_origin(SECRET_ORIGIN)
 
-    assert "8841" not in str(raised.value)
-    assert "private" not in str(raised.value)
+    for part in SECRET_PARTS:
+        assert part not in str(raised.value)
 
 
 # CORS on the store app
@@ -104,13 +97,15 @@ def _app(web_origin: str | None = WEB_ORIGIN) -> FastAPI:
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(_app(), raise_server_exceptions=False) as client:
+    with TestClient(_app(), base_url=STORE_TEST_URL, raise_server_exceptions=False) as client:
         yield client
 
 
 @pytest.fixture
 def client_without_origin() -> Iterator[TestClient]:
-    with TestClient(_app(web_origin=None), raise_server_exceptions=False) as client:
+    with TestClient(
+        _app(web_origin=None), base_url=STORE_TEST_URL, raise_server_exceptions=False
+    ) as client:
         yield client
 
 
@@ -236,7 +231,9 @@ def test_cors_works_alongside_the_admin_routes(unreachable_database_url: str) ->
     settings = Settings(
         database_url=unreachable_database_url, enable_admin_routes=True, web_origin=WEB_ORIGIN
     )
-    with TestClient(create_app(settings), raise_server_exceptions=False) as client:
+    with TestClient(
+        create_app(settings), base_url=STORE_TEST_URL, raise_server_exceptions=False
+    ) as client:
         preflight = _preflight(client, "/tickets/1/replies", "POST", headers="content-type")
         simple = client.get("/health", headers={"origin": WEB_ORIGIN})
 
@@ -251,7 +248,7 @@ def test_an_app_built_from_the_environment_allows_the_web_origin(
     monkeypatch.setenv("STORE_DATABASE_URL", unreachable_database_url)
     monkeypatch.setenv("WEB_ORIGIN", WEB_ORIGIN)
 
-    with TestClient(create_app()) as client:
+    with TestClient(create_app(), base_url=STORE_TEST_URL) as client:
         response = client.get("/health", headers={"origin": WEB_ORIGIN})
 
     assert response.headers[ACAO] == WEB_ORIGIN
@@ -261,3 +258,85 @@ def test_the_environment_origin_is_normalised(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("WEB_ORIGIN", "http://LOCALHOST:5173/")
 
     assert load_settings().web_origin == WEB_ORIGIN
+
+
+# The Host check (DNS rebinding defence)
+
+FOREIGN_HOST = "attacker.example:8000"
+
+
+def test_a_foreign_host_is_refused_even_with_the_web_origin(client: TestClient) -> None:
+    response = client.get("/customers", headers={"origin": WEB_ORIGIN, "host": FOREIGN_HOST})
+
+    assert response.status_code == 400
+    assert ACAO not in response.headers
+
+
+def test_a_foreign_host_is_refused_without_an_origin(client: TestClient) -> None:
+    # A rebound page is same-origin with the store, so its browser sends no Origin at all.
+    response = client.get("/tickets/1", headers={"host": FOREIGN_HOST})
+
+    assert response.status_code == 400
+
+
+def test_a_write_to_a_foreign_host_is_refused(client: TestClient) -> None:
+    response = client.post("/tickets/1/close", headers={"origin": WEB_ORIGIN, "host": FOREIGN_HOST})
+
+    assert response.status_code == 400
+    assert ACAO not in response.headers
+
+
+def test_a_preflight_to_a_foreign_host_is_refused(client: TestClient) -> None:
+    response = client.options(
+        "/tickets/1/replies",
+        headers={
+            "origin": WEB_ORIGIN,
+            "access-control-request-method": "POST",
+            "host": FOREIGN_HOST,
+        },
+    )
+
+    assert response.status_code == 400
+    assert ACAO not in response.headers
+
+
+def test_a_foreign_host_is_refused_without_a_web_origin(
+    client_without_origin: TestClient,
+) -> None:
+    response = client_without_origin.get("/health", headers={"host": FOREIGN_HOST})
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["localhost:8000", "localhost", "127.0.0.1:8000", "127.0.0.1", "backend:8000", "backend"],
+)
+def test_the_hosts_the_store_is_reached_by_are_accepted(client: TestClient, host: str) -> None:
+    response = client.get("/health", headers={"origin": WEB_ORIGIN, "host": host})
+
+    assert response.status_code == 200
+    assert response.headers[ACAO] == WEB_ORIGIN
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["localhost.attacker.example", "backend.attacker.example", "127.0.0.1.nip.io:8000"],
+    ids=["localhost-prefix", "backend-prefix", "loopback-prefix"],
+)
+def test_hosts_that_only_start_like_a_known_one_are_refused(client: TestClient, host: str) -> None:
+    response = client.get("/health", headers={"host": host})
+
+    assert response.status_code == 400
+
+
+def test_an_app_built_from_the_environment_refuses_a_foreign_host(
+    monkeypatch: pytest.MonkeyPatch, unreachable_database_url: str
+) -> None:
+    monkeypatch.setenv("STORE_DATABASE_URL", unreachable_database_url)
+    monkeypatch.delenv("WEB_ORIGIN", raising=False)
+
+    with TestClient(create_app(), base_url=STORE_TEST_URL) as client:
+        response = client.get("/health", headers={"host": FOREIGN_HOST})
+
+    assert response.status_code == 400

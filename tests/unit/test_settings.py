@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import DEFAULT_DATABASE_URL, Settings, load_settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 from tests.integration.factories import assert_error
 
 
@@ -62,7 +63,7 @@ def test_app_built_from_env_hides_admin_routes_by_default(
     monkeypatch.delenv("ENABLE_ADMIN_ROUTES", raising=False)
     app = create_app()
 
-    response = TestClient(app).post("/admin/reset")
+    response = TestClient(app, base_url=STORE_TEST_URL).post("/admin/reset")
 
     assert_error(response, 404, "not_found")
     assert "/admin/reset" not in app.openapi()["paths"]

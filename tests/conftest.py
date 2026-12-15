@@ -15,6 +15,10 @@ pytest.register_assert_rewrite("tests.integration.factories")
 # tests look for in error bodies; it is not a real credential.
 UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:not-a-secret@127.0.0.1:1/unreachable"
 
+# The store answers only Host headers it knows (a defence against DNS rebinding), and
+# TestClient's default host, "testserver", is not one of them. Store test clients use this.
+STORE_TEST_URL = "http://localhost"
+
 
 @pytest.fixture
 def fixed_now() -> datetime:

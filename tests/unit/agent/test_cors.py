@@ -25,6 +25,13 @@ from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService
 from tests.agent_fakes import FAKE_MODEL, ScriptedModel, default_store, store_client
 from tests.conftest import UNREACHABLE_DATABASE_URL
+from tests.unit.web_origin_cases import (
+    ACCEPTED_ORIGINS,
+    BLANK_ORIGINS,
+    REFUSED_ORIGINS,
+    SECRET_ORIGIN,
+    SECRET_PARTS,
+)
 
 WEB_ORIGIN = "http://localhost:5173"
 FOREIGN_ORIGIN = "http://evil.example"
@@ -38,36 +45,14 @@ STUB_REPLY = "Your order is on its way."
 
 
 # check_web_origin: one exact origin or nothing. Imported inside the tests, so a missing
-# name fails these tests alone instead of stopping the whole run at collection.
+# name fails these tests alone instead of stopping the whole run at collection. The cases
+# live in web_origin_cases.py, shared with the other service's check.
 
 
 def check_web_origin(value: str | None) -> str | None:
     from agent.config import check_web_origin
 
     return check_web_origin(value)
-
-
-ACCEPTED_ORIGINS = {
-    "localhost-port": ("http://localhost:5173", "http://localhost:5173"),
-    "https-port": ("https://x.example:8443", "https://x.example:8443"),
-    "https-no-port": ("https://chat.example", "https://chat.example"),
-    "trailing-slash": ("http://localhost:5173/", "http://localhost:5173"),
-    "upper-case-host": ("http://LocalHost:5173", "http://localhost:5173"),
-}
-REFUSED_ORIGINS = {
-    "wildcard": "*",
-    "null": "null",
-    "no-scheme": "localhost:5173",
-    "ftp": "ftp://x.example",
-    "path": "http://a.example/b",
-    "query": "http://localhost:5173?q",
-    "fragment": "http://localhost:5173#f",
-    "userinfo": "http://user@host.example",
-    "comma-list": "http://a.example,http://b.example",
-    "no-host": "http://",
-}
-# A refused origin carrying a token that must not be echoed in the error.
-SECRET_ORIGIN = "http://user:pw-8841@private-8841.example/path"
 
 
 @pytest.mark.parametrize(
@@ -77,7 +62,7 @@ def test_check_web_origin_accepts_an_http_or_https_origin(value: str, expected: 
     assert check_web_origin(value) == expected
 
 
-@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+@pytest.mark.parametrize("value", BLANK_ORIGINS.values(), ids=BLANK_ORIGINS.keys())
 def test_check_web_origin_treats_unset_or_blank_as_no_origin(value: str | None) -> None:
     assert check_web_origin(value) is None
 
@@ -94,8 +79,8 @@ def test_check_web_origin_never_echoes_the_refused_value() -> None:
     with pytest.raises(ConfigError) as raised:
         check_web_origin(SECRET_ORIGIN)
 
-    assert "8841" not in str(raised.value)
-    assert "private" not in str(raised.value)
+    for part in SECRET_PARTS:
+        assert part not in str(raised.value)
 
 
 # CORS on the agent app

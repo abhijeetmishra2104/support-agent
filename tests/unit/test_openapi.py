@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 
 ERROR_BODY_REF = "#/components/schemas/ErrorBody"
 MAX_DB_ID = 2_147_483_647
@@ -331,7 +332,7 @@ def test_ticket_list_documents_an_optional_status_filter(openapi: dict[str, Any]
 
 
 def test_docs_page_and_openapi_json_are_served(offline_settings: Settings) -> None:
-    client = TestClient(create_app(offline_settings))
+    client = TestClient(create_app(offline_settings), base_url=STORE_TEST_URL)
 
     assert client.get("/docs").status_code == 200
     assert client.get("/openapi.json").status_code == 200

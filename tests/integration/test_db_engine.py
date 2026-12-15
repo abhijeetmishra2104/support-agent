@@ -14,6 +14,7 @@ from sqlalchemy.exc import DBAPIError
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 
 MARKER = "PARAM-MARKER-5d1e"
 # Postgres's code for "invalid text representation", raised by the failing cast below.
@@ -24,7 +25,7 @@ INVALID_TEXT_SQLSTATE = "SQLSTATE 22P02"
 def database_error(test_db_url: str) -> DBAPIError:
     """The error the app's own engine raises when Postgres rejects a bound value."""
     app = create_app(Settings(database_url=test_db_url, enable_admin_routes=False))
-    with TestClient(app):
+    with TestClient(app, base_url=STORE_TEST_URL):
         engine = app.state.engine
         assert isinstance(engine, Engine)
 
