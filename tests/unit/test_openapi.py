@@ -17,6 +17,7 @@ MAX_DB_ID = 2_147_483_647
 # (method, path, success status, response model, response is a list)
 SPEC_ROUTES: list[tuple[str, str, int, str, bool]] = [
     ("get", "/health", 200, "HealthOut", False),
+    ("get", "/customers", 200, "CustomerListItem", True),
     ("get", "/customers/{customer_id}", 200, "CustomerOut", False),
     ("get", "/customers/{customer_id}/orders", 200, "OrderSummary", True),
     ("get", "/customers/{customer_id}/refunds", 200, "RefundOut", True),
@@ -75,6 +76,7 @@ MODEL_FIELDS: list[tuple[str, set[str]]] = [
     ("ErrorBody", {"code", "message"}),
     ("HealthOut", {"status"}),
     ("CustomerOut", {"id", "name", "email", "created_at", "addresses"}),
+    ("CustomerListItem", {"id", "name"}),
     (
         "OrderSummary",
         {
