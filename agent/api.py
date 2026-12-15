@@ -6,7 +6,8 @@ next turn event in a worker thread too. /health is the exception: it is `async`,
 answers on the event loop even when every worker thread is busy with a turn.
 
 Two guards run before any route: a Host check (a web page on another site cannot reach
-the API through DNS rebinding) and a cap on the request body size.
+the API through DNS rebinding) and a cap on the request body size. Between them, when
+WEB_ORIGIN is set, CORS lets that one origin (the web UI) call the API from a browser.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -21,6 +22,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
+from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.config import AgentSettings, load_settings
@@ -57,6 +59,8 @@ STREAM_ERROR_MESSAGE = "The agent had an internal error. Please try again."
 DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "agent")
 # Without these, a proxy may hold the events back and deliver the reply all at once.
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+# The methods the routes use: GET and POST for conversations, DELETE for forgetting memories.
+CORS_METHODS: tuple[str, ...] = ("GET", "POST", "DELETE")
 
 
 def _service(request: Request) -> AgentService:
@@ -233,9 +237,11 @@ def create_app(
     raises ConfigError when a model name (agent or embedding) or the API key is missing, so
     the server never starts half-configured."""
     configure_logging()
+    # Read even with an injected service, because the CORS origin comes from settings too.
+    settings = settings or load_settings()
     sweeper: IdleSweeper | None = None
     if service is None:
-        service = build_service(settings or load_settings())
+        service = build_service(settings)
         # Only for the app's own service: a test's injected service is swept by the test.
         sweeper = IdleSweeper(service)
 
@@ -259,6 +265,17 @@ def create_app(
     register_error_handlers(app)
     app.include_router(router)
     # The last one added runs first: an unknown Host is refused before the body is read.
+    # CORS sits inside the Host check, so a rebinding page still gets 400, and outside the
+    # body cap, so the browser can read the 413 instead of seeing a CORS failure.
     app.add_middleware(BodySizeLimit)
+    if settings.web_origin is not None:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[settings.web_origin],
+            allow_methods=list(CORS_METHODS),
+            allow_headers=["Content-Type"],
+            allow_credentials=False,
+            max_age=600,
+        )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app
