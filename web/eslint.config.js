@@ -28,13 +28,29 @@ const HTML_INJECTION_BANS = [
     message: "document.write is not allowed.",
   },
   {
-    // Catches the prop built as an object and spread in: {...{ dangerouslySetInnerHTML }}.
+    // Catches the prop built as an object and spread in: {...{ dangerouslySetInnerHTML }},
+    // with the key written as a name or as a string.
     selector: "Property[key.name='dangerouslySetInnerHTML']",
     message: "Render text as text: dangerouslySetInnerHTML is not allowed.",
   },
   {
-    // A computed URL could carry javascript: or, for srcDoc, a whole page of markup.
-    selector: "JSXAttribute[name.name=/^(href|src|srcDoc|action|formAction)$/] > JSXExpressionContainer",
+    selector: "Property[key.value='dangerouslySetInnerHTML']",
+    message: "Render text as text: dangerouslySetInnerHTML is not allowed.",
+  },
+  {
+    // The same properties reached through an object instead: a props object spread into
+    // JSX ({...{ href: url }}) or Object.assign(el, { innerHTML: html }).
+    selector: "Property[key.name=/^(innerHTML|outerHTML|href|src|srcdoc)$/i]",
+    message: "Markup and URL properties may not be set from an object.",
+  },
+  {
+    selector: "Property[key.value=/^(innerHTML|outerHTML|href|src|srcdoc)$/i]",
+    message: "Markup and URL properties may not be set from an object.",
+  },
+  {
+    // A computed URL could carry javascript: or, for srcDoc, a whole page of markup. React
+    // passes unknown casings (srcdoc) straight to the DOM, so the match ignores case.
+    selector: "JSXAttribute[name.name=/^(href|src|srcdoc|action|formaction)$/i] > JSXExpressionContainer",
     message: "Use a fixed string for URL and document attributes, not an expression.",
   },
   {
@@ -43,6 +59,11 @@ const HTML_INJECTION_BANS = [
   },
   {
     selector: "NewExpression[callee.name='DOMParser']",
+    message: "DOMParser is not allowed: render text as text.",
+  },
+  {
+    // new window.DOMParser() and the like.
+    selector: "NewExpression[callee.property.name='DOMParser']",
     message: "DOMParser is not allowed: render text as text.",
   },
 ];
