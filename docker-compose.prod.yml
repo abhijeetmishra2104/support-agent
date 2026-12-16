@@ -4,7 +4,8 @@
 # - its own project name, so it never reuses the development database full of eval data
 # - the store's admin routes and the agent's eval modes are off, whatever .env says
 # - the database password comes from .env and the database port is not published
-# - the message route is rate limited and the agent pauses past a daily spending limit
+# - sending messages, starting and ending conversations are rate limited per address, and
+#   the agent pauses past a daily spending limit
 # - the ports can be published on another address (BIND_ADDRESS) to serve other machines
 # See docs/deploy.md for every variable.
 name: support-agent-prod
@@ -84,7 +85,8 @@ services:
       # Eval-only modes stay off in production, like the admin routes.
       ENABLE_EVAL_MODES: "false"
       # A public demo must not run up an unlimited bill: at most this many messages per
-      # client address per minute, and a pause once the day's model cost passes the limit.
+      # client address per minute (and, counted separately, this many conversation starts
+      # and ends), and a pause once the day's model cost passes the limit.
       MESSAGE_RATE_LIMIT_PER_MINUTE: ${MESSAGE_RATE_LIMIT_PER_MINUTE:-10}
       DAILY_COST_LIMIT_USD: ${DAILY_COST_LIMIT_USD:-1.00}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}

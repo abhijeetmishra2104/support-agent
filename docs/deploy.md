@@ -131,7 +131,7 @@ By default every port listens only on `127.0.0.1`, so only the machine itself ca
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
-Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (Caddy's `rate_limit`, nginx's `limit_req`), keyed on the visitor's real address. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
+Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
 
 ## 8. What this setup does not do
 
