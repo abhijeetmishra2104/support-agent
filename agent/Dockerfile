@@ -30,5 +30,7 @@ EXPOSE 8001
 
 # Migrate, then serve. exec makes uvicorn PID 1 so it receives the stop signal from docker
 # directly. The app factory raises if AGENT_MODEL or OPENAI_API_KEY is empty, so the
-# container exits instead of serving a half-configured agent.
-CMD ["sh", "-c", "alembic -c agent/alembic.ini upgrade head && exec uvicorn --factory agent.api:create_app --host 0.0.0.0 --port 8001"]
+# container exits instead of serving a half-configured agent. --no-proxy-headers keeps
+# uvicorn from replacing the client address with X-Forwarded-For, which the message rate
+# limit is keyed on and a client could otherwise set per request.
+CMD ["sh", "-c", "alembic -c agent/alembic.ini upgrade head && exec uvicorn --factory agent.api:create_app --host 0.0.0.0 --port 8001 --no-proxy-headers"]

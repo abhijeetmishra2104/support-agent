@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
+from agent.ratelimit import RATE_LIMITED_MESSAGE, RateLimited
 from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
 from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
@@ -103,6 +104,14 @@ async def _demo_paused(_: Request, exc: Exception) -> JSONResponse:
     return error_response(503, "demo_paused", PAUSED_MESSAGE, _retry_after(exc.retry_after_seconds))
 
 
+async def _rate_limited(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, RateLimited):
+        raise exc
+    return error_response(
+        429, "rate_limited", RATE_LIMITED_MESSAGE, _retry_after(exc.retry_after_seconds)
+    )
+
+
 async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, RequestValidationError):
         raise exc
@@ -131,6 +140,7 @@ def register_error_handlers(app: FastAPI) -> None:
     for error_type in _SERVICE_ERRORS:
         app.add_exception_handler(error_type, _service_error)
     app.add_exception_handler(DemoPaused, _demo_paused)
+    app.add_exception_handler(RateLimited, _rate_limited)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _unhandled_error)

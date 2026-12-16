@@ -31,6 +31,7 @@ from agent.idle import IdleSweeper
 from agent.logs import configure_logging
 from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.middleware import BodySizeLimit
+from agent.ratelimit import FixedWindowLimiter
 from agent.schemas import (
     ConversationCreate,
     ConversationOut,
@@ -68,6 +69,21 @@ def _service(request: Request) -> AgentService:
     return service
 
 
+def _message_rate_limit(request: Request) -> None:
+    """Count the message against the client's allowance; raises RateLimited when it is used up.
+
+    A route dependency runs before the body and path are validated, so a request answered
+    404 or 422 still counts. The key is the connection's own address: X-Forwarded-For is
+    written by the client, so trusting it would let anyone pick a new address per request.
+    """
+    limiter: FixedWindowLimiter | None = request.app.state.message_limiter
+    if limiter is None:
+        return
+    # Behind a proxy every client shares the proxy's address: one allowance for all, which
+    # fails safe.
+    limiter.hit(request.client.host if request.client else "unknown")
+
+
 ServiceDep = Annotated[AgentService, Depends(_service)]
 router = APIRouter()
 
@@ -102,15 +118,17 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
             "description": "The turn as server-sent events, or whole with stream=false.",
             "content": {"text/event-stream": {}},
         },
-        **_errors(404, 409, 422),
+        **_errors(404, 409, 422, 429, 503),
     },
+    dependencies=[Depends(_message_rate_limit)],
 )
 def send_message(
     conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
 ) -> TurnOut | EventSourceResponse:
-    """Send the customer's message and get the agent's reply."""
-    # Raises ConversationNotFound or ConversationEnded here, before any streaming starts,
-    # so it is a JSON 404 or 409.
+    """Send the customer's message and get the agent's reply. 429 when this address sent too
+    many messages this minute; 503 when the demo is paused for today's spending limit."""
+    # Raises ConversationNotFound, ConversationEnded or DemoPaused here, before any
+    # streaming starts, so it is a JSON 404, 409 or 503.
     events = service.send_message(conversation_id, body.content)
     if stream:
         return EventSourceResponse(sse_stream(events), headers=SSE_HEADERS)
@@ -262,6 +280,8 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.service = service
+    limit = settings.message_rate_limit_per_minute
+    app.state.message_limiter = None if limit is None else FixedWindowLimiter(limit)
     register_error_handlers(app)
     app.include_router(router)
     # The last one added runs first: an unknown Host is refused before the body is read.

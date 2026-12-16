@@ -30,6 +30,9 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 # Plain dollars, optionally with a fraction: no sign, exponent, currency sign or grouping,
 # so "1,50" or "$1" stops the agent instead of being read as something else.
 _DOLLARS = re.compile(r"[0-9]{1,9}(\.[0-9]{1,9})?")
+# A whole number with no sign; the range is checked after.
+_WHOLE_NUMBER = re.compile(r"[0-9]{1,5}")
+MAX_RATE_LIMIT = 10_000
 
 
 class ConfigError(Exception):
@@ -61,6 +64,9 @@ class AgentSettings:
     # The most today's recorded model calls may cost, in USD, before new messages are
     # refused until the next UTC midnight. None (the default) means no limit.
     daily_cost_limit_usd: float | None = None
+    # How many messages one client address may post a minute. None (the default) means no
+    # limit, which the eval runner needs: it posts every message from one address.
+    message_rate_limit_per_minute: int | None = None
 
 
 def load_settings() -> AgentSettings:
@@ -79,6 +85,9 @@ def load_settings() -> AgentSettings:
         enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
         daily_cost_limit_usd=check_daily_cost_limit(os.environ.get("DAILY_COST_LIMIT_USD")),
+        message_rate_limit_per_minute=check_rate_limit(
+            os.environ.get("MESSAGE_RATE_LIMIT_PER_MINUTE")
+        ),
     )
 
 
@@ -192,3 +201,21 @@ def check_daily_cost_limit(value: str | None) -> float | None:
             "1.50, or empty for no limit."
         )
     return float(text)
+
+
+def check_rate_limit(value: str | None) -> int | None:
+    """MESSAGE_RATE_LIMIT_PER_MINUTE as a count: None when unset or blank.
+
+    Raises ConfigError for anything but a whole number from 1 to 10,000. The error never
+    repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    limit = int(text) if _WHOLE_NUMBER.fullmatch(text) else 0
+    if not 1 <= limit <= MAX_RATE_LIMIT:
+        raise ConfigError(
+            "MESSAGE_RATE_LIMIT_PER_MINUTE must be a whole number from 1 to 10000, or empty "
+            "for no limit."
+        )
+    return limit
