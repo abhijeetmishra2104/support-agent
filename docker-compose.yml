@@ -42,6 +42,8 @@ services:
       ENABLE_ADMIN_ROUTES: ${ENABLE_ADMIN_ROUTES:-false}
       # The one browser origin allowed through CORS: the web UI below.
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      # Extra host names the store answers to, beyond localhost and its service name.
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
@@ -90,6 +92,15 @@ services:
       ENABLE_EVAL_MODES: ${ENABLE_EVAL_MODES:-${ENABLE_ADMIN_ROUTES:-false}}
       # The one browser origin allowed through CORS: the web UI below.
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      # Off when empty, the development default. Leave both unset for eval runs: the runner
+      # sends many messages from one address and would be refused or paused.
+      MESSAGE_RATE_LIMIT_PER_MINUTE: ${MESSAGE_RATE_LIMIT_PER_MINUTE:-}
+      DAILY_COST_LIMIT_USD: ${DAILY_COST_LIMIT_USD:-}
+    # Lets AGENT_OPENAI_BASE_URL reach Ollama on the host on Linux too; Docker Desktop
+    # provides host.docker.internal on its own.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:
@@ -116,6 +127,8 @@ services:
         VITE_STORE_API_URL: ${VITE_STORE_API_URL:-http://localhost:8000}
     # Node as PID 1 ignores SIGTERM; the init process passes it on so the container stops
     # at once.
+    environment:
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
     init: true
     ports:
       - "127.0.0.1:5173:5173"
