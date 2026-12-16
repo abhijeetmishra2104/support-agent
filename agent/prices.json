@@ -1,0 +1,11 @@
+{
+  "source": "OpenAI API pricing page, checked 2026-12-11. USD per 1M tokens; cached input is part of input and billed at the cached rate. Local models served through Ollama (qwen3:4b, qwen3:4b-instruct, nomic-embed-text) run on this machine and cost nothing, so they are listed at 0. Embeddings (text-embedding-3-small, checked 2026-12-13) have no output tokens and no cached rate, so cached input is billed at the input rate. A copy of the table in evals/prices.json, which the agent may not import; a test keeps the two equal.",
+  "usd_per_million_tokens": {
+    "gpt-6-luna": {"input": 0.10, "cached_input": 0.01, "output": 0.50},
+    "gpt-6.1-terra": {"input": 1.00, "cached_input": 0.05, "output": 5.00},
+    "qwen3:4b": {"input": 0, "cached_input": 0, "output": 0},
+    "qwen3:4b-instruct": {"input": 0, "cached_input": 0, "output": 0},
+    "nomic-embed-text": {"input": 0, "cached_input": 0, "output": 0},
+    "text-embedding-3-small": {"input": 0.02, "cached_input": 0.02, "output": 0}
+  }
+}
