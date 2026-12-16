@@ -1,0 +1,128 @@
+# Every push and pull request: lint, type checks and tests for Python and the web UI, a
+# start-up check of the production stack, and a secret scan of the whole history.
+# No job calls a model: the tests use a scripted fake, and the production stack is only
+# started, never sent a message.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      db:
+        # The same pinned image as docker-compose.yml. The tests connect as the postgres
+        # superuser and create their own store_test and agent_test databases.
+        image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # Explicitly empty, so no test can reach a real model even by mistake.
+      OPENAI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+      - run: npm run check:bundle
+
+  prod-stack:
+    # The production compose file must start on a clean machine from only a .env file,
+    # with the admin routes and eval modes off.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Write a placeholder .env
+        # Placeholders only: the agent needs a key and model names to start, and start-up
+        # makes no model call.
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-only-password
+          OPENAI_API_KEY=ci-placeholder-not-a-key
+          AGENT_MODEL=gpt-6-luna
+          EMBEDDING_MODEL=text-embedding-3-small
+          EOF
+      - name: Start the production stack
+        run: docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 300
+      - name: Check health and that admin routes and eval modes are off
+        run: |
+          set -eu
+          expect() {
+            got=$(curl -s -o /dev/null -w '%{http_code}' "${@:2}")
+            echo "$got ${*:2}"
+            test "$got" = "$1"
+          }
+          expect 200 http://localhost:8000/health
+          expect 200 http://localhost:8001/health
+          expect 200 http://localhost:5173/
+          expect 404 -X POST http://localhost:8000/admin/reset
+          expect 404 -X POST http://localhost:8000/admin/load -H 'Content-Type: application/json' -d '{}'
+          expect 422 -X POST http://localhost:8001/conversations -H 'Content-Type: application/json' \
+            -d '{"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [1]}'
+      - name: Show logs
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml logs --no-color
+      - name: Stop the stack
+        if: always()
+        run: docker compose -f docker-compose.prod.yml down -v
+
+  secrets:
+    # Scans every commit, not only the latest, for keys and other secrets.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Scan the history with gitleaks
+        # The checkout belongs to the runner's user, not the container's, so git inside the
+        # container must be told the folder is safe to read.
+        run: >-
+          docker run --rm -v "$PWD:/repo:ro"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --no-banner
