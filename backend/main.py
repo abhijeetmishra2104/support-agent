@@ -11,6 +11,7 @@ from backend.config import Settings, load_settings
 from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
 from backend.faults import WriteFaults
+from backend.origin import OriginCheck
 from backend.routes import admin, customers, health, orders, tickets
 
 # Host names the store answers to, any port: local use and the compose service name the
@@ -56,9 +57,12 @@ def create_app(
         # purpose, even if the in-memory list were somehow set.
         app.add_middleware(WriteFaults)
     _allow_web_origin(app, settings.web_origin)
-    # Outermost, outside CORS: a page on another domain re-pointed at 127.0.0.1 (DNS
-    # rebinding) is same-origin with the store and needs no CORS to read it, but its
-    # requests carry its own Host, so they are refused before anything else runs.
+    # Just inside the Host check and outside CORS: a write from another site's page is
+    # refused before CORS, WriteFaults or any route sees it.
+    app.add_middleware(OriginCheck, web_origin=settings.web_origin)
+    # Outermost: a page on another domain re-pointed at 127.0.0.1 (DNS rebinding) is
+    # same-origin with the store and needs no CORS to read it, but its requests carry its
+    # own Host, so they are refused before anything else runs.
     if allowed_hosts is None:
         allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
@@ -68,9 +72,10 @@ def create_app(
 def _allow_web_origin(app: FastAPI, web_origin: str | None) -> None:
     """Let the web UI, and only it, call the store from a browser.
 
-    Added after every other middleware but the Host check, so it wraps the app: error
-    responses and WriteFaults' injected failures still carry the allow-origin header, so
-    the console can read them.
+    Added after every other middleware but the origin and Host checks, so it wraps the
+    app: error responses and WriteFaults' injected failures still carry the allow-origin
+    header, so the console can read them. The origin check's 403 does not need it: only a
+    foreign page gets one, and that page may not read it anyway.
     Only the methods and header the UI uses; no credentials, since the store has none.
     """
     if web_origin is None:
