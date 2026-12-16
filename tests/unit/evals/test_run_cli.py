@@ -753,3 +753,94 @@ def test_a_run_without_errors_is_compared_whatever_the_error_margin(
 
     assert code == 0, output
     assert NO_REGRESSION in output
+
+
+# Feature 08: --baseline names the file to compare against. The manual eval workflow
+# compares an OpenAI run with the OpenAI baseline kept in history (0a1fb79), not with
+# evals/baseline.json, which comes from the local model.
+
+# A trimmed copy of `git show 0a1fb79:evals/baseline.json`: every top-level field and the
+# metrics as they were, and only the rows of the smoke cases that existed then plus one
+# case outside the subset. It pins that the old file's format still loads.
+OPENAI_BASELINE_0A1FB79 = Path(__file__).parent / "data" / "baseline_0a1fb79_trimmed.json"
+UNKNOWN_OPTION = "unrecognized arguments"
+
+
+def test_baseline_option_compares_against_the_named_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = _misbehaving(monkeypatch, tmp_path)
+    assert not fakes.baseline_path.exists()
+    named = tmp_path / "openai-baseline.json"
+    write_baseline(named, select_cases(load_cases(), "smoke"))
+
+    code, output = _run([*SMOKE_YES, "--baseline", str(named)], capsys)
+
+    assert code == 1, output
+
+
+def test_baseline_option_replaces_the_default_file(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # The default file is broken, so the run can only go ahead if it is not read at all.
+    fakes.baseline_path.write_text("{not json", encoding="utf-8")
+    named = tmp_path / "openai-baseline.json"
+    cases = select_cases(load_cases(), "smoke")
+    rows = [baseline_row(case, passed=False, ticket_created=False) for case in cases]
+    write_baseline(named, cases, rows=rows)
+
+    code, output = _run([*SMOKE_YES, "--baseline", str(named)], capsys)
+
+    assert code == 0, output
+    assert len(fakes.agent.started()) == _smoke_sessions()
+
+
+def test_a_missing_file_named_by_the_baseline_option_stops_the_run(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # Unlike the default file, a file asked for by name must exist: running without the
+    # comparison would pass a run that was meant to be checked.
+    missing = tmp_path / "no-such-baseline.json"
+
+    code, output = _run([*SMOKE_YES, "--baseline", str(missing)], capsys)
+
+    assert code == 2
+    _assert_nothing_spent(fakes)
+    assert UNKNOWN_OPTION not in output
+    assert missing.name in output
+
+
+def test_a_malformed_file_named_by_the_baseline_option_stops_the_run(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    named = tmp_path / "broken-baseline.json"
+    named.write_text('{"conversations": "every one passed"}', encoding="utf-8")
+
+    code, output = _run([*SMOKE_YES, "--baseline", str(named)], capsys)
+
+    assert code == 2
+    _assert_nothing_spent(fakes)
+    assert UNKNOWN_OPTION not in output
+    assert named.name in output
+
+
+def test_the_0a1fb79_baseline_format_still_loads() -> None:
+    from evals.compare import load_baseline
+
+    baseline = load_baseline(OPENAI_BASELINE_0A1FB79)
+
+    assert baseline is not None
+    assert baseline["conversations"]
+
+
+def test_a_run_can_be_compared_with_the_0a1fb79_baseline(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, output = _run([*SMOKE_YES, "--baseline", str(OPENAI_BASELINE_0A1FB79)], capsys)
+
+    # Whether the fake agent regresses against real OpenAI numbers does not matter here;
+    # only that the file is accepted and the run goes ahead to the comparison.
+    assert code in (0, 1, 3), output
+    assert UNKNOWN_OPTION not in output
+    assert "malformed" not in output.lower()
+    assert len(fakes.agent.started()) == _smoke_sessions()
