@@ -12,7 +12,8 @@ Memory: on a conversation's first message the customer's best saved notes are ch
 and their ids stored (a recall that fails is tried again on the next turn); every turn then
 sends those that still exist as a marked block ahead of the conversation, and offers
 search_memory whenever the customer has notes as the turn starts. Ending a conversation
-(on request or after 30 idle minutes) extracts new notes from it. This is the only module
+(on request or after 30 idle minutes) extracts new notes from it, unless the day's model
+cost is over the spending limit. This is the only module
 that calls the memory system; a few others import plain types from it (a transcript line,
 a note type, the unavailable error), and the policy, the tools and the loop never import
 it at all.
@@ -78,7 +79,7 @@ from agent.memory.types import Speaker
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
 from agent.schemas import MemoryMode, TranscriptOut, UsageOut
-from agent.spending import SpendingGuard, load_prices
+from agent.spending import DemoPaused, SpendingGuard, load_prices
 from agent.tools import tool_definitions
 from agent.tools.base import (
     NO_MEMORY,
@@ -317,7 +318,8 @@ class AgentService:
         once.
 
         Ending again reports the first end and extracts nothing. A failed extraction is
-        reported as "failed"; the conversation stays ended either way.
+        reported as "failed"; the conversation stays ended either way. While the demo is
+        paused for the spending limit it still ends, with extraction "skipped".
         Raises ConversationNotFound.
         """
         result = self._end(conversation_id, "requested", IDLE_MINUTES)
@@ -341,7 +343,12 @@ class AgentService:
             # Nothing left to read, so nothing could be learned: no model call is needed.
             extraction = "ok"
         elif self.memories is not None and ended.memory_mode == "memories":
-            extraction, saved = self._extract(self.memories, ended, lines)
+            if self._paused():
+                # Extraction costs model calls, so it waits on the spending limit like a
+                # message; the conversation stays ended and its memories are not saved.
+                logger.info("extraction skipped: demo paused conversation_id=%d", ended.id)
+            else:
+                extraction, saved = self._extract(self.memories, ended, lines)
         logger.info(
             "conversation ended conversation_id=%d reason=%s extraction=%s memories=%d",
             conversation_id,
@@ -357,6 +364,18 @@ class AgentService:
             extraction=extraction,
             memories=saved,
         )
+
+    def _paused(self) -> bool:
+        """Whether the spending limit pauses model calls now, unpriced cost included (the
+        guard fails closed and logs why)."""
+        if self.spending is None:
+            return False
+        try:
+            with self.sessions() as session:
+                self.spending.check(session, self.now())
+        except DemoPaused:
+            return True
+        return False
 
     def _extract(
         self, memories: Memories, ended: Conversation, lines: list[TranscriptLine]
