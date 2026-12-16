@@ -21,7 +21,7 @@ from tests.integration.factories import FixtureBuilder, count_rows, handoff_summ
 
 WEB_ORIGIN = "http://localhost:5173"
 FOREIGN_ORIGIN = "http://evil.example"
-TRANSCRIPT = [
+TRANSCRIPT: list[dict[str, Any]] = [
     {"role": "customer", "content": "My parcel never arrived."},
     {"role": "agent", "content": "Let me pass this to a colleague.", "tool_calls": []},
 ]
