@@ -22,11 +22,9 @@ concurrency:
 
 jobs:
   smoke:
-    if: inputs.confirm == 'spend'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       # Repository variables can change the models; these are the ones the OpenAI
       # baseline was recorded with.
       AGENT_MODEL: ${{ vars.AGENT_MODEL || 'gpt-6-luna' }}
@@ -38,12 +36,22 @@ jobs:
       # The evals load their own store data through the admin routes.
       ENABLE_ADMIN_ROUTES: "true"
     steps:
+      - name: Refuse to run without confirmation
+        # A failed run, not a skipped green one, so a mistyped word is noticed. The input
+        # reaches the shell through the environment, never spliced into the script.
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: test "$CONFIRM" = spend || { echo 'Type "spend" to start a paid run.'; exit 1; }
       - name: Refuse to run without the key
+        # The key is given only to the steps that need it, never to third-party actions.
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: test -n "$OPENAI_API_KEY" || { echo "Add the OPENAI_API_KEY repository secret first."; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The OpenAI baseline lives in an earlier commit.
           fetch-depth: 0
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.14"
@@ -54,8 +62,12 @@ jobs:
         # the last baseline recorded on the OpenAI models (feature 05, 100 cases).
         run: git show 0a1fb79:evals/baseline.json > "$RUNNER_TEMP/baseline-openai.json"
       - name: Start the store, the agent and the database
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: docker compose up -d --build --wait --wait-timeout 300 db backend agent
       - name: Run the smoke subset
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: uv run python -m evals.run --subset smoke --yes --baseline "$RUNNER_TEMP/baseline-openai.json"
       - name: Keep the results
         if: always()
