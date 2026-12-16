@@ -21,7 +21,10 @@ services:
       # Creates the store and agent databases and their least-privilege roles. Their
       # passwords are fixed there; the database is reachable only on the compose network.
       - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
-    # No published port: only the backend and the agent talk to the database.
+    # No published port, and only on the internal `data` network: the backend and the
+    # agent reach it, the web server cannot.
+    networks:
+      - data
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store"]
@@ -44,6 +47,9 @@ services:
       ENABLE_ADMIN_ROUTES: "false"
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+    networks:
+      - default
+      - data
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
     healthcheck:
@@ -87,6 +93,9 @@ services:
     # Docker Desktop provides host.docker.internal on its own.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - data
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:8001:8001"
     healthcheck:
@@ -113,6 +122,15 @@ services:
     restart: unless-stopped
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:5173:5173"
+
+networks:
+  # The published services and the agent's way out to the model API.
+  default:
+  # The database's network. Internal: no way out, and the web server is not on it, so
+  # code running in the web container cannot reach the database or its fixed role
+  # passwords.
+  data:
+    internal: true
 
 volumes:
   pgdata:
