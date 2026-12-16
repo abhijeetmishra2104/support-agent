@@ -47,7 +47,8 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: test -n "$OPENAI_API_KEY" || { echo "Add the OPENAI_API_KEY repository secret first."; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The OpenAI baseline lives in an earlier commit.
           fetch-depth: 0
@@ -77,9 +78,10 @@ jobs:
           path: evals/results/
           retention-days: 30
           if-no-files-found: warn
+      # The last two steps need the checkout; a run refused before it shows only its reason.
       - name: Show logs
-        if: failure()
+        if: failure() && steps.checkout.outcome == 'success'
         run: docker compose logs --no-color backend agent
       - name: Stop the stack
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         run: docker compose down -v
