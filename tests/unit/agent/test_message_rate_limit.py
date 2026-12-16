@@ -4,10 +4,13 @@ returns 429").
 With MESSAGE_RATE_LIMIT_PER_MINUTE set, each client address may post that many messages a
 minute; the next one is answered 429 `rate_limited` with a Retry-After, and never reaches
 the service. Every attempt counts, including ones that end in 404 or 422, so probing does
-not get a free pass. The address is the connection's own: X-Forwarded-For is never read,
-so a client cannot pick a new address per request. Starting and ending conversations have
-allowances of their own (tests in test_conversation_rate_limit.py), so using up this one
-leaves them untouched. Reading routes are not limited, and without the setting nothing is.
+not get a free pass. The one exception is a body that is not JSON at all: FastAPI refuses it
+with 422 while reading the body, before the route's dependencies run, so it is not counted
+(it never reaches the service either). The address is the connection's own:
+X-Forwarded-For is never read, so a client cannot pick a new address per request. Starting
+and ending conversations have allowances of their own (tests in
+test_conversation_rate_limit.py), so using up this one leaves them untouched. Reading
+routes are not limited, and without the setting nothing is.
 
 No database is needed: the service is a spy that records what reached it.
 """
@@ -177,6 +180,59 @@ def test_invalid_messages_count_towards_the_limit(
 ) -> None:
     for _ in range(LIMIT):
         assert _send(client, body=body).status_code == 422
+
+    _assert_rate_limited(_send(client))
+    assert spy.messages_sent() == 0
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"{not json", b'{"content": "hi"', b"content=hi"],
+    ids=["broken", "unterminated", "form-like"],
+)
+def test_a_body_that_is_not_json_is_refused_before_it_counts(
+    client: TestClient, spy: SpyService, raw: bytes
+) -> None:
+    for _ in range(LIMIT + 2):
+        response = client.post(
+            f"/conversations/{KNOWN_CONVERSATION}/messages",
+            content=raw,
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
+
+    statuses = [_send(client).status_code for _ in range(LIMIT)]
+
+    assert statuses == [200] * LIMIT
+    assert spy.messages_sent() == LIMIT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [[], "Where is my order?", {"content": 5}],
+    ids=["list", "string", "wrong-type"],
+)
+def test_valid_json_that_fails_the_schema_counts_towards_the_limit(
+    client: TestClient, spy: SpyService, body: Any
+) -> None:
+    for _ in range(LIMIT):
+        response = client.post(f"/conversations/{KNOWN_CONVERSATION}/messages", json=body)
+        assert response.status_code == 422, response.text
+
+    _assert_rate_limited(_send(client))
+    assert spy.messages_sent() == 0
+
+
+def test_an_empty_body_counts_towards_the_limit(client: TestClient, spy: SpyService) -> None:
+    # FastAPI reads an empty body as a missing one, which fails the schema after the
+    # limit has counted it, unlike a body that is not JSON.
+    for _ in range(LIMIT):
+        response = client.post(
+            f"/conversations/{KNOWN_CONVERSATION}/messages",
+            content=b"",
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 422, response.text
 
     _assert_rate_limited(_send(client))
     assert spy.messages_sent() == 0
