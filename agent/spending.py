@@ -6,9 +6,10 @@ same formula as the eval runner (which the agent may not import, so this is a co
 equal by a test). The day is the UTC day. No new column or counter is kept: the rows are
 the one record of what was spent.
 
-It is a soft cap. The check runs before each new message, so a turn already under way,
-memory extraction when a conversation ends and handoff summaries can still go past the
-limit; on a demo that is a few cents.
+It is a soft cap. The check runs before each new message and before the memory extraction
+that ends a conversation (skipped while the demo is paused), so only work already under way
+when the limit is reached, such as a turn, its handoff summary or an extraction that has
+started, can still go past it; on a demo that is a few cents.
 """
 
 import logging
@@ -164,7 +165,8 @@ def _model_cost(
 
 @dataclass(frozen=True)
 class SpendingGuard:
-    """Refuses new messages once today's model cost is above `limit_usd`."""
+    """Refuses new messages and memory extraction once today's model cost is above
+    `limit_usd`."""
 
     limit_usd: float
     prices: Mapping[str, Price]

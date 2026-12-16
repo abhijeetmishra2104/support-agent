@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
-RATE_LIMITED_MESSAGE: Final = "Too many messages. Please wait a minute and try again."
+RATE_LIMITED_MESSAGE: Final = "Too many requests. Please wait a minute and try again."
 
 
 class RateLimited(Exception):  # noqa: N818 (the plan fixes the name)
