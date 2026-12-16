@@ -196,4 +196,4 @@ def test_rate_limited_carries_the_seconds_to_wait() -> None:
 def test_the_rate_limited_message_asks_the_customer_to_wait() -> None:
     from agent.ratelimit import RATE_LIMITED_MESSAGE
 
-    assert RATE_LIMITED_MESSAGE == "Too many messages. Please wait a minute and try again."
+    assert RATE_LIMITED_MESSAGE == "Too many requests. Please wait a minute and try again."
