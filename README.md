@@ -1,6 +1,6 @@
 # Support agent with memory
 
-A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 124 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs at no cost on a local model (Ollama) or on the OpenAI API.
+A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 124 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
 
 <!-- RECORDING PLACEHOLDER: replace this comment with a screenshot or short recording of the chat
      with the trace panel open, for example:
@@ -122,13 +122,13 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 
 ## Known limitations
 
-- **No real authentication.** The customer is chosen from a list, not signed in. The store's write routes are reachable directly, without the agent's policy checks; writes from other websites are refused, but a script can still call them.
+- **No real authentication.** The customer is chosen from a list, not signed in. The store's write routes are reachable directly, without the agent's policy checks; writes from other websites are refused, but a script can still call them. Everything typed into a public demo (transcripts, saved memories, tickets) can be read or deleted by any visitor, so it must not hold real personal details.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
 - **The simulated customer is a model.** The same 4B model plays the customer, answers as the agent and judges the result in the local baseline, so a weakness it shares with itself can go unnoticed.
 - **The judges are not validated.** Their agreement with human labels has not been measured: the 20 transcripts set aside for hand labelling (`evals/judges/labelling/`) have not been labelled yet. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
 - **Small samples.** Several numbers rest on 12 to 35 conversations, so a change of a few points can be noise.
 - **The local model's context is 4,096 tokens.** Long memory conversations can overflow it, which shows up as fallback handoff tickets.
-- **The demo guards are simple.** The rate limit counts per client address in one process, and the spending guard is checked before each message, so a turn already running can pass the daily limit slightly.
+- **The demo guards are simple.** The rate limit counts per client address in one process (behind a reverse proxy every visitor shares one count). The spending guard is checked before each message and before each end-of-conversation memory extraction, so work already running when the limit is reached can still carry the day a little past it.
 - **The web UI is served by `vite preview`,** which is fine for a demo but not a hardened web server.
 
 ## Running it locally
@@ -140,9 +140,11 @@ git clone https://github.com/abhijeetmishra2104/support-agent.git
 cd support-agent
 uv sync
 
-ollama pull qwen3:4b-instruct
+ollama pull qwen3:4b-instruct      # Ollama must be running: brew services start ollama
 ollama pull nomic-embed-text
 ```
+
+This route is tested on macOS with Docker Desktop. On Linux, Ollama listens only on 127.0.0.1 by default, so the agent container cannot reach it: set `OLLAMA_HOST=0.0.0.0` in Ollama's service settings and keep port 11434 closed in the firewall.
 
 Create `.env.ollama` in the project folder (it is ignored by git and holds no secrets):
 
@@ -188,6 +190,8 @@ uv run --env-file .env.ollama python -m evals.run --subset smoke --yes
 ```
 
 The smoke subset is 13 conversations (11 single-session cases and 2 memory cases). On the local model it costs nothing and takes about 25 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
+
+An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
 
 The full suite (`--subset` left out) plays all 124 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 396 case runs, about 9 hours locally with `--parallel 2`.
 

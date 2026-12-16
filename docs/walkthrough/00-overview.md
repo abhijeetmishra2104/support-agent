@@ -16,7 +16,7 @@ The agent never reads the store's database: everything it knows about orders com
 
 ## 1. The browser sends the message
 
-1. **`web/src/views/chat/Composer.tsx`**: the customer types and presses Enter. The composer calls `sendDraft` from the chat's state hook.
+1. **`web/src/views/chat/Composer.tsx`**: the customer types and presses Enter. The composer calls its `onSend` prop, which `ChatView.tsx` wires to `sendDraft` from the chat's state hook.
 2. **`web/src/views/chat/useChatSession.ts`, `sendDraft`**: it adds a pending turn to the screen, clears the draft and calls `agentApi.streamMessage(conversationId, text, onEvent, signal)`.
 3. **`web/src/api/client.ts`, `streamMessage`**: it `POST`s `{"content": ...}` to `http://localhost:8001/conversations/{id}/messages` (streaming is the default; the eval runner adds `?stream=false` to get the whole turn as one JSON body) and reads the response as server-sent events, turning each one into a typed event with `toTurnStreamEvent`.
 
@@ -33,7 +33,7 @@ The conversation was started earlier with `POST /conversations {customer_id}`, w
 
 Then the route itself, **`send_message`**:
 
-5. **`_message_rate_limit`**, a dependency, counts the request against the client address (`agent/ratelimit.py`, `FixedWindowLimiter.hit`). Over `MESSAGE_RATE_LIMIT_PER_MINUTE` it raises `RateLimited`, which `agent/errors.py` turns into 429 with `Retry-After`. Off when the variable is unset.
+5. **The rate-limit dependency** (built by `_rate_limit("message")`) counts the request against the client address (`agent/ratelimit.py`, `FixedWindowLimiter.hit`). Over `MESSAGE_RATE_LIMIT_PER_MINUTE` it raises `RateLimited`, which `agent/errors.py` turns into 429 with `Retry-After`. Off when the variable is unset.
 6. The body is validated (`agent/schemas.py`, `MessageIn`): a non-empty `content` of bounded length with no NUL characters.
 
 ## 3. The service prepares the turn

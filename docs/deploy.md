@@ -4,7 +4,7 @@ The whole app runs on one machine with Docker: Postgres, the mock store API, the
 
 - The store's admin routes (reset and load data) and the agent's eval modes are always off. Asking for them returns 404 and 422.
 - The database password comes from `.env`, and the database port is not published.
-- The agent's message route is rate limited, and the agent pauses for the rest of the day once its model cost passes a daily limit, so a public demo cannot run up an unlimited bill.
+- Sending messages, starting conversations and ending them are rate limited per client address, and the agent pauses for the rest of the day once its model cost passes a daily limit, so a public demo cannot run up an unlimited bill.
 - It has its own project name (`support-agent-prod`), so it never reuses the development database or its eval data.
 
 Choosing a host and opening an account there is up to you. Any Linux server, cloud VM or laptop with Docker works.
@@ -44,7 +44,7 @@ The production compose file refuses to start if any of these four is missing.
 | `OPENAI_API_KEY` | yes | none | Key for the model API. Only the agent container receives it |
 | `AGENT_MODEL` | yes | none | Model that answers customers |
 | `EMBEDDING_MODEL` | yes | none | Model that embeds customer memories (768-dimension vectors with `nomic-embed-text`; see step 6) |
-| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute. More get HTTP 429 |
+| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end. More get HTTP 429 |
 | `DAILY_COST_LIMIT_USD` | no | `1.00` | Once the day's recorded model cost passes this, the agent replies that the demo is paused until midnight UTC (HTTP 503) |
 | `BIND_ADDRESS` | no | `127.0.0.1` | Address the three ports listen on. `0.0.0.0` serves other machines |
 | `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1` |
@@ -54,7 +54,7 @@ The production compose file refuses to start if any of these four is missing.
 | `AGENT_OPENAI_BASE_URL` | no | empty (OpenAI) | Another OpenAI-compatible server for the agent, such as Ollama |
 | `MODEL_REASONING_EFFORT` | no | empty | Reasoning effort sent with every model call; leave empty unless your model needs it |
 
-With `DAILY_COST_LIMIT_USD` set, both `AGENT_MODEL` and `EMBEDDING_MODEL` must have a price in `agent/prices.json`, or the agent refuses to start. Add a line there for any other model. The limit counts the agent's own model calls (customer turns, handoff summaries, memory extraction and embeddings). It is checked before each message, so a turn that is already running can carry the day a little past the limit.
+With `DAILY_COST_LIMIT_USD` set, both `AGENT_MODEL` and `EMBEDDING_MODEL` must have a price in `agent/prices.json`, or the agent refuses to start. Add a line there for any other model. The limit counts the agent's own model calls (customer turns, handoff summaries, memory extraction and embeddings). It is checked before each message and before the memory extraction that runs when a conversation ends (while the demo is paused, ending a conversation saves no memories). Work already running when the limit is reached can still carry the day a little past it.
 
 `.env.example` lists every variable the project reads, including the development and eval ones.
 
@@ -131,13 +131,14 @@ By default every port listens only on `127.0.0.1`, so only the machine itself ca
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
-Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That is the safe direction for a cost guard, but lower `MESSAGE_RATE_LIMIT_PER_MINUTE` accordingly if you expect several visitors at once.
+Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (Caddy's `rate_limit`, nginx's `limit_req`), keyed on the visitor's real address. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
 
 ## 8. What this setup does not do
 
 Read these before putting it on the internet:
 
-- **There is no sign-in.** Anyone who can open the page can choose any demo customer. The store's write routes (refunds, address changes, ticket replies) are reachable directly, without going through the agent's policy checks. Writes from other websites are refused, but a script can still call them. The data is fake; reseed it if it gets messed up (step 5).
+- **There is no sign-in.** Anyone who can open the page can choose any demo customer. The store's write routes (refunds, address changes, ticket replies) are reachable directly, without going through the agent's policy checks. Writes from other websites are refused, but a script can still call them. The store's data is fake; reseed it if it gets messed up (step 5).
+- **Everything typed into the demo is public.** Transcripts, saved memories and tickets can be read or deleted by any visitor, so do not enter real personal details, and say so on any page that links to the demo.
 - The rate limit and the spending guard are kept in the agent's memory and database on one machine. Do not run more than one agent container or worker.
 - The web UI is served by `vite preview`, which is fine for a demo but is not a hardened web server. Put a reverse proxy in front of it for public traffic.
 - There is no monitoring, alerting or backup.
