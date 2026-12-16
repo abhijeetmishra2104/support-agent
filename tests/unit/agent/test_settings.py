@@ -562,3 +562,74 @@ def test_without_a_limit_unpriced_models_still_start(monkeypatch: pytest.MonkeyP
     )
 
     assert service.spending is None
+
+
+# The message rate limit (feature 08): MESSAGE_RATE_LIMIT_PER_MINUTE, unset by default
+
+SECRET_RATE = "5521x"
+
+
+def check_rate_limit(value: str | None) -> int | None:
+    from agent.config import check_rate_limit
+
+    return check_rate_limit(value)
+
+
+def test_rate_limit_defaults_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    assert load_settings().message_rate_limit_per_minute is None
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_check_rate_limit_treats_unset_or_blank_as_no_limit(value: str | None) -> None:
+    assert check_rate_limit(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("10", 10), ("1", 1), ("10000", 10_000)], ids=["ten", "one", "most"]
+)
+def test_check_rate_limit_accepts_a_whole_number_from_1_to_10000(value: str, expected: int) -> None:
+    assert check_rate_limit(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0", "-1", "1.5", "abc", "10001", "1e3", "ten"],
+    ids=["zero", "negative", "fraction", "word", "too-many", "exponent", "spelled-out"],
+)
+def test_check_rate_limit_refuses_anything_else(value: str) -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_rate_limit(value)
+
+    assert "MESSAGE_RATE_LIMIT_PER_MINUTE" in str(raised.value)
+
+
+def test_check_rate_limit_never_echoes_the_refused_value() -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_rate_limit(SECRET_RATE)
+
+    assert "5521" not in str(raised.value)
+
+
+def test_rate_limit_is_read_from_the_environment(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", "10")
+
+    assert load_settings().message_rate_limit_per_minute == 10
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_rate_limit_counts_as_unset(clean_env: pytest.MonkeyPatch, value: str) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", value)
+
+    assert load_settings().message_rate_limit_per_minute is None
+
+
+def test_an_invalid_rate_limit_refuses_to_start_without_echoing_it(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", SECRET_RATE)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "MESSAGE_RATE_LIMIT_PER_MINUTE" in str(raised.value)
+    assert "5521" not in str(raised.value)
