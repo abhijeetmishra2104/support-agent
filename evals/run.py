@@ -3,7 +3,7 @@
     python -m evals.run [--subset {smoke,all,memory}] [--runs N] [--parallel N]
                         [--memory {memories,full-history,both}]
                         [--margin F] [--violation-margin F] [--error-margin F]
-                        [--yes]
+                        [--baseline PATH] [--yes]
 
 It first prints how many conversations it would run and what they would cost, and without
 --yes stops there, before building any client or contacting anything. With --yes it checks
@@ -26,20 +26,27 @@ The estimate counts every session as a conversation.
 
 The comparison with the baseline is like for like: it covers only the cases that have
 baseline rows, so cases added since the baseline was made are printed but never counted
-against it.
+against it. A metric the baseline file has no value for (an older baseline made before
+the memory cases, for example) is printed without a baseline and cannot regress.
+
+`--baseline PATH` compares with another baseline file, such as an OpenAI baseline taken
+from history, instead of `evals/baseline.json` (which comes from the local model). The
+default file may be missing, which means no comparison; a file named with `--baseline`
+must exist and be valid, or the run does not start.
 
 It writes test data into the store, so it refuses a BACKEND_URL whose host is not local
 (localhost, 127.0.0.1, ::1 or the compose service name `backend`). The margins must be
-between 0 and 1, and an existing baseline file must be valid, before anything is spent.
+between 0 and 1, and an existing baseline file must be valid (and a file named with
+--baseline must exist), before anything is spent.
 
 Exit codes: 0 finished with no regression; 1 regression against the baseline, a
 planted-memory violation rate above 0 (with or without a baseline), or more than
 --error-margin (default 0.05) of the case runs errored, so the run cannot be compared
 (the full-history pass never counts here); 2 did not run (no --yes, missing setting or
-price, bad margin, store not local, malformed baseline, a service down, admin routes
-off); 3 finished, within the error margin, but at least one conversation, the
-full-history pass included, failed for infrastructure reasons, or the agent refused
-full-history mode.
+price, bad margin, store not local, malformed baseline or a missing --baseline file, a
+service down, admin routes off); 3 finished, within the error margin, but at least one
+conversation, the full-history pass included, failed for infrastructure reasons, or the
+agent refused full-history mode.
 
 Full-history mode needs the agent started with ENABLE_EVAL_MODES=true; without it the
 agent answers a full-history start with 422. So when the run needs that mode (`--memory
@@ -235,6 +242,16 @@ def _parser() -> argparse.ArgumentParser:
         default=DEFAULT_ERROR_MARGIN,
         help="above this share of errored conversations the run is not compared and exits 1",
     )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "baseline file to compare with (default: evals/baseline.json, where a missing "
+            "file means no comparison; a file named here must exist and be valid)"
+        ),
+    )
     parser.add_argument("--yes", action="store_true", help="spend money and run")
     return parser
 
@@ -331,11 +348,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if missing:
         print(f"Set {missing} before running the evals.")
         return EXIT_NOT_RUN
-    try:
-        baseline = _read_baseline(BASELINE_PATH, plan.cases)
-    except BaselineError as error:
-        print(f"Cannot start: the baseline file {BASELINE_PATH} is malformed: {error}.")
+    # Read at call time, not as the option's default, so tests can point it elsewhere.
+    baseline_path = args.baseline if args.baseline is not None else BASELINE_PATH
+    # A missing default file means "no baseline yet"; a file asked for by name must exist,
+    # or a run meant to be checked would pass without any comparison.
+    if args.baseline is not None and not baseline_path.is_file():
+        print(
+            f"Cannot start: the baseline file {baseline_path} given with --baseline is not "
+            "an existing file."
+        )
         return EXIT_NOT_RUN
+    try:
+        baseline = _read_baseline(baseline_path, plan.cases)
+    except BaselineError as error:
+        print(f"Cannot start: the baseline file {baseline_path} is malformed: {error}.")
+        return EXIT_NOT_RUN
+    print(f"Baseline: {baseline_path}" if baseline is not None else "Baseline: none")
     return _run(plan, settings, prices, baseline)
 
 
