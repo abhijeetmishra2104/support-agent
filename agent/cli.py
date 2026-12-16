@@ -17,6 +17,7 @@ from agent.conversations import ConversationEnded
 from agent.logs import configure_logging
 from agent.loop import ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, EndResult, build_service
+from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable, validate_id
 
 PROMPT = "you> "
@@ -123,6 +124,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "the chat again to continue.",
             file=sys.stderr,
         )
+        return 1
+    except DemoPaused:
+        # Paused until the next UTC midnight, so there is no point in asking again now. The
+        # conversation stays open for the idle sweep, as after an interrupted chat.
+        print(PAUSED_MESSAGE, file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

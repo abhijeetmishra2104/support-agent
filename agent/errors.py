@@ -16,6 +16,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
 from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
+from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,16 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
 }
 
 
-def error_response(status_code: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content={"code": code, "message": message})
+def error_response(
+    status_code: int, code: str, message: str, headers: dict[str, str] | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code, content={"code": code, "message": message}, headers=headers
+    )
+
+
+def _retry_after(seconds: int) -> dict[str, str]:
+    return {"Retry-After": str(seconds)}
 
 
 def _describe(error: Any) -> str:
@@ -87,6 +96,13 @@ async def _service_error(_: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
+async def _demo_paused(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, DemoPaused):
+        raise exc
+    # Plain JSON even when a stream was asked for: it is raised before the stream starts.
+    return error_response(503, "demo_paused", PAUSED_MESSAGE, _retry_after(exc.retry_after_seconds))
+
+
 async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, RequestValidationError):
         raise exc
@@ -114,6 +130,7 @@ async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
 def register_error_handlers(app: FastAPI) -> None:
     for error_type in _SERVICE_ERRORS:
         app.add_exception_handler(error_type, _service_error)
+    app.add_exception_handler(DemoPaused, _demo_paused)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _unhandled_error)

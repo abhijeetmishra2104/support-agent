@@ -1,6 +1,6 @@
 """Agent settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings, as in the store: eight values do not
+A frozen dataclass rather than pydantic-settings, as in the store: a dozen values do not
 justify a dependency, and tests build `AgentSettings` directly instead of patching the
 environment.
 """
@@ -27,6 +27,9 @@ _PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.int
 # an optional port. Anything else (userinfo, spaces, an empty port) is refused.
 _ORIGIN_NETLOC = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# Plain dollars, optionally with a fraction: no sign, exponent, currency sign or grouping,
+# so "1,50" or "$1" stops the agent instead of being read as something else.
+_DOLLARS = re.compile(r"[0-9]{1,9}(\.[0-9]{1,9})?")
 
 
 class ConfigError(Exception):
@@ -55,6 +58,9 @@ class AgentSettings:
     # The one browser origin (the web UI) allowed to call the API through CORS. None turns
     # CORS off entirely, which is the default.
     web_origin: str | None = None
+    # The most today's recorded model calls may cost, in USD, before new messages are
+    # refused until the next UTC midnight. None (the default) means no limit.
+    daily_cost_limit_usd: float | None = None
 
 
 def load_settings() -> AgentSettings:
@@ -72,6 +78,7 @@ def load_settings() -> AgentSettings:
         # such as "True" or "1" leaves the eval modes off.
         enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
+        daily_cost_limit_usd=check_daily_cost_limit(os.environ.get("DAILY_COST_LIMIT_USD")),
     )
 
 
@@ -166,3 +173,22 @@ def _normalise_origin(origin: str) -> str | None:
     if number == _DEFAULT_PORTS[parts.scheme]:
         return f"{parts.scheme}://{host}"
     return f"{parts.scheme}://{host}:{number}"
+
+
+def check_daily_cost_limit(value: str | None) -> float | None:
+    """DAILY_COST_LIMIT_USD as a number of dollars: None when unset or blank.
+
+    Raises ConfigError for anything but a plain, finite amount of zero or more, such as
+    1.50. The error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    # The pattern alone keeps out nan, inf, signs and exponents, and its length cap keeps
+    # the number finite.
+    if not _DOLLARS.fullmatch(text):
+        raise ConfigError(
+            "DAILY_COST_LIMIT_USD must be an amount in US dollars of zero or more, such as "
+            "1.50, or empty for no limit."
+        )
+    return float(text)
