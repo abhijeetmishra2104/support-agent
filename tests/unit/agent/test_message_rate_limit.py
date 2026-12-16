@@ -5,8 +5,9 @@ With MESSAGE_RATE_LIMIT_PER_MINUTE set, each client address may post that many m
 minute; the next one is answered 429 `rate_limited` with a Retry-After, and never reaches
 the service. Every attempt counts, including ones that end in 404 or 422, so probing does
 not get a free pass. The address is the connection's own: X-Forwarded-For is never read,
-so a client cannot pick a new address per request. No other route is limited, and without
-the setting nothing is.
+so a client cannot pick a new address per request. Starting and ending conversations have
+allowances of their own (tests in test_conversation_rate_limit.py), so using up this one
+leaves them untouched. Reading routes are not limited, and without the setting nothing is.
 
 No database is needed: the service is a spy that records what reached it.
 """
@@ -235,15 +236,18 @@ def test_health_is_not_limited(client: TestClient) -> None:
     assert statuses == {200}
 
 
-def test_starting_a_conversation_is_not_limited(client: TestClient, spy: SpyService) -> None:
+def test_using_up_the_message_limit_leaves_starting_a_conversation_allowed(
+    client: TestClient, spy: SpyService
+) -> None:
+    # Starting has its own allowance (LIMIT a minute), separate from the message route's.
     _use_up_the_limit(client)
 
     statuses = {
-        client.post("/conversations", json={"customer_id": 1}).status_code for _ in range(10)
+        client.post("/conversations", json={"customer_id": 1}).status_code for _ in range(LIMIT)
     }
 
     assert statuses == {404}
-    assert sum(1 for name, _ in spy.calls if name == "start_conversation") == 10
+    assert sum(1 for name, _ in spy.calls if name == "start_conversation") == LIMIT
 
 
 def test_without_a_limit_every_message_is_answered(spy: SpyService) -> None:
