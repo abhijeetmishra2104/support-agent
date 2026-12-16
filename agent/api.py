@@ -5,9 +5,11 @@ database), so FastAPI runs each request in its thread pool, and a streamed reply
 next turn event in a worker thread too. /health is the exception: it is `async`, so it
 answers on the event loop even when every worker thread is busy with a turn.
 
-Two guards run before any route: a Host check (a web page on another site cannot reach
-the API through DNS rebinding) and a cap on the request body size. Between them, when
-WEB_ORIGIN is set, CORS lets that one origin (the web UI) call the API from a browser.
+Guards run before any route: a Host check (a web page on another site cannot reach the
+API through DNS rebinding), a refusal of writes from any page but the web UI's origin, and
+a cap on the request body size. When WEB_ORIGIN is set, CORS lets that one origin (the web
+UI) call the API from a browser. The message route also has a per-address rate limit, and
+the service pauses it once the day's model cost is over the limit.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -30,7 +32,7 @@ from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
 from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
-from agent.middleware import BodySizeLimit
+from agent.middleware import BodySizeLimit, OriginCheck
 from agent.ratelimit import FixedWindowLimiter
 from agent.schemas import (
     ConversationCreate,
@@ -288,8 +290,10 @@ def create_app(
     register_error_handlers(app)
     app.include_router(router)
     # The last one added runs first: an unknown Host is refused before the body is read.
-    # CORS sits inside the Host check, so a rebinding page still gets 400, and outside the
-    # body cap, so the browser can read the 413 instead of seeing a CORS failure.
+    # The origin check sits just inside the Host check, so a write from another site's page
+    # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
+    # page still gets 400, and outside the body cap, so the browser can read the 413
+    # instead of seeing a CORS failure.
     app.add_middleware(BodySizeLimit)
     if settings.web_origin is not None:
         app.add_middleware(
@@ -300,6 +304,7 @@ def create_app(
             allow_credentials=False,
             max_age=600,
         )
+    app.add_middleware(OriginCheck, web_origin=settings.web_origin)
     if allowed_hosts is None:
         allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
