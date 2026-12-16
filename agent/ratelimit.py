@@ -1,9 +1,10 @@
-"""A per-client limit on how many messages may be posted a minute.
+"""A per-client limit on how many requests a route takes a minute.
 
-Each message can start several model calls, so it is the one route worth limiting on a
-public demo. The counts live in this process: the API runs as one uvicorn worker, and a
-restart starting every count again is acceptable for a demo. No dependency is needed for
-a fixed window.
+Used on the routes that can cost money on a public demo: a message can start several model
+calls, starting a conversation calls the store, and ending one runs the memory extraction.
+Each route gets its own limiter. The counts live in this process: the API runs as one
+uvicorn worker, and a restart starting every count again is acceptable for a demo. No
+dependency is needed for a fixed window.
 
 Fixed rather than sliding: the windows are aligned to the clock, so a client can send up to
 twice the limit across a window's edge. That is simple to explain and still caps the cost.

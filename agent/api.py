@@ -8,8 +8,10 @@ answers on the event loop even when every worker thread is busy with a turn.
 Guards run before any route: a Host check (a web page on another site cannot reach the
 API through DNS rebinding), a refusal of writes from any page but the web UI's origin, and
 a cap on the request body size. When WEB_ORIGIN is set, CORS lets that one origin (the web
-UI) call the API from a browser. The message route also has a per-address rate limit, and
-the service pauses it once the day's model cost is over the limit.
+UI) call the API from a browser. Starting a conversation, sending a message and ending a
+conversation each have a per-address rate limit of their own, because each can cost a store
+or model call. The service pauses messages, and the memory extraction at an end, once the
+day's model cost is over the limit.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -17,10 +19,10 @@ serves, so conversations left open are ended and their memories saved.
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
@@ -64,6 +66,9 @@ DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "agent")
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 # The methods the routes use: GET and POST for conversations, DELETE for forgetting memories.
 CORS_METHODS: tuple[str, ...] = ("GET", "POST", "DELETE")
+# The routes with a rate limit. Each has its own counts, so using up one leaves the others.
+LimitedRoute = Literal["start", "message", "end"]
+LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
 
 
 def _service(request: Request) -> AgentService:
@@ -71,19 +76,28 @@ def _service(request: Request) -> AgentService:
     return service
 
 
-def _message_rate_limit(request: Request) -> None:
-    """Count the message against the client's allowance; raises RateLimited when it is used up.
+def _rate_limit(route: LimitedRoute) -> Callable[[Request], None]:
+    """A route dependency that counts the request against the client's allowance for
+    `route`; it raises RateLimited when that is used up.
 
-    A route dependency runs before the body and path are validated, so a request answered
-    404 or 422 still counts. The key is the connection's own address: X-Forwarded-For is
-    written by the client, so trusting it would let anyone pick a new address per request.
+    Dependencies run before the path and the body are checked against the schema, so a
+    request answered 404, or 422 for a bad id or a JSON body of the wrong shape, still
+    counts. A body that is not JSON at all is the exception: FastAPI refuses it with 422
+    while reading it, before any dependency runs, so it is not counted; it reaches nothing
+    and costs nothing. The key is the connection's own address: X-Forwarded-For is written
+    by the client, so trusting it would let anyone pick a new address per request.
     """
-    limiter: FixedWindowLimiter | None = request.app.state.message_limiter
-    if limiter is None:
-        return
-    # Behind a proxy every client shares the proxy's address: one allowance for all, which
-    # fails safe.
-    limiter.hit(request.client.host if request.client else "unknown")
+
+    def limit(request: Request) -> None:
+        limiters: dict[LimitedRoute, FixedWindowLimiter] = request.app.state.rate_limiters
+        limiter = limiters.get(route)
+        if limiter is None:
+            return
+        # Behind a proxy every client shares the proxy's address: one allowance for all,
+        # which fails safe.
+        limiter.hit(request.client.host if request.client else "unknown")
+
+    return limit
 
 
 ServiceDep = Annotated[AgentService, Depends(_service)]
@@ -100,11 +114,17 @@ async def health() -> HealthOut:
     return HealthOut(status="ok")
 
 
-@router.post("/conversations", status_code=201, responses=_errors(404, 422, 503))
+@router.post(
+    "/conversations",
+    status_code=201,
+    responses=_errors(404, 422, 429, 503),
+    dependencies=[Depends(_rate_limit("start"))],
+)
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
     """Start a conversation for a customer the store knows. In full_history mode, the
     named earlier conversations (this customer's own) are replayed instead of the notes;
-    that mode is for the evals and is refused with 422 unless eval modes are on."""
+    that mode is for the evals and is refused with 422 unless eval modes are on. 429 when
+    this address started too many conversations this minute."""
     conversation = service.start_conversation(
         body.customer_id, body.memory_mode, body.history_conversation_ids
     )
@@ -122,7 +142,7 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
         },
         **_errors(404, 409, 422, 429, 503),
     },
-    dependencies=[Depends(_message_rate_limit)],
+    dependencies=[Depends(_rate_limit("message"))],
 )
 def send_message(
     conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
@@ -137,10 +157,16 @@ def send_message(
     return collect_turn(events)
 
 
-@router.post("/conversations/{conversation_id}/end", responses=_errors(404, 422))
+@router.post(
+    "/conversations/{conversation_id}/end",
+    responses=_errors(404, 422, 429),
+    dependencies=[Depends(_rate_limit("end"))],
+)
 def end_conversation(conversation_id: PathId, service: ServiceDep) -> EndOut:
     """End the conversation and save memories from it. Ending again changes nothing and
-    reports the first end."""
+    reports the first end. While the demo is paused for today's spending limit it still
+    ends, with extraction "skipped". 429 when this address ended too many conversations
+    this minute."""
     return EndOut.model_validate(service.end_conversation(conversation_id), from_attributes=True)
 
 
@@ -286,7 +312,10 @@ def create_app(
     )
     app.state.service = service
     limit = settings.message_rate_limit_per_minute
-    app.state.message_limiter = None if limit is None else FixedWindowLimiter(limit)
+    # One limiter per route, all with the same allowance; none when the setting is unset.
+    app.state.rate_limiters = (
+        {} if limit is None else {route: FixedWindowLimiter(limit) for route in LIMITED_ROUTES}
+    )
     register_error_handlers(app)
     app.include_router(router)
     # The last one added runs first: an unknown Host is refused before the body is read.
