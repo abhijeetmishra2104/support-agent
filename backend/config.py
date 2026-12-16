@@ -1,6 +1,6 @@
 """Store settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings: three values do not justify a dependency,
+A frozen dataclass rather than pydantic-settings: four values do not justify a dependency,
 and tests build `Settings` directly instead of patching the environment.
 """
 
@@ -19,10 +19,20 @@ DEFAULT_DATABASE_URL = "postgresql+psycopg://store:store@localhost:5432/store"
 _ORIGIN_NETLOC = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?")
 # A browser leaves the scheme's default port out of the Origin header.
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# One DNS name (labels of letters, digits and inner hyphens) or an IPv4 address, which has
+# the same shape. No wildcard, port, scheme, path or IPv6 bracket can match.
+_HOST_NAME = re.compile(
+    r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+MAX_ALLOWED_HOSTS = 20
 
 WEB_ORIGIN_RULE = (
     "WEB_ORIGIN must be one exact origin: http or https, a host, an optional port, and "
     "nothing else (for example http://localhost:5173)."
+)
+ALLOWED_HOSTS_RULE = (
+    "ALLOWED_HOSTS must be a comma-separated list of at most 20 host names or IPv4 "
+    "addresses, such as chat.example.com, with no wildcard, port or scheme."
 )
 
 
@@ -36,6 +46,8 @@ class Settings:
     enable_admin_routes: bool
     # Defaulted so settings built without it (most tests) mean "no CORS at all".
     web_origin: str | None = None
+    # Host names added to the Host check's defaults, such as a deployed demo's domain.
+    allowed_hosts: tuple[str, ...] = ()
 
 
 def check_web_origin(value: str | None) -> str | None:
@@ -83,6 +95,24 @@ def _normalise_origin(origin: str) -> str | None:
     return f"{base}:{port}"
 
 
+def check_allowed_hosts(value: str | None) -> tuple[str, ...]:
+    """ALLOWED_HOSTS as the Host check should add them: lower-cased names, () when unset
+    or blank.
+
+    The agent has its own copy with the same rules: it may not import the backend.
+    Raises ConfigError unless the value is a comma-separated list of at most 20 DNS names
+    or IPv4 addresses: a wildcard would undo the Host check, and a port, scheme or path is
+    not a host. The error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ()
+    hosts = tuple(name.strip().lower() for name in text.split(","))
+    if len(hosts) > MAX_ALLOWED_HOSTS or not all(_HOST_NAME.fullmatch(h) for h in hosts):
+        raise ConfigError(ALLOWED_HOSTS_RULE)
+    return hosts
+
+
 def load_settings() -> Settings:
     # Only the exact string "true" enables the admin routes, so a typo such as "True" or
     # "1" fails closed instead of exposing reset and load.
@@ -90,4 +120,5 @@ def load_settings() -> Settings:
         database_url=os.environ.get("STORE_DATABASE_URL", DEFAULT_DATABASE_URL),
         enable_admin_routes=os.environ.get("ENABLE_ADMIN_ROUTES") == "true",
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
+        allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
     )

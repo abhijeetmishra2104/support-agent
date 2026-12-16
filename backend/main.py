@@ -25,9 +25,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(
-    settings: Settings | None = None, *, allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS
+    settings: Settings | None = None, *, allowed_hosts: Sequence[str] | None = None
 ) -> FastAPI:
-    """Build the app. No database connection is opened until a route needs one."""
+    """Build the app. No database connection is opened until a route needs one.
+
+    `allowed_hosts` replaces the Host check's list; None means the defaults plus the
+    settings' ALLOWED_HOSTS."""
     settings = settings or load_settings()
     app = FastAPI(
         title="Mock store API",
@@ -56,6 +59,8 @@ def create_app(
     # Outermost, outside CORS: a page on another domain re-pointed at 127.0.0.1 (DNS
     # rebinding) is same-origin with the store and needs no CORS to read it, but its
     # requests carry its own Host, so they are refused before anything else runs.
+    if allowed_hosts is None:
+        allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app
 
