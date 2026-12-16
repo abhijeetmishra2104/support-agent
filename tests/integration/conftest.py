@@ -22,6 +22,7 @@ from sqlalchemy.pool import NullPool
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 from tests.integration.databases import (
     ensure_database_exists,
     make_alembic_config,
@@ -131,7 +132,7 @@ def _dispose_app_engine(app: FastAPI) -> None:
 
 def _client_for(settings: Settings) -> Iterator[TestClient]:
     app = create_app(settings)
-    with TestClient(app) as test_client:
+    with TestClient(app, base_url=STORE_TEST_URL) as test_client:
         yield test_client
     _dispose_app_engine(app)
 

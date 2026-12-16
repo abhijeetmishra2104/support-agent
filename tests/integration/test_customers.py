@@ -1,5 +1,6 @@
-"""Customer profile, orders (newest first) and refunds (with dates)."""
+"""Customer list (id and name only), profile, orders (newest first) and refunds (with dates)."""
 
+import json
 from typing import Any
 
 import pytest
@@ -44,6 +45,50 @@ def fixture(client: TestClient) -> dict[str, Any]:
     data = _fixture()
     load(client, data)
     return data
+
+
+# GET /customers: the web UI's customer picker (feature 07)
+
+CUSTOMER_LIST_FIELDS = {"id", "name"}
+
+
+def test_customer_list_returns_every_customer_ordered_by_id(client: TestClient) -> None:
+    # Loaded out of id order, so only an explicit order can put them right.
+    load(
+        client,
+        FixtureBuilder()
+        .customer(30, name="Cleo Third")
+        .customer(4, name="Ada First")
+        .customer(12, name="Ben Second")
+        .build(),
+    )
+
+    response = client.get("/customers")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"id": 4, "name": "Ada First"},
+        {"id": 12, "name": "Ben Second"},
+        {"id": 30, "name": "Cleo Third"},
+    ]
+
+
+def test_customer_list_items_carry_only_id_and_name(
+    client: TestClient, fixture: dict[str, Any]
+) -> None:
+    customers = client.get("/customers").json()
+
+    assert [c["id"] for c in customers] == [1, 2, 3]
+    assert all(set(c) == CUSTOMER_LIST_FIELDS for c in customers)
+    assert "ada@example.com" not in json.dumps(customers)
+    assert "Work Avenue" not in json.dumps(customers)
+
+
+def test_customer_list_on_an_empty_store_is_an_empty_list(client: TestClient) -> None:
+    response = client.get("/customers")
+
+    assert response.status_code == 200
+    assert response.json() == []
 
 
 def test_get_customer_returns_profile_with_addresses(

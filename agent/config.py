@@ -23,6 +23,10 @@ _REASONING_EFFORT = re.compile(r"[a-z]+")
 # where Ollama runs. Anywhere else the API key and every conversation would cross the
 # network unencrypted, so a remote URL must be https.
 _PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.internal"})
+# The host part of a web origin after lower-casing: a name or a bracketed IPv6 address and
+# an optional port. Anything else (userinfo, spaces, an empty port) is refused.
+_ORIGIN_NETLOC = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class ConfigError(Exception):
@@ -48,6 +52,9 @@ class AgentSettings:
     # Modes that exist only for the evals: today the full-history conversation, which
     # replays past transcripts. Off unless ENABLE_EVAL_MODES is exactly "true".
     enable_eval_modes: bool = False
+    # The one browser origin (the web UI) allowed to call the API through CORS. None turns
+    # CORS off entirely, which is the default.
+    web_origin: str | None = None
 
 
 def load_settings() -> AgentSettings:
@@ -64,6 +71,7 @@ def load_settings() -> AgentSettings:
         # Only the exact string "true", as for the store's ENABLE_ADMIN_ROUTES, so a typo
         # such as "True" or "1" leaves the eval modes off.
         enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
+        web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
     )
 
 
@@ -107,3 +115,54 @@ def check_reasoning_effort(value: str | None) -> str | None:
             "MODEL_REASONING_EFFORT must be one lower-case word, such as none, low or high."
         )
     return effort
+
+
+def check_web_origin(value: str | None) -> str | None:
+    """WEB_ORIGIN as CORS should compare it: None when unset or blank, otherwise
+    `scheme://host[:port]` with the host lower-cased, one trailing slash dropped, the port
+    without leading zeros and left out when it is the scheme's default.
+
+    The store has its own copy with the same rules: the agent may not import the backend.
+    Raises ConfigError for anything but one exact http or https origin, so a wildcard, a
+    list, a path, a query, a fragment or userinfo stops the agent from starting. The error
+    never repeats the value, which may hold credentials.
+    """
+    origin = (value or "").strip() or None
+    if origin is None:
+        return None
+    normalised = _normalise_origin(origin)
+    if normalised is None:
+        raise ConfigError(
+            "WEB_ORIGIN must be one exact origin, such as http://localhost:5173: http or "
+            "https, a host and an optional port, with no path, query or wildcard."
+        )
+    return normalised
+
+
+def _normalise_origin(origin: str) -> str | None:
+    # urlsplit drops an empty query or fragment, so their markers are checked on the raw text.
+    if "?" in origin or "#" in origin:
+        return None
+    try:
+        parts = urlsplit(origin)
+        # Reading the port raises ValueError when it is above 65535.
+        port_in_range = parts.port != 0
+    except ValueError:
+        return None
+    netloc = _ORIGIN_NETLOC.fullmatch(parts.netloc.lower())
+    if (
+        netloc is None
+        or not port_in_range
+        or parts.scheme not in ("http", "https")
+        or parts.path not in ("", "/")
+    ):
+        return None
+    host, port = netloc.group(1), netloc.group(2)
+    if port is None:
+        return f"{parts.scheme}://{host}"
+    # The browser's Origin header spells the port without leading zeros and leaves out the
+    # scheme's default port, and CORS compares the strings exactly, so the setting must too.
+    number = int(port[1:])
+    if number == _DEFAULT_PORTS[parts.scheme]:
+        return f"{parts.scheme}://{host}"
+    return f"{parts.scheme}://{host}:{number}"

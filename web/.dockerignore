@@ -1,0 +1,5 @@
+node_modules
+dist
+*.tsbuildinfo
+# The image gets its settings from build args only, never from a local env file.
+.env*

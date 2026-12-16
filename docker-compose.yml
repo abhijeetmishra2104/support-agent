@@ -40,6 +40,8 @@ services:
       # database and cannot connect to the agent's.
       STORE_DATABASE_URL: postgresql+psycopg://store:store@db:5432/store
       ENABLE_ADMIN_ROUTES: ${ENABLE_ADMIN_ROUTES:-false}
+      # The one browser origin allowed through CORS: the web UI below.
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
@@ -86,6 +88,8 @@ services:
       # store's admin routes. Unset, it follows ENABLE_ADMIN_ROUTES: an eval stack needs
       # both, and a stack without the admin routes cannot run the evals anyway.
       ENABLE_EVAL_MODES: ${ENABLE_EVAL_MODES:-${ENABLE_ADMIN_ROUTES:-false}}
+      # The one browser origin allowed through CORS: the web UI below.
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:
@@ -99,6 +103,22 @@ services:
       timeout: 5s
       retries: 12
       start_period: 10s
+
+  web:
+    # Chat, ticket console and memory view. The browser calls the backend and agent APIs
+    # directly, so no depends_on: the page loads on its own and says which API is down.
+    build:
+      context: ./web
+      args:
+        # Public URLs baked into the bundle (no secrets). They must be what the browser
+        # reaches, so host addresses, not service names.
+        VITE_AGENT_API_URL: ${VITE_AGENT_API_URL:-http://localhost:8001}
+        VITE_STORE_API_URL: ${VITE_STORE_API_URL:-http://localhost:8000}
+    # Node as PID 1 ignores SIGTERM; the init process passes it on so the container stops
+    # at once.
+    init: true
+    ports:
+      - "127.0.0.1:5173:5173"
 
 volumes:
   pgdata:

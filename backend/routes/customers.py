@@ -2,12 +2,18 @@ from fastapi import APIRouter
 
 from backend.routes import SessionDep
 from backend.schemas.common import DbId, error_responses
-from backend.schemas.customers import CustomerOut
+from backend.schemas.customers import CustomerListItem, CustomerOut
 from backend.schemas.orders import OrderSummary
 from backend.schemas.refunds import RefundOut
 from backend.services import customers
 
 router = APIRouter(prefix="/customers", tags=["customers"])
+
+
+@router.get("")
+def list_customers(session: SessionDep) -> list[CustomerListItem]:
+    """Every customer's id and name, ordered by id, for the web UI's customer picker."""
+    return [CustomerListItem.model_validate(c) for c in customers.list_customers(session)]
 
 
 @router.get("/{customer_id}", responses=error_responses(404, 422))

@@ -1,4 +1,4 @@
-"""Customer lookups: profile, orders and refunds."""
+"""Customer lookups: the customer list, profile, orders and refunds."""
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,6 +9,11 @@ from backend.models import Customer, Order, Refund
 
 def customer_not_found(customer_id: int) -> NotFound:
     return NotFound("customer_not_found", f"Customer {customer_id} does not exist.")
+
+
+def list_customers(session: Session) -> list[Customer]:
+    # Ordered by id so the picker is stable across reloads and reseeds.
+    return list(session.scalars(select(Customer).order_by(Customer.id)))
 
 
 def get_customer(session: Session, customer_id: int) -> Customer:

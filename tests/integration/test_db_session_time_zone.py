@@ -24,6 +24,7 @@ from sqlalchemy.pool import NullPool
 from backend.config import Settings
 from backend.db import make_engine
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 from tests.integration.factories import FixtureBuilder, load, parse_time
 
 # East of UTC, so the latest valid UTC instant falls in year 10000 when read in this zone.
@@ -91,7 +92,7 @@ def store_engine(test_db_url: str, non_utc_database_default: None) -> Iterator[E
 def store_client(test_db_url: str, non_utc_database_default: None) -> Iterator[TestClient]:
     app = create_app(Settings(database_url=test_db_url, enable_admin_routes=True))
     try:
-        with TestClient(app) as test_client:
+        with TestClient(app, base_url=STORE_TEST_URL) as test_client:
             yield test_client
     finally:
         engine = getattr(app.state, "engine", None)

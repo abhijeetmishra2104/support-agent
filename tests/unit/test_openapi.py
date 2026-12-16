@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
+from tests.conftest import STORE_TEST_URL
 
 ERROR_BODY_REF = "#/components/schemas/ErrorBody"
 MAX_DB_ID = 2_147_483_647
@@ -17,6 +18,7 @@ MAX_DB_ID = 2_147_483_647
 # (method, path, success status, response model, response is a list)
 SPEC_ROUTES: list[tuple[str, str, int, str, bool]] = [
     ("get", "/health", 200, "HealthOut", False),
+    ("get", "/customers", 200, "CustomerListItem", True),
     ("get", "/customers/{customer_id}", 200, "CustomerOut", False),
     ("get", "/customers/{customer_id}/orders", 200, "OrderSummary", True),
     ("get", "/customers/{customer_id}/refunds", 200, "RefundOut", True),
@@ -75,6 +77,7 @@ MODEL_FIELDS: list[tuple[str, set[str]]] = [
     ("ErrorBody", {"code", "message"}),
     ("HealthOut", {"status"}),
     ("CustomerOut", {"id", "name", "email", "created_at", "addresses"}),
+    ("CustomerListItem", {"id", "name"}),
     (
         "OrderSummary",
         {
@@ -329,7 +332,7 @@ def test_ticket_list_documents_an_optional_status_filter(openapi: dict[str, Any]
 
 
 def test_docs_page_and_openapi_json_are_served(offline_settings: Settings) -> None:
-    client = TestClient(create_app(offline_settings))
+    client = TestClient(create_app(offline_settings), base_url=STORE_TEST_URL)
 
     assert client.get("/docs").status_code == 200
     assert client.get("/openapi.json").status_code == 200
