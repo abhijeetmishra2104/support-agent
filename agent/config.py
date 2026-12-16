@@ -33,6 +33,12 @@ _DOLLARS = re.compile(r"[0-9]{1,9}(\.[0-9]{1,9})?")
 # A whole number with no sign; the range is checked after.
 _WHOLE_NUMBER = re.compile(r"[0-9]{1,5}")
 MAX_RATE_LIMIT = 10_000
+# One DNS name (labels of letters, digits and inner hyphens) or an IPv4 address, which has
+# the same shape. No wildcard, port, scheme, path or IPv6 bracket can match.
+_HOST_NAME = re.compile(
+    r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+MAX_ALLOWED_HOSTS = 20
 
 
 class ConfigError(Exception):
@@ -67,6 +73,9 @@ class AgentSettings:
     # How many messages one client address may post a minute. None (the default) means no
     # limit, which the eval runner needs: it posts every message from one address.
     message_rate_limit_per_minute: int | None = None
+    # Host names the API answers to on top of the defaults, such as a deployed demo's own
+    # domain. Empty (the default) leaves only localhost, 127.0.0.1 and the service name.
+    allowed_hosts: tuple[str, ...] = ()
 
 
 def load_settings() -> AgentSettings:
@@ -88,6 +97,7 @@ def load_settings() -> AgentSettings:
         message_rate_limit_per_minute=check_rate_limit(
             os.environ.get("MESSAGE_RATE_LIMIT_PER_MINUTE")
         ),
+        allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
     )
 
 
@@ -219,3 +229,24 @@ def check_rate_limit(value: str | None) -> int | None:
             "for no limit."
         )
     return limit
+
+
+def check_allowed_hosts(value: str | None) -> tuple[str, ...]:
+    """ALLOWED_HOSTS as the Host check should add them: lower-cased names, () when unset
+    or blank.
+
+    The store has its own copy with the same rules: the agent may not import the backend.
+    Raises ConfigError unless the value is a comma-separated list of at most 20 DNS names
+    or IPv4 addresses: a wildcard would undo the Host check, and a port, scheme or path is
+    not a host. The error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ()
+    hosts = tuple(name.strip().lower() for name in text.split(","))
+    if len(hosts) > MAX_ALLOWED_HOSTS or not all(_HOST_NAME.fullmatch(h) for h in hosts):
+        raise ConfigError(
+            "ALLOWED_HOSTS must be a comma-separated list of at most 20 host names or IPv4 "
+            "addresses, such as chat.example.com, with no wildcard, port or scheme."
+        )
+    return hosts

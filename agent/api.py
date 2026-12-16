@@ -249,11 +249,14 @@ def create_app(
     settings: AgentSettings | None = None,
     *,
     service: AgentService | None = None,
-    allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the app. Without an injected service, it builds the real one from settings and
     raises ConfigError when a model name (agent or embedding) or the API key is missing, so
-    the server never starts half-configured."""
+    the server never starts half-configured.
+
+    `allowed_hosts` replaces the Host check's list; None means the defaults plus the
+    settings' ALLOWED_HOSTS."""
     configure_logging()
     # Read even with an injected service, because the CORS origin comes from settings too.
     settings = settings or load_settings()
@@ -297,5 +300,7 @@ def create_app(
             allow_credentials=False,
             max_age=600,
         )
+    if allowed_hosts is None:
+        allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app
