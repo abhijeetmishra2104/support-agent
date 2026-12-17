@@ -302,3 +302,34 @@ def test_a_conversation_ended_elsewhere_stops_the_chat_with_a_message(
     assert "ended" in output.lower()
     assert "Traceback" not in output
     assert "ConversationEnded" not in output
+
+
+# Feature 08: the daily spending guard pauses the demo
+
+
+class PausedService(StubService):
+    """A service whose day's model cost is over the limit: every message is refused."""
+
+    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+        from agent.spending import DemoPaused
+
+        self.sent.append((conversation_id, text))
+        raise DemoPaused(retry_after_seconds=3600)
+
+
+def test_a_paused_demo_prints_the_paused_message_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from agent.spending import PAUSED_MESSAGE
+
+    service = PausedService([])
+
+    code = _main_with_input(monkeypatch, service, "Hello?\n")
+
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert isinstance(code, int)
+    assert service.sent == [(CONVERSATION_ID, "Hello?")]
+    assert PAUSED_MESSAGE in output
+    assert "Traceback" not in output
+    assert "DemoPaused" not in output

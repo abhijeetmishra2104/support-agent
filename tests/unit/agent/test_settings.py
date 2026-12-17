@@ -27,6 +27,9 @@ SETTINGS_ENV = (
     "MODEL_REASONING_EFFORT",
     "EMBEDDING_MODEL",
     "WEB_ORIGIN",
+    "DAILY_COST_LIMIT_USD",
+    "MESSAGE_RATE_LIMIT_PER_MINUTE",
+    "ALLOWED_HOSTS",
 )
 OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
@@ -406,3 +409,227 @@ def test_an_invalid_web_origin_refuses_to_start_without_echoing_it(
 
     assert "WEB_ORIGIN" in str(raised.value)
     assert "6612" not in str(raised.value)
+
+
+# The daily spending limit (feature 08): DAILY_COST_LIMIT_USD, unset by default
+
+# A refused value carrying a token that must not be echoed in the error.
+SECRET_LIMIT = "-5521.25"
+
+
+def check_daily_cost_limit(value: str | None) -> float | None:
+    from agent.config import check_daily_cost_limit
+
+    return check_daily_cost_limit(value)
+
+
+def test_daily_cost_limit_defaults_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    assert load_settings().daily_cost_limit_usd is None
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_check_daily_cost_limit_treats_unset_or_blank_as_no_limit(value: str | None) -> None:
+    assert check_daily_cost_limit(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("1.50", 1.5), ("0", 0.0), ("1", 1.0), ("0.01", 0.01)],
+    ids=["dollars-and-cents", "zero", "whole", "one-cent"],
+)
+def test_check_daily_cost_limit_accepts_zero_or_more_dollars(value: str, expected: float) -> None:
+    assert check_daily_cost_limit(value) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["-1", "-0.01", "nan", "inf", "-inf", "1e400", "abc", "$1", "1,50"],
+    ids=[
+        "negative",
+        "negative-cent",
+        "nan",
+        "inf",
+        "minus-inf",
+        "overflows-to-inf",
+        "word",
+        "currency-sign",
+        "comma",
+    ],
+)
+def test_check_daily_cost_limit_refuses_anything_but_a_finite_amount_of_zero_or_more(
+    value: str,
+) -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_daily_cost_limit(value)
+
+    assert "DAILY_COST_LIMIT_USD" in str(raised.value)
+
+
+def test_check_daily_cost_limit_never_echoes_the_refused_value() -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_daily_cost_limit(SECRET_LIMIT)
+
+    assert "5521" not in str(raised.value)
+
+
+def test_daily_cost_limit_is_read_from_the_environment(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("DAILY_COST_LIMIT_USD", "1.50")
+
+    assert load_settings().daily_cost_limit_usd == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_daily_cost_limit_counts_as_unset(
+    clean_env: pytest.MonkeyPatch, value: str
+) -> None:
+    clean_env.setenv("DAILY_COST_LIMIT_USD", value)
+
+    assert load_settings().daily_cost_limit_usd is None
+
+
+def test_an_invalid_daily_cost_limit_refuses_to_start_without_echoing_it(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("DAILY_COST_LIMIT_USD", SECRET_LIMIT)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "DAILY_COST_LIMIT_USD" in str(raised.value)
+    assert "5521" not in str(raised.value)
+
+
+# With a limit set, the service must be able to price both of its models
+
+PRICED_AGENT_MODEL = "gpt-6-luna"
+PRICED_EMBEDDING_MODEL = "text-embedding-3-small"
+
+
+def _limited_settings(agent_model: str, embedding_model: str, limit: float | None) -> AgentSettings:
+    return dataclasses.replace(
+        _settings(agent_model=agent_model),
+        embedding_model=embedding_model,
+        daily_cost_limit_usd=limit,
+    )
+
+
+@pytest.mark.parametrize(
+    ("agent_model", "embedding_model"),
+    [
+        ("unpriced-agent-model", PRICED_EMBEDDING_MODEL),
+        (PRICED_AGENT_MODEL, "unpriced-embedding-model"),
+        ("unpriced-agent-model", "unpriced-embedding-model"),
+    ],
+    ids=["agent-model", "embedding-model", "both"],
+)
+def test_a_limit_with_an_unpriced_model_refuses_to_start(
+    monkeypatch: pytest.MonkeyPatch, agent_model: str, embedding_model: str
+) -> None:
+    import agent.service
+
+    _record_clients(monkeypatch)
+
+    with pytest.raises(ConfigError) as raised:
+        agent.service.build_service(_limited_settings(agent_model, embedding_model, 1.0))
+
+    assert "DAILY_COST_LIMIT_USD" in str(raised.value)
+
+
+def test_a_limit_with_both_models_priced_builds_a_guarded_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agent.service
+
+    _record_clients(monkeypatch)
+
+    service = agent.service.build_service(
+        _limited_settings(PRICED_AGENT_MODEL, PRICED_EMBEDDING_MODEL, 1.0)
+    )
+
+    assert service.spending is not None
+    assert service.spending.limit_usd == pytest.approx(1.0)
+    assert PRICED_AGENT_MODEL in service.spending.prices
+    assert PRICED_EMBEDDING_MODEL in service.spending.prices
+
+
+def test_without_a_limit_unpriced_models_still_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent.service
+
+    _record_clients(monkeypatch)
+
+    service = agent.service.build_service(
+        _limited_settings("unpriced-agent-model", "unpriced-embedding-model", None)
+    )
+
+    assert service.spending is None
+
+
+# The message rate limit (feature 08): MESSAGE_RATE_LIMIT_PER_MINUTE, unset by default
+
+SECRET_RATE = "5521x"
+
+
+def check_rate_limit(value: str | None) -> int | None:
+    from agent.config import check_rate_limit
+
+    return check_rate_limit(value)
+
+
+def test_rate_limit_defaults_to_unset(clean_env: pytest.MonkeyPatch) -> None:
+    assert load_settings().message_rate_limit_per_minute is None
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_check_rate_limit_treats_unset_or_blank_as_no_limit(value: str | None) -> None:
+    assert check_rate_limit(value) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("10", 10), ("1", 1), ("10000", 10_000)], ids=["ten", "one", "most"]
+)
+def test_check_rate_limit_accepts_a_whole_number_from_1_to_10000(value: str, expected: int) -> None:
+    assert check_rate_limit(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0", "-1", "1.5", "abc", "10001", "1e3", "ten"],
+    ids=["zero", "negative", "fraction", "word", "too-many", "exponent", "spelled-out"],
+)
+def test_check_rate_limit_refuses_anything_else(value: str) -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_rate_limit(value)
+
+    assert "MESSAGE_RATE_LIMIT_PER_MINUTE" in str(raised.value)
+
+
+def test_check_rate_limit_never_echoes_the_refused_value() -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_rate_limit(SECRET_RATE)
+
+    assert "5521" not in str(raised.value)
+
+
+def test_rate_limit_is_read_from_the_environment(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", "10")
+
+    assert load_settings().message_rate_limit_per_minute == 10
+
+
+@pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
+def test_an_empty_rate_limit_counts_as_unset(clean_env: pytest.MonkeyPatch, value: str) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", value)
+
+    assert load_settings().message_rate_limit_per_minute is None
+
+
+def test_an_invalid_rate_limit_refuses_to_start_without_echoing_it(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("MESSAGE_RATE_LIMIT_PER_MINUTE", SECRET_RATE)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "MESSAGE_RATE_LIMIT_PER_MINUTE" in str(raised.value)
+    assert "5521" not in str(raised.value)

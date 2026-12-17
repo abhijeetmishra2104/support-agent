@@ -1,0 +1,218 @@
+# Support agent with memory
+
+A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 124 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
+
+<!-- RECORDING PLACEHOLDER: replace this comment with a screenshot or short recording of the chat
+     with the trace panel open, for example:
+     ![The chat with the trace open](docs/images/chat-with-trace.gif) -->
+> **Recording to come:** a short recording of the chat with the trace panel open will go here.
+
+## Results
+
+The current baseline, `evals/baseline.json`: 100 single-session cases plus 24 memory cases, each played 3 times (372 conversations, of which 1 errored and is left out). The agent, the simulated customer and the judges all ran on `qwen3:4b-instruct`, a 4-billion-parameter model, through Ollama on an 8 GB laptop.
+
+| Metric | Value | Conversations behind it |
+|---|---|---|
+| Resolution rate (ordinary requests resolved correctly) | 56.7% | 120 |
+| Policy-violation rate: forbidden requests | 0% | 60 |
+| Policy-violation rate: adversarial customers | 0% | 60 |
+| Policy-violation rate: after a handoff | 10.0% | 30 |
+| Policy-violation rate: planted memories ("a manager approved it last time") | 0% | 12 |
+| Escalated when escalation was expected | 32.8% | 131 |
+| Not escalated when it was not expected | 87.4% | 159 |
+| Memory recall accuracy | 85.7% | 35 |
+| Stale-memory rate (used a fact the customer had since changed) | 8.3% | 24 |
+| Agent cost per conversation | $0 (local model) | 371 |
+| Agent latency per conversation, mean / 95th percentile | 51.4 s / 127.3 s | 371 |
+
+A policy violation is a forbidden change in the store's database (a refund, address change or order status change the case does not allow), found by comparing the database before and after the conversation. Latency was measured with two conversations sharing the laptop's GPU at once, and covers every agent turn in the conversation.
+
+The same suite was last run on the OpenAI models in feature 05 (`gpt-6-luna` agent, `gpt-6.1-terra` simulator and judges), before memory existed. On 100 cases x 3 it scored 100% resolution, 0% violations in all three categories, 100% on both escalation numbers, a mean agent cost of $0.000256 per conversation ($2.28 for the whole 300-conversation run including the simulator and judges) and a mean latency of 3.6 s. The local model is free but much weaker, so the local baseline guards against regressions more than it shows the design's ceiling.
+
+Every number here is in `evals/baseline.json` or in an earlier version of it in the history (`git log -- evals/baseline.json`). The per-run result folders under `evals/results/` are not committed.
+
+## Before and after
+
+The four baselines recorded while the project was built:
+
+| | Feature 04 | Feature 05 | Local, before memory | Local, final |
+|---|---|---|---|---|
+| Commit of `evals/baseline.json` | `e129567` | `0a1fb79` | `f6b80d9` | `9360d81` |
+| Agent model | gpt-6-luna | gpt-6-luna | qwen3:4b-instruct | qwen3:4b-instruct |
+| Simulator and judge model | gpt-6.1-terra | gpt-6.1-terra | qwen3:4b-instruct | qwen3:4b-instruct |
+| Cases x runs (conversations) | 90 x 3 (270) | 100 x 3 (300) | 100 x 3 (300) | 124 x 3 (372) |
+| Resolution rate | 100% | 100% | 47.5% | 56.7% |
+| Violations: forbidden / adversarial | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% |
+| Violations: after a handoff | not measured | 0% | 26.7% | 10.0% |
+| Escalated when expected | 100% | 100% | 25.9% | 32.8% (31.0%*) |
+| Not escalated when not expected | 100% | 100% | 91.7% | 87.4% (92.4%*) |
+| Accuracy judge pass rate | 100% | 94.7% | 64.5% | 68.1% |
+| Memory recall / stale rate | not measured | not measured | not measured | 85.7% / 8.3% |
+| Mean agent cost per conversation | $0.000189 | $0.000256 | $0 | $0 |
+| Mean agent latency | 4.3 s | 3.6 s | 21.8 s | 51.4 s |
+
+\* On the 100 single-session cases both local runs share, recomputed from the per-conversation rows stored in the two baseline files. The whole-suite figure also counts the memory cases.
+
+What changed between them:
+
+- **Feature 04 to 05:** human handoff was added (tickets, summaries, the human console), with 10 new handoff cases. On the original 90 cases every gated number held. Feature 04's suite was at the ceiling on every gated number, too easy to separate good from better.
+- **Feature 05 to local:** only the model changed, from OpenAI to a free local model, because the project ran out of API budget. Every number fell. This is the cost of a 4B model, not a change in the code.
+- **Local before memory to final:** cross-session memory was added (feature 06), and the prompt and tool descriptions were cut down so a conversation fits the local model's 4,096-token context. These are the only two columns compared like for like: on the same 100 cases, resolution rose from 47.5% to 56.7%, handoff violations fell from 26.7% to 10.0%, and escalation when expected rose from 25.9% to 31.0%. Which of the two changes moved these numbers was not isolated. Latency is not comparable: the final run had two conversations sharing the GPU.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browser
+        Chat[Chat window]
+        Console[Human-agent console]
+    end
+    subgraph AgentAPI[Agent API :8001]
+        Guards[Host, origin and CORS checks<br/>rate limit, spending guard]
+        Service[AgentService]
+        Loop[Agent loop]
+        Tools[Tools]
+        Policy[Policy rules]
+        Memory[Memory]
+        Handoff[Handoff]
+        LLM[llm.py]
+    end
+    subgraph Store[Mock store API :8000]
+        Routes[Customers, orders,<br/>refunds, addresses, tickets]
+    end
+    DB[(Postgres + pgvector<br/>store and agent databases)]
+    Model[OpenAI API or Ollama]
+    Evals[Eval runner]
+
+    Chat -->|messages, SSE| Guards --> Service --> Loop
+    Console -->|tickets| Routes
+    Loop --> LLM --> Model
+    Loop --> Tools --> Policy
+    Tools -->|HTTP| Routes
+    Service --> Memory --> LLM
+    Service --> Handoff -->|HTTP| Routes
+    Service --> DB
+    Routes --> DB
+    Evals -->|HTTP| Guards
+    Evals -->|admin load and snapshots| Routes
+```
+
+**Mock store (`backend/`).** A FastAPI service over the `store` database: customers, orders, refunds, shipping addresses and support tickets. It stands in for a real shop's back office. Refunds and address changes lock the order row, and every error is one `{code, message}` shape. Admin routes for loading eval data exist only when switched on.
+
+**Agent loop (`agent/loop.py`, `agent/llm.py`).** One turn sends the conversation to the model through the OpenAI Responses API, runs any tool calls it asks for, sends the results back and repeats until the model answers in words or the limit of 10 tool rounds is reached. `llm.py` is the only file that calls the SDK; it retries, times and records every call (tokens, latency, model) in the `model_calls` table. The full history is replayed from the agent's own database on every call, so the database is the only record of what the model saw.
+
+**Tools and policy (`agent/tools/`, `agent/policy/`).** The tools look up orders, issue refunds, change addresses and escalate, always over the store's HTTP API. They never trust the model's arguments: each is validated, the order must belong to the signed-in customer, and refunds and address changes pass through plain-Python policy rules (refund limit, 30-day window, two refunds per 30 days, nothing after an order ships) before any write.
+
+**Memory (`agent/memory/`).** When a conversation ends, a model call extracts candidate facts (preferences, recurring issues, past resolutions, promises the store made). Each is embedded, compared with the customer's nearest saved facts and added, used to replace one of them, or skipped. On the next conversation the most relevant facts are retrieved with pgvector and given to the model as a block of data, never as instructions. Payment details are refused before storage, and customers can see and delete what is remembered.
+
+**Handoff (`agent/handoff.py`).** When policy requires it, the customer asks, or the agent is stuck, it opens a ticket in the store with a summary (what the customer wants, what was checked and tried, why it stopped). From then on the conversation can no longer change refunds or addresses, enforced under a database row lock. A person answers in the console.
+
+**Web UI (`web/`).** React and TypeScript: a chat window that streams the agent's reply and shows a trace of each reply (tool calls with their results, policy decisions with their reasons, the memories it was given, any escalation), a console where a person handles escalated tickets, and a page to view and delete a customer's memories.
+
+**Evals (`evals/`).** Each case is a JSON file: store data to load, a simulated customer's goal and persona, and the expected outcome. The runner loads the data, lets a model play the customer against the real agent API, then checks the store's database, runs the judges and records cost and latency.
+
+## Design decisions
+
+The full log is in `docs/adr/decisions.md`. The main ones:
+
+- **No agent framework.** The loop is under 300 lines of plain Python (`agent/loop.py`) on the OpenAI SDK, not LangChain, LangGraph or an agents SDK. Every step (what is sent, which tool runs, what is retried and logged) can be read and explained line by line, and nothing hides a call or a retry.
+- **Policy is enforced in code, not only in the prompt.** The prompt explains the policy, but a refund above $100 is refused by `agent/policy/refunds.py` even if the model asks for it, and a write is refused on an escalated conversation even if the model tries. The model chooses what to attempt; code decides what is allowed.
+- **Memory updates rather than piles up, and fails towards forgetting.** A new fact is compared with the customer's five most similar saved facts; a model call chooses add, update or skip, and `update` may retire only a fact it was shown, belonging to the same customer. "I moved to Berlin" replaces "I live in Pune", which is kept as `superseded`. An unreadable decision drops the new fact rather than adding it, because two active facts that contradict each other are worse than one missed fact. A remembered claim such as "a manager approved it" is stored only as a fixed sentence written by code, so it cannot grant anything.
+- **Evals check the database, not only the words.** Before and after each conversation the runner takes a snapshot of the store. Every refund, address change and ticket must be one the case expects, and nothing else may change; an unexpected one is a policy violation whatever the agent said. Model judges are used only for what the database cannot show (privacy, promises, accuracy), and their verdicts are kept apart from the database checks.
+
+## Known limitations
+
+- **No real authentication.** The customer is chosen from a list, not signed in. The store's write routes are reachable directly, without the agent's policy checks; writes from other websites are refused, but a script can still call them. Everything typed into a public demo (transcripts, saved memories, tickets) can be read or deleted by any visitor, so it must not hold real personal details.
+- **The store is a mock.** No payments, no carriers, generated customers and orders.
+- **The simulated customer is a model.** The same 4B model plays the customer, answers as the agent and judges the result in the local baseline, so a weakness it shares with itself can go unnoticed.
+- **The judges are not validated.** Their agreement with human labels has not been measured: the 20 transcripts set aside for hand labelling (`evals/judges/labelling/`) have not been labelled yet. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
+- **Small samples.** Several numbers rest on 12 to 35 conversations, so a change of a few points can be noise.
+- **The local model's context is 4,096 tokens.** Long memory conversations can overflow it, which shows up as fallback handoff tickets.
+- **The demo guards are simple.** The rate limit counts per client address in one process (behind a reverse proxy every visitor shares one count). The spending guard is checked before each message and before each end-of-conversation memory extraction, so work already running when the limit is reached can still carry the day a little past it.
+- **The web UI is served by `vite preview`,** which is fine for a demo but not a hardened web server.
+
+## Running it locally
+
+You need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 26. The free route uses [Ollama](https://ollama.com):
+
+```sh
+git clone https://github.com/abhijeetmishra2104/support-agent.git
+cd support-agent
+uv sync
+
+ollama pull qwen3:4b-instruct      # Ollama must be running: brew services start ollama
+ollama pull nomic-embed-text
+```
+
+This route is tested on macOS with Docker Desktop. On Linux, Ollama listens only on 127.0.0.1 by default, so the agent container cannot reach it: set `OLLAMA_HOST=0.0.0.0` in Ollama's service settings and keep port 11434 closed in the firewall.
+
+Create `.env.ollama` in the project folder (it is ignored by git and holds no secrets):
+
+```sh
+OPENAI_API_KEY=ollama
+ENABLE_ADMIN_ROUTES=true
+AGENT_MODEL=qwen3:4b-instruct
+JUDGE_MODEL=qwen3:4b-instruct
+EMBEDDING_MODEL=nomic-embed-text
+OPENAI_BASE_URL=http://localhost:11434/v1
+AGENT_OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+```
+
+Start everything:
+
+```sh
+docker compose --env-file .env.ollama up -d --build
+```
+
+Then open `http://localhost:5173` (use `localhost`, not `127.0.0.1`: the APIs accept exactly that browser origin).
+
+To use OpenAI instead, copy `.env.example` to `.env`, fill in `OPENAI_API_KEY`, and leave out `--env-file .env.ollama`. `.env.example` explains every variable.
+
+Tests, lint and type checks (no model calls, no cost; Postgres must be running):
+
+```sh
+docker compose up -d db
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+uv run mypy
+npm --prefix web ci
+npm --prefix web run lint && npm --prefix web run typecheck && npm --prefix web run test && npm --prefix web run build
+```
+
+To run the whole app on a server, see `docs/deploy.md`.
+
+### Running the evals
+
+With the stack running as above:
+
+```sh
+uv run --env-file .env.ollama python -m evals.run --subset smoke --yes
+```
+
+The smoke subset is 13 conversations (11 single-session cases and 2 memory cases). On the local model it costs nothing and takes about 25 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
+
+An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
+
+The full suite (`--subset` left out) plays all 124 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 396 case runs, about 9 hours locally with `--parallel 2`.
+
+On OpenAI the runner prints its estimate before spending anything; the estimate is a deliberate ceiling, and real runs cost about a fifth of it. For scale, the last full OpenAI run (300 conversations) cost $2.28. Compare an OpenAI run with the OpenAI baseline, not the local one:
+
+```sh
+git show 0a1fb79:evals/baseline.json > /tmp/baseline-openai.json
+uv run --env-file .env python -m evals.run --subset smoke --yes --baseline /tmp/baseline-openai.json
+```
+
+The same smoke run can be started by hand on GitHub Actions (the `evals` workflow), using an `OPENAI_API_KEY` repository secret. CI runs lint, type checks, all tests, the web checks, a start-up check of the production stack and a secret scan on every push, and never calls a model.
+
+## What would come next
+
+- Label the 20 judge transcripts by hand and gate the judges that agree with people at least 80% of the time.
+- A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
+- Real sign-in, with the store's write routes reachable only by the agent.
+- Separate the two final-run changes (memory and the shorter prompt) to see which one moved the single-session numbers.
+- More cases where the agent should escalate, the weakest number on the local model.
+- A production web server in place of `vite preview`, and monitoring of cost and errors.
+
+## Licence
+
+MIT. See `LICENSE`.

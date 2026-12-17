@@ -28,5 +28,8 @@ ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000
 
 # Migrate, seed only an empty store, then serve. exec makes uvicorn PID 1 so it receives
-# the stop signal from docker directly.
-CMD ["sh", "-c", "alembic -c backend/alembic.ini upgrade head && python -m backend.seed --if-empty && exec uvicorn --factory backend.main:create_app --host 0.0.0.0 --port 8000"]
+# the stop signal from docker directly. --no-proxy-headers keeps uvicorn from replacing
+# the client address and scheme with X-Forwarded-* headers, which it otherwise trusts
+# from 127.0.0.1 and a client could set per request. Behind a reverse proxy the store
+# then sees the proxy's address, which it does not act on.
+CMD ["sh", "-c", "alembic -c backend/alembic.ini upgrade head && python -m backend.seed --if-empty && exec uvicorn --factory backend.main:create_app --host 0.0.0.0 --port 8000 --no-proxy-headers"]

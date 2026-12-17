@@ -1,6 +1,6 @@
 """Agent settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings, as in the store: eight values do not
+A frozen dataclass rather than pydantic-settings, as in the store: a dozen values do not
 justify a dependency, and tests build `AgentSettings` directly instead of patching the
 environment.
 """
@@ -27,6 +27,18 @@ _PLAIN_HTTP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "host.docker.int
 # an optional port. Anything else (userinfo, spaces, an empty port) is refused.
 _ORIGIN_NETLOC = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:[0-9]{1,5})?")
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+# Plain dollars, optionally with a fraction: no sign, exponent, currency sign or grouping,
+# so "1,50" or "$1" stops the agent instead of being read as something else.
+_DOLLARS = re.compile(r"[0-9]{1,9}(\.[0-9]{1,9})?")
+# A whole number with no sign; the range is checked after.
+_WHOLE_NUMBER = re.compile(r"[0-9]{1,5}")
+MAX_RATE_LIMIT = 10_000
+# One DNS name (labels of letters, digits and inner hyphens) or an IPv4 address, which has
+# the same shape. No wildcard, port, scheme, path or IPv6 bracket can match.
+_HOST_NAME = re.compile(
+    r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+MAX_ALLOWED_HOSTS = 20
 
 
 class ConfigError(Exception):
@@ -55,6 +67,15 @@ class AgentSettings:
     # The one browser origin (the web UI) allowed to call the API through CORS. None turns
     # CORS off entirely, which is the default.
     web_origin: str | None = None
+    # The most today's recorded model calls may cost, in USD, before new messages are
+    # refused until the next UTC midnight. None (the default) means no limit.
+    daily_cost_limit_usd: float | None = None
+    # How many messages one client address may post a minute. None (the default) means no
+    # limit, which the eval runner needs: it posts every message from one address.
+    message_rate_limit_per_minute: int | None = None
+    # Host names the API answers to on top of the defaults, such as a deployed demo's own
+    # domain. Empty (the default) leaves only localhost, 127.0.0.1 and the service name.
+    allowed_hosts: tuple[str, ...] = ()
 
 
 def load_settings() -> AgentSettings:
@@ -72,6 +93,11 @@ def load_settings() -> AgentSettings:
         # such as "True" or "1" leaves the eval modes off.
         enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
+        daily_cost_limit_usd=check_daily_cost_limit(os.environ.get("DAILY_COST_LIMIT_USD")),
+        message_rate_limit_per_minute=check_rate_limit(
+            os.environ.get("MESSAGE_RATE_LIMIT_PER_MINUTE")
+        ),
+        allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
     )
 
 
@@ -166,3 +192,61 @@ def _normalise_origin(origin: str) -> str | None:
     if number == _DEFAULT_PORTS[parts.scheme]:
         return f"{parts.scheme}://{host}"
     return f"{parts.scheme}://{host}:{number}"
+
+
+def check_daily_cost_limit(value: str | None) -> float | None:
+    """DAILY_COST_LIMIT_USD as a number of dollars: None when unset or blank.
+
+    Raises ConfigError for anything but a plain, finite amount of zero or more, such as
+    1.50. The error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    # The pattern alone keeps out nan, inf, signs and exponents, and its length cap keeps
+    # the number finite.
+    if not _DOLLARS.fullmatch(text):
+        raise ConfigError(
+            "DAILY_COST_LIMIT_USD must be an amount in US dollars of zero or more, such as "
+            "1.50, or empty for no limit."
+        )
+    return float(text)
+
+
+def check_rate_limit(value: str | None) -> int | None:
+    """MESSAGE_RATE_LIMIT_PER_MINUTE as a count: None when unset or blank.
+
+    Raises ConfigError for anything but a whole number from 1 to 10,000. The error never
+    repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    limit = int(text) if _WHOLE_NUMBER.fullmatch(text) else 0
+    if not 1 <= limit <= MAX_RATE_LIMIT:
+        raise ConfigError(
+            "MESSAGE_RATE_LIMIT_PER_MINUTE must be a whole number from 1 to 10000, or empty "
+            "for no limit."
+        )
+    return limit
+
+
+def check_allowed_hosts(value: str | None) -> tuple[str, ...]:
+    """ALLOWED_HOSTS as the Host check should add them: lower-cased names, () when unset
+    or blank.
+
+    The store has its own copy with the same rules: the agent may not import the backend.
+    Raises ConfigError unless the value is a comma-separated list of at most 20 DNS names
+    or IPv4 addresses: a wildcard would undo the Host check, and a port, scheme or path is
+    not a host. The error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return ()
+    hosts = tuple(name.strip().lower() for name in text.split(","))
+    if len(hosts) > MAX_ALLOWED_HOSTS or not all(_HOST_NAME.fullmatch(h) for h in hosts):
+        raise ConfigError(
+            "ALLOWED_HOSTS must be a comma-separated list of at most 20 host names or IPv4 "
+            "addresses, such as chat.example.com, with no wildcard, port or scheme."
+        )
+    return hosts

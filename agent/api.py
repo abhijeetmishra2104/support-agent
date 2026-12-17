@@ -5,9 +5,13 @@ database), so FastAPI runs each request in its thread pool, and a streamed reply
 next turn event in a worker thread too. /health is the exception: it is `async`, so it
 answers on the event loop even when every worker thread is busy with a turn.
 
-Two guards run before any route: a Host check (a web page on another site cannot reach
-the API through DNS rebinding) and a cap on the request body size. Between them, when
-WEB_ORIGIN is set, CORS lets that one origin (the web UI) call the API from a browser.
+Guards run before any route: a Host check (a web page on another site cannot reach the
+API through DNS rebinding), a refusal of writes from any page but the web UI's origin, and
+a cap on the request body size. When WEB_ORIGIN is set, CORS lets that one origin (the web
+UI) call the API from a browser. Starting a conversation, sending a message and ending a
+conversation each have a per-address rate limit of their own, because each can cost a store
+or model call. The service pauses messages, and the memory extraction at an end, once the
+day's model cost is over the limit.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -15,10 +19,10 @@ serves, so conversations left open are ended and their memories saved.
 
 import json
 import logging
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
@@ -30,7 +34,8 @@ from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
 from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
-from agent.middleware import BodySizeLimit
+from agent.middleware import BodySizeLimit, OriginCheck
+from agent.ratelimit import FixedWindowLimiter
 from agent.schemas import (
     ConversationCreate,
     ConversationOut,
@@ -61,11 +66,38 @@ DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "agent")
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 # The methods the routes use: GET and POST for conversations, DELETE for forgetting memories.
 CORS_METHODS: tuple[str, ...] = ("GET", "POST", "DELETE")
+# The routes with a rate limit. Each has its own counts, so using up one leaves the others.
+LimitedRoute = Literal["start", "message", "end"]
+LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
 
 
 def _service(request: Request) -> AgentService:
     service: AgentService = request.app.state.service
     return service
+
+
+def _rate_limit(route: LimitedRoute) -> Callable[[Request], None]:
+    """A route dependency that counts the request against the client's allowance for
+    `route`; it raises RateLimited when that is used up.
+
+    Dependencies run before the path and the body are checked against the schema, so a
+    request answered 404, or 422 for a bad id or a JSON body of the wrong shape, still
+    counts. A body that is not JSON at all is the exception: FastAPI refuses it with 422
+    while reading it, before any dependency runs, so it is not counted; it reaches nothing
+    and costs nothing. The key is the connection's own address: X-Forwarded-For is written
+    by the client, so trusting it would let anyone pick a new address per request.
+    """
+
+    def limit(request: Request) -> None:
+        limiters: dict[LimitedRoute, FixedWindowLimiter] = request.app.state.rate_limiters
+        limiter = limiters.get(route)
+        if limiter is None:
+            return
+        # Behind a proxy every client shares the proxy's address: one allowance for all,
+        # which fails safe.
+        limiter.hit(request.client.host if request.client else "unknown")
+
+    return limit
 
 
 ServiceDep = Annotated[AgentService, Depends(_service)]
@@ -82,11 +114,17 @@ async def health() -> HealthOut:
     return HealthOut(status="ok")
 
 
-@router.post("/conversations", status_code=201, responses=_errors(404, 422, 503))
+@router.post(
+    "/conversations",
+    status_code=201,
+    responses=_errors(404, 422, 429, 503),
+    dependencies=[Depends(_rate_limit("start"))],
+)
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
     """Start a conversation for a customer the store knows. In full_history mode, the
     named earlier conversations (this customer's own) are replayed instead of the notes;
-    that mode is for the evals and is refused with 422 unless eval modes are on."""
+    that mode is for the evals and is refused with 422 unless eval modes are on. 429 when
+    this address started too many conversations this minute."""
     conversation = service.start_conversation(
         body.customer_id, body.memory_mode, body.history_conversation_ids
     )
@@ -102,25 +140,33 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
             "description": "The turn as server-sent events, or whole with stream=false.",
             "content": {"text/event-stream": {}},
         },
-        **_errors(404, 409, 422),
+        **_errors(404, 409, 422, 429, 503),
     },
+    dependencies=[Depends(_rate_limit("message"))],
 )
 def send_message(
     conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
 ) -> TurnOut | EventSourceResponse:
-    """Send the customer's message and get the agent's reply."""
-    # Raises ConversationNotFound or ConversationEnded here, before any streaming starts,
-    # so it is a JSON 404 or 409.
+    """Send the customer's message and get the agent's reply. 429 when this address sent too
+    many messages this minute; 503 when the demo is paused for today's spending limit."""
+    # Raises ConversationNotFound, ConversationEnded or DemoPaused here, before any
+    # streaming starts, so it is a JSON 404, 409 or 503.
     events = service.send_message(conversation_id, body.content)
     if stream:
         return EventSourceResponse(sse_stream(events), headers=SSE_HEADERS)
     return collect_turn(events)
 
 
-@router.post("/conversations/{conversation_id}/end", responses=_errors(404, 422))
+@router.post(
+    "/conversations/{conversation_id}/end",
+    responses=_errors(404, 422, 429),
+    dependencies=[Depends(_rate_limit("end"))],
+)
 def end_conversation(conversation_id: PathId, service: ServiceDep) -> EndOut:
     """End the conversation and save memories from it. Ending again changes nothing and
-    reports the first end."""
+    reports the first end. While the demo is paused for today's spending limit it still
+    ends, with extraction "skipped". 429 when this address ended too many conversations
+    this minute."""
     return EndOut.model_validate(service.end_conversation(conversation_id), from_attributes=True)
 
 
@@ -231,11 +277,14 @@ def create_app(
     settings: AgentSettings | None = None,
     *,
     service: AgentService | None = None,
-    allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the app. Without an injected service, it builds the real one from settings and
     raises ConfigError when a model name (agent or embedding) or the API key is missing, so
-    the server never starts half-configured."""
+    the server never starts half-configured.
+
+    `allowed_hosts` replaces the Host check's list; None means the defaults plus the
+    settings' ALLOWED_HOSTS."""
     configure_logging()
     # Read even with an injected service, because the CORS origin comes from settings too.
     settings = settings or load_settings()
@@ -262,11 +311,18 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.service = service
+    limit = settings.message_rate_limit_per_minute
+    # One limiter per route, all with the same allowance; none when the setting is unset.
+    app.state.rate_limiters = (
+        {} if limit is None else {route: FixedWindowLimiter(limit) for route in LIMITED_ROUTES}
+    )
     register_error_handlers(app)
     app.include_router(router)
     # The last one added runs first: an unknown Host is refused before the body is read.
-    # CORS sits inside the Host check, so a rebinding page still gets 400, and outside the
-    # body cap, so the browser can read the 413 instead of seeing a CORS failure.
+    # The origin check sits just inside the Host check, so a write from another site's page
+    # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
+    # page still gets 400, and outside the body cap, so the browser can read the 413
+    # instead of seeing a CORS failure.
     app.add_middleware(BodySizeLimit)
     if settings.web_origin is not None:
         app.add_middleware(
@@ -277,5 +333,8 @@ def create_app(
             allow_credentials=False,
             max_age=600,
         )
+    app.add_middleware(OriginCheck, web_origin=settings.web_origin)
+    if allowed_hosts is None:
+        allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     return app

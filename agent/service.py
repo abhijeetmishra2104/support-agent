@@ -12,7 +12,8 @@ Memory: on a conversation's first message the customer's best saved notes are ch
 and their ids stored (a recall that fails is tried again on the next turn); every turn then
 sends those that still exist as a marked block ahead of the conversation, and offers
 search_memory whenever the customer has notes as the turn starts. Ending a conversation
-(on request or after 30 idle minutes) extracts new notes from it. This is the only module
+(on request or after 30 idle minutes) extracts new notes from it, unless the day's model
+cost is over the spending limit. This is the only module
 that calls the memory system; a few others import plain types from it (a transcript line,
 a note type, the unavailable error), and the policy, the tools and the loop never import
 it at all.
@@ -29,7 +30,7 @@ from typing import Any, Literal, cast
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from agent.config import AgentSettings
+from agent.config import AgentSettings, ConfigError
 from agent.conversations import (
     IDLE_BATCH,
     IDLE_MINUTES,
@@ -78,6 +79,7 @@ from agent.memory.types import Speaker
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
 from agent.schemas import MemoryMode, TranscriptOut, UsageOut
+from agent.spending import DemoPaused, SpendingGuard, load_prices
 from agent.tools import tool_definitions
 from agent.tools.base import (
     NO_MEMORY,
@@ -204,6 +206,8 @@ class AgentService:
     # Full-history conversations replay past transcripts to the model. They exist only to
     # compare against memory in the evals, so they are refused unless this is on.
     enable_eval_modes: bool = False
+    # None turns the daily spending limit off. Its day is the UTC day of `now`.
+    spending: SpendingGuard | None = None
 
     def start_conversation(
         self,
@@ -242,7 +246,9 @@ class AgentService:
         """Check the conversation now, then return the turn's events to be run lazily.
 
         Not a generator itself, so a missing or ended conversation raises here, before a
-        streamed response has started and can no longer become a 404 or 409.
+        streamed response has started and can no longer become a 404 or 409. So does a day
+        over the spending limit (DemoPaused), before anything is saved or any model or store
+        call is made.
         """
         with self.sessions() as session:
             conversation = get_conversation(session, conversation_id)
@@ -250,6 +256,9 @@ class AgentService:
                 raise ConversationNotFound()
         if conversation.ended_at is not None:
             raise ConversationEnded()
+        if self.spending is not None:
+            with self.sessions() as session:
+                self.spending.check(session, self.now())
         handoff = self._handoff(conversation)
         handoff.sync()
         with self.sessions() as session:
@@ -309,7 +318,8 @@ class AgentService:
         once.
 
         Ending again reports the first end and extracts nothing. A failed extraction is
-        reported as "failed"; the conversation stays ended either way.
+        reported as "failed"; the conversation stays ended either way. While the demo is
+        paused for the spending limit it still ends, with extraction "skipped".
         Raises ConversationNotFound.
         """
         result = self._end(conversation_id, "requested", IDLE_MINUTES)
@@ -333,7 +343,12 @@ class AgentService:
             # Nothing left to read, so nothing could be learned: no model call is needed.
             extraction = "ok"
         elif self.memories is not None and ended.memory_mode == "memories":
-            extraction, saved = self._extract(self.memories, ended, lines)
+            if self._paused():
+                # Extraction costs model calls, so it waits on the spending limit like a
+                # message; the conversation stays ended and its memories are not saved.
+                logger.info("extraction skipped: demo paused conversation_id=%d", ended.id)
+            else:
+                extraction, saved = self._extract(self.memories, ended, lines)
         logger.info(
             "conversation ended conversation_id=%d reason=%s extraction=%s memories=%d",
             conversation_id,
@@ -349,6 +364,18 @@ class AgentService:
             extraction=extraction,
             memories=saved,
         )
+
+    def _paused(self) -> bool:
+        """Whether the spending limit pauses model calls now, unpriced cost included (the
+        guard fails closed and logs why)."""
+        if self.spending is None:
+            return False
+        try:
+            with self.sessions() as session:
+                self.spending.check(session, self.now())
+        except DemoPaused:
+            return True
+        return False
 
     def _extract(
         self, memories: Memories, ended: Conversation, lines: list[TranscriptLine]
@@ -685,7 +712,8 @@ def _started_at(session: Session, conversation_id: int) -> datetime:
 
 
 def build_service(settings: AgentSettings) -> AgentService:
-    """The real service. Raises ConfigError first if a model name or the key is missing."""
+    """The real service. Raises ConfigError first if a model name or the key is missing,
+    then if a daily cost limit is set but a model has no price."""
     model = make_openai_model_client(
         settings.openai_api_key,
         settings.agent_model,
@@ -710,7 +738,22 @@ def build_service(settings: AgentSettings) -> AgentService:
             record_call=_call_recorder(sessions),
         ),
         enable_eval_modes=settings.enable_eval_modes,
+        spending=_spending_guard(settings),
     )
+
+
+def _spending_guard(settings: AgentSettings) -> SpendingGuard | None:
+    if settings.daily_cost_limit_usd is None:
+        return None
+    prices = load_prices()
+    # Checked at start-up rather than discovered at the first call: once the unpriced
+    # model had been used, the guard would pause the demo for the rest of the day.
+    if settings.agent_model not in prices or settings.embedding_model not in prices:
+        raise ConfigError(
+            "DAILY_COST_LIMIT_USD needs a price for AGENT_MODEL and EMBEDDING_MODEL in "
+            "agent/prices.json."
+        )
+    return SpendingGuard(limit_usd=settings.daily_cost_limit_usd, prices=prices)
 
 
 def _call_recorder(sessions: sessionmaker[Session]) -> CallRecorder:

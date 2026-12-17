@@ -1,0 +1,151 @@
+# Deploying the app
+
+The whole app runs on one machine with Docker: Postgres, the mock store API, the agent API and the web UI. This guide uses `docker-compose.prod.yml`, which differs from the development file in a few ways:
+
+- The store's admin routes (reset and load data) and the agent's eval modes are always off. Asking for them returns 404 and 422.
+- The database password comes from `.env`, and the database port is not published.
+- Sending messages, starting conversations and ending them are rate limited per client address, and the agent pauses for the rest of the day once its model cost passes a daily limit, so a public demo cannot run up an unlimited bill.
+- It has its own project name (`support-agent-prod`), so it never reuses the development database or its eval data.
+
+Choosing a host and opening an account there is up to you. Any Linux server, cloud VM or laptop with Docker works.
+
+## 1. What you need
+
+- Docker Engine 24 or later with the Compose plugin (`docker compose version` prints 2.20 or later)
+- About 2 GB of free memory and 5 GB of disk
+- An OpenAI API key, or an OpenAI-compatible model server such as Ollama (see step 6)
+- Git, to fetch the code
+
+## 2. Get the code
+
+```sh
+git clone https://github.com/abhijeetmishra2104/support-agent.git
+cd support-agent
+```
+
+## 3. Write `.env`
+
+Create a file called `.env` in the project folder. It is ignored by git; never commit it. The smallest working file:
+
+```sh
+POSTGRES_PASSWORD=choose-a-long-random-password
+OPENAI_API_KEY=sk-...
+AGENT_MODEL=gpt-6-luna
+EMBEDDING_MODEL=text-embedding-3-small
+```
+
+The production compose file refuses to start if any of these four is missing.
+
+### Every variable the production stack reads
+
+| Variable | Required | Default | What it does |
+|---|---|---|---|
+| `POSTGRES_PASSWORD` | yes | none | Password of the database superuser |
+| `OPENAI_API_KEY` | yes | none | Key for the model API. Only the agent container receives it |
+| `AGENT_MODEL` | yes | none | Model that answers customers |
+| `EMBEDDING_MODEL` | yes | none | Model that embeds customer memories (768-dimension vectors with `nomic-embed-text`; see step 6) |
+| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end. More get HTTP 429 |
+| `DAILY_COST_LIMIT_USD` | no | `1.00` | Once the day's recorded model cost passes this, the agent replies that the demo is paused until midnight UTC (HTTP 503) |
+| `BIND_ADDRESS` | no | `127.0.0.1` | Address the three ports listen on. `0.0.0.0` serves other machines |
+| `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1` |
+| `WEB_ORIGIN` | no | `http://localhost:5173` | The one browser origin the two APIs accept, through CORS and for writes |
+| `VITE_AGENT_API_URL` | no | `http://localhost:8001` | Where the visitor's browser finds the agent API. Baked into the web build |
+| `VITE_STORE_API_URL` | no | `http://localhost:8000` | Where the visitor's browser finds the store API. Baked into the web build |
+| `AGENT_OPENAI_BASE_URL` | no | empty (OpenAI) | Another OpenAI-compatible server for the agent, such as Ollama |
+| `MODEL_REASONING_EFFORT` | no | empty | Reasoning effort sent with every model call; leave empty unless your model needs it |
+
+With `DAILY_COST_LIMIT_USD` set, both `AGENT_MODEL` and `EMBEDDING_MODEL` must have a price in `agent/prices.json`, or the agent refuses to start. Add a line there for any other model. The limit counts the agent's own model calls (customer turns, handoff summaries, memory extraction and embeddings). It is checked before each message and before the memory extraction that runs when a conversation ends (while the demo is paused, ending a conversation saves no memories). Work already running when the limit is reached can still carry the day a little past it.
+
+`.env.example` lists every variable the project reads, including the development and eval ones.
+
+## 4. Start it
+
+```sh
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+The first build takes a few minutes. Then check that the three services are healthy:
+
+```sh
+docker compose -f docker-compose.prod.yml ps
+curl http://localhost:8000/health
+curl http://localhost:8001/health
+```
+
+Open `http://localhost:5173`, not `http://127.0.0.1:5173`: the APIs accept exactly the browser origin in `WEB_ORIGIN`.
+
+## 5. The data
+
+On its first start the store migrates its database and loads the demo customers, orders and products. It does this only when the store is empty, so restarts keep any refunds and address changes visitors made.
+
+To put the demo data back as it was (this deletes everything in the store):
+
+```sh
+docker compose -f docker-compose.prod.yml exec backend python -m backend.seed
+```
+
+The agent's database (conversations, tickets, memories, model calls) is kept separately. To wipe everything, including both databases:
+
+```sh
+docker compose -f docker-compose.prod.yml down -v
+```
+
+## 6. Using a free local model instead of OpenAI
+
+Any OpenAI-compatible server works. With Ollama on the same machine:
+
+```sh
+ollama pull qwen3:4b-instruct
+ollama pull nomic-embed-text
+```
+
+and in `.env`:
+
+```sh
+OPENAI_API_KEY=ollama
+AGENT_MODEL=qwen3:4b-instruct
+EMBEDDING_MODEL=nomic-embed-text
+AGENT_OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+```
+
+The compose file maps `host.docker.internal` to the host on Linux as well as on Docker Desktop. On Linux, Ollama must listen on more than loopback for the container to reach it (`OLLAMA_HOST=0.0.0.0` in its service settings), so keep its port 11434 closed in the firewall. Local models are priced at $0, so the spending guard never pauses them. Expect answers to take several seconds or more on a laptop.
+
+## 7. Opening it to other machines
+
+By default every port listens only on `127.0.0.1`, so only the machine itself can reach the app. To serve visitors at, say, `demo.example.com`:
+
+1. Put a reverse proxy with HTTPS in front (Caddy, nginx or the host's load balancer) that forwards to ports 5173, 8000 and 8001, or set `BIND_ADDRESS=0.0.0.0` and open those ports in the firewall.
+2. In `.env`, set the names visitors use:
+
+   ```sh
+   ALLOWED_HOSTS=demo.example.com
+   WEB_ORIGIN=https://demo.example.com
+   VITE_AGENT_API_URL=https://agent.demo.example.com
+   VITE_STORE_API_URL=https://store.demo.example.com
+   ```
+
+   List every host name in `ALLOWED_HOSTS`, including the API ones if they differ (`ALLOWED_HOSTS=demo.example.com,agent.demo.example.com,store.demo.example.com`).
+3. Rebuild the web image, because the API URLs are baked into it:
+
+   ```sh
+   docker compose -f docker-compose.prod.yml up -d --build
+   ```
+
+Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
+
+## 8. What this setup does not do
+
+Read these before putting it on the internet:
+
+- **There is no sign-in.** Anyone who can open the page can choose any demo customer. The store's write routes (refunds, address changes, ticket replies) are reachable directly, without going through the agent's policy checks. Writes from other websites are refused, but a script can still call them. The store's data is fake; reseed it if it gets messed up (step 5).
+- **Everything typed into the demo is public.** Transcripts, saved memories and tickets can be read or deleted by any visitor, so do not enter real personal details, and say so on any page that links to the demo.
+- The rate limit and the spending guard are kept in the agent's memory and database on one machine. Do not run more than one agent container or worker.
+- The web UI is served by `vite preview`, which is fine for a demo but is not a hardened web server. Put a reverse proxy in front of it for public traffic.
+- There is no monitoring, alerting or backup.
+
+## Stopping and updating
+
+```sh
+docker compose -f docker-compose.prod.yml down          # stop, keep the data
+git pull && docker compose -f docker-compose.prod.yml up -d --build   # update
+```

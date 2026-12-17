@@ -1,0 +1,138 @@
+# The whole app for a single machine: docker compose -f docker-compose.prod.yml up -d --build
+#
+# Differences from docker-compose.yml (local development and evals):
+# - its own project name, so it never reuses the development database full of eval data
+# - the store's admin routes and the agent's eval modes are off, whatever .env says
+# - the database password comes from .env and the database port is not published
+# - sending messages, starting and ending conversations are rate limited per address, and
+#   the agent pauses past a daily spending limit
+# - the ports can be published on another address (BIND_ADDRESS) to serve other machines
+# See docs/deploy.md for every variable.
+name: support-agent-prod
+
+services:
+  db:
+    # The same pinned image as development (pgvector on Postgres 18).
+    image: pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      # Creates the store and agent databases and their least-privilege roles. Their
+      # passwords are fixed there; the database is reachable only on the compose network.
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    # No published port, and only on the internal `data` network: the backend and the
+    # agent reach it, the web server cannot.
+    networks:
+      - data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d store"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      STORE_DATABASE_URL: postgresql+psycopg://store:store@db:5432/store
+      # Hard-coded rather than read from .env: .env.example turns the admin routes on for
+      # local work, and copying it must not open reset and load on a public demo.
+      ENABLE_ADMIN_ROUTES: "false"
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+    networks:
+      - default
+      - data
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  agent:
+    build:
+      context: .
+      dockerfile: agent/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      AGENT_DATABASE_URL: postgresql+psycopg://agent:agent@db:5432/agent
+      BACKEND_URL: http://backend:8000
+      AGENT_MODEL: ${AGENT_MODEL:?Set AGENT_MODEL in .env}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:?Set EMBEDDING_MODEL in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
+      OPENAI_BASE_URL: ${AGENT_OPENAI_BASE_URL:-}
+      MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-}
+      # Eval-only modes stay off in production, like the admin routes.
+      ENABLE_EVAL_MODES: "false"
+      # A public demo must not run up an unlimited bill: at most this many messages per
+      # client address per minute (and, counted separately, this many conversation starts
+      # and ends), and a pause once the day's model cost passes the limit.
+      MESSAGE_RATE_LIMIT_PER_MINUTE: ${MESSAGE_RATE_LIMIT_PER_MINUTE:-10}
+      DAILY_COST_LIMIT_USD: ${DAILY_COST_LIMIT_USD:-1.00}
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+    # Lets AGENT_OPENAI_BASE_URL point at a model server on the host (Ollama) on Linux too;
+    # Docker Desktop provides host.docker.internal on its own.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - data
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8001:8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  web:
+    build:
+      context: ./web
+      args:
+        # The URLs the visitor's browser uses to reach the two APIs, baked in at build time.
+        VITE_AGENT_API_URL: ${VITE_AGENT_API_URL:-http://localhost:8001}
+        VITE_STORE_API_URL: ${VITE_STORE_API_URL:-http://localhost:8000}
+    environment:
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:5173:5173"
+
+networks:
+  # The published services and the agent's way out to the model API.
+  default:
+  # The database's network. Internal: no way out, and the web server is not on it, so
+  # code running in the web container cannot reach the database or its fixed role
+  # passwords.
+  data:
+    internal: true
+
+volumes:
+  pgdata:
