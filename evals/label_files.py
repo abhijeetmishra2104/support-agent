@@ -102,8 +102,12 @@ def questions(prompts_dir: Path = PROMPTS_DIR) -> list[Question]:
 
 
 def _question(name: JudgeName, path: Path) -> Question:
-    # The same .strip() as judge.prompt_text, so the rubric matches what the judge reads.
-    text = path.read_text(encoding="utf-8").strip()
+    try:
+        # The same .strip() as judge.prompt_text, so the rubric matches what the judge reads.
+        text = path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        # A ValueError like a malformed first line, so start-up reports both the same way.
+        raise ValueError(f"{path.name}: cannot be read") from None
     first, _, rest = text.partition("\n")
     title = name.capitalize()
     match = re.fullmatch(rf"{re.escape(title)}: (.+\?)", first)
@@ -175,6 +179,10 @@ def _parse(path: Path, raw: bytes) -> dict[str, Any]:
         raise LabelFileError(
             f"{path.name}: not valid JSON (line {error.lineno}, column {error.colno})"
         ) from None
+    except RecursionError:
+        # Valid JSON nested deeper than the parser follows; one bad file must not stop the
+        # listing of the others.
+        raise LabelFileError(f"{path.name}: nested too deeply") from None
     if not isinstance(data, dict):
         raise LabelFileError(f"{path.name}: the top level is not an object")
     return data
@@ -353,7 +361,7 @@ def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
     with _SAVE_LOCK:
         raw = _read_bytes(path)
         data = load(path)
-        if not _is_standard(data, raw):
+        if not _is_standard(path, data, raw):
             raise LabelFileError(
                 f"{path.name}: not in the standard format (2-space JSON, final newline); "
                 "saving would change more than its labels"
@@ -363,11 +371,15 @@ def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
     return data
 
 
-def _is_standard(data: Mapping[str, Any], raw: bytes) -> bool:
+def _is_standard(path: Path, data: Mapping[str, Any], raw: bytes) -> bool:
     try:
         return serialise(data) == raw
     except UnicodeEncodeError:  # a lone surrogate escape in the file
         return False
+    except RecursionError:
+        # The indented encoder is pure Python and gives up at a shallower depth than the
+        # parser, so a file can load and still be too deep to write back.
+        raise LabelFileError(f"{path.name}: nested too deeply") from None
 
 
 def _write_atomically(path: Path, payload: bytes) -> None:
