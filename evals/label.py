@@ -54,6 +54,9 @@ STATIC_DIR: Final = Path(__file__).resolve().parent / "labelling_page"
 HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8765
 MAX_BODY_BYTES: Final = 64 * 1024
+# Seven digits reach 9,999,999 bytes, far above the limit; a longer string is refused
+# as too large, even when zero-padded, without converting it.
+MAX_LENGTH_DIGITS: Final = 7
 JSON_TYPE: Final = "application/json; charset=utf-8"
 
 # The only files served: a fixed table, so no request path ever reaches the file system.
@@ -207,15 +210,17 @@ class LabelHandler(BaseHTTPRequestHandler):
                 "Send the body with a Content-Length in bytes.",
             )
             return None
-        length = int(lengths[0].strip())
-        if length > MAX_BODY_BYTES:
+        digits = lengths[0].strip()
+        # Judged by its digit count first: int() of thousands of digits is slow, and past
+        # Python's 4,300-digit limit it raises, which would crash this handler.
+        if len(digits) > MAX_LENGTH_DIGITS or int(digits) > MAX_BODY_BYTES:
             self._send_error(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
                 "payload_too_large",
                 f"The body is larger than {MAX_BODY_BYTES} bytes.",
             )
             return None
-        return length
+        return int(digits)
 
     def _is_json_type(self) -> bool:
         """application/json only: a cross-site form can send text/plain or form data
