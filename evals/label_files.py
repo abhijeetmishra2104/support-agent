@@ -170,12 +170,13 @@ def _is_plain_file(path: Path) -> bool:
 
 def load(path: Path) -> dict[str, Any]:
     """The file's content, after checking its shape. LabelFileError on any failure."""
-    return _checked(path, _read_bytes(path))
+    raw, _ = _read(path)
+    return _checked(path, raw)
 
 
 def load_with_version(path: Path) -> tuple[dict[str, Any], str]:
     """Like load(), with the file_version() of the same bytes that were checked."""
-    raw = _read_bytes(path)
+    raw, _ = _read(path)
     return _checked(path, raw), file_version(raw)
 
 
@@ -185,17 +186,27 @@ def _checked(path: Path, raw: bytes) -> dict[str, Any]:
     return data
 
 
-def _read_bytes(path: Path) -> bytes:
+def _read(path: Path) -> tuple[bytes, int]:
+    """The file's bytes and permission bits, both from one open descriptor, so nothing
+    swapped in at the path after file_path() checked it is read or copied from.
+    LabelFileError for anything but a plain file, without waiting on it."""
     try:
         with open(path, "rb", opener=_open_no_follow) as handle:
-            return handle.read()
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise LabelFileError(f"{path.name}: not a plain file")
+            return handle.read(), stat.S_IMODE(info.st_mode)
     except OSError:
         raise LabelFileError(f"{path.name}: cannot be read") from None
 
 
 def _open_no_follow(name: str, flags: int) -> int:
-    # Also refuses a link swapped in after file_path() checked the name.
-    return os.open(name, flags | os.O_NOFOLLOW)
+    # O_NOFOLLOW refuses a link swapped in after file_path() checked the name. O_NONBLOCK
+    # lets the open of a FIFO return at once (it would otherwise wait for a writer) so the
+    # fstat check can refuse it; it changes nothing for a plain file. Looked up at call
+    # time because Windows has neither flag, and there the read goes ahead without them.
+    extra = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    return os.open(name, flags | extra)
 
 
 def _parse(path: Path, raw: bytes) -> dict[str, Any]:
@@ -397,8 +408,9 @@ def save_labels(
     """
     path = file_path(folder, file_id)
     with _SAVE_LOCK:
-        # One read: the bytes checked against the format are the bytes parsed.
-        raw = _read_bytes(path)
+        # One read: the bytes checked against the format are the bytes parsed, and the
+        # mode copied to the new file is the mode of the file those bytes came from.
+        raw, mode = _read(path)
         if expected_version is not None and file_version(raw) != expected_version:
             raise VersionMismatch(path.name)
         data = _checked(path, raw)
@@ -408,7 +420,7 @@ def save_labels(
                 "saving would change more than its labels"
             )
         data["labels"] = labels  # assigning an existing key keeps its position
-        _write_atomically(path, serialise(data))
+        _write_atomically(path, serialise(data), mode)
     return data
 
 
@@ -423,9 +435,10 @@ def _is_standard(path: Path, data: Mapping[str, Any], raw: bytes) -> bool:
         raise LabelFileError(f"{path.name}: nested too deeply") from None
 
 
-def _write_atomically(path: Path, payload: bytes) -> None:
+def _write_atomically(path: Path, payload: bytes, mode: int) -> None:
     """Write beside the file, then rename over it: a reader sees the old file or the new
-    one, never half of one. os.replace and os.fsync are looked up on `os` at call time."""
+    one, never half of one. os.replace and os.fsync are looked up on `os` at call time.
+    `mode` is the permission bits the new file gets (the old file's)."""
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     temp = Path(name)
     try:
@@ -434,7 +447,7 @@ def _write_atomically(path: Path, payload: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         # mkstemp creates the file as 0600; keep the permissions the label file had.
-        os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        os.chmod(temp, mode)
         os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
