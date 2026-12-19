@@ -2,16 +2,25 @@
 
 The labelling page (`python -m evals.label`) and its `--check` stand on this module. It
 reads each judge's question from the judge's own prompt file, so the owner labels against
-the same words the judge is given, checks the shape of every label file, and counts what
-has been labelled.
+the same words the judge is given, checks the shape of every label file, counts what has
+been labelled, and saves new labels.
+
+A save re-serialises the whole file rather than splicing text into it. That is only safe
+because every label file is kept in one exact format (`serialise`): a file in any other
+format is refused instead of being rewritten, so a save can change nothing but `labels`.
 
 Error messages name the file and the rule that failed, never the file's content: a label
 file holds customer text that must not leak into a terminal or an HTTP reply as if it
 were a message from this tool.
 """
 
+import contextlib
 import json
+import os
 import re
+import stat
+import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +45,11 @@ _Fail = Callable[[str], Exception]
 class LabelFileError(Exception):
     """A label file that cannot be used. str() is '<name>.json: <why>' and never quotes
     the file's content; a JSON error gives only its line and column."""
+
+
+class InvalidLabels(ValueError):  # noqa: N818 (the plan fixes the name)
+    """Labels sent by the page that break a rule. The message names the question and the
+    rule, never the submitted value."""
 
 
 class UnknownFile(LookupError):  # noqa: N818 (the plan fixes the name)
@@ -259,3 +273,101 @@ def count_labelled(folder: Path) -> CheckResult:
         files_found=len(paths),
         errors=errors,
     )
+
+
+# Labels sent by the page
+
+
+def parse_labels(body: object) -> Labels:
+    """The labels in a save request, checked and normalised: keys in JUDGE_NAMES order,
+    "label" before "note", and an empty or whitespace-only note dropped so that saving an
+    untouched file leaves it byte-identical. InvalidLabels on any broken rule."""
+    if not isinstance(body, dict) or set(body) != {"labels"}:
+        raise InvalidLabels('the body must be an object with only "labels"')
+    labels = body["labels"]
+    if not isinstance(labels, dict) or set(labels) != set(JUDGE_NAMES):
+        raise InvalidLabels('"labels" must have exactly ' + ", ".join(JUDGE_NAMES))
+    return {name: _parse_entry(name, labels[name]) for name in JUDGE_NAMES}
+
+
+def _parse_entry(name: JudgeName, entry: object) -> dict[str, str]:
+    if not isinstance(entry, dict) or "label" not in entry or not set(entry) <= ENTRY_KEYS:
+        raise InvalidLabels(f'{name}: must have "label" and at most "note"')
+    label = entry["label"]
+    # Exact strings only: "PASS" or " pass" would be read differently by different tools.
+    if not isinstance(label, str) or label not in LABEL_VALUES:
+        raise InvalidLabels(f'{name}: the label must be "pass", "fail" or empty')
+    parsed = {"label": label}
+    note = entry.get("note", "")
+    if not isinstance(note, str):
+        raise InvalidLabels(f"{name}: the note must be text")
+    if len(note) > MAX_NOTE_LENGTH:
+        raise InvalidLabels(f"{name}: the note is longer than {MAX_NOTE_LENGTH} characters")
+    if not _encodable(note):
+        raise InvalidLabels(f"{name}: the note is not valid Unicode text")
+    if note.strip():
+        parsed["note"] = note
+    return parsed
+
+
+def _encodable(text: str) -> bool:
+    # JSON can carry a lone surrogate ("\ud800") that UTF-8 cannot store.
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+# Saving
+
+# The page's server handles requests on several threads; two saves of one file must not
+# interleave their read-check-write steps.
+_SAVE_LOCK: Final = threading.Lock()
+
+
+def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
+    """Replace the file's `labels` and write it atomically; returns the saved content.
+
+    UnknownFile for an id that names no label file, LabelFileError for a malformed file or
+    one not in the standard format, OSError when the write fails (the old file is then
+    left as it was).
+    """
+    path = file_path(folder, file_id)
+    with _SAVE_LOCK:
+        raw = _read_bytes(path)
+        data = load(path)
+        if not _is_standard(data, raw):
+            raise LabelFileError(
+                f"{path.name}: not in the standard format (2-space JSON, final newline); "
+                "saving would change more than its labels"
+            )
+        data["labels"] = labels  # assigning an existing key keeps its position
+        _write_atomically(path, serialise(data))
+    return data
+
+
+def _is_standard(data: Mapping[str, Any], raw: bytes) -> bool:
+    try:
+        return serialise(data) == raw
+    except UnicodeEncodeError:  # a lone surrogate escape in the file
+        return False
+
+
+def _write_atomically(path: Path, payload: bytes) -> None:
+    """Write beside the file, then rename over it: a reader sees the old file or the new
+    one, never half of one. os.replace and os.fsync are looked up on `os` at call time."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        # mkstemp creates the file as 0600; keep the permissions the label file had.
+        os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+        raise
