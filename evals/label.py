@@ -34,6 +34,7 @@ from evals.label_files import (
     LABELLED_VALUES,
     TOTAL_QUESTIONS,
     FileStatus,
+    FolderSyncError,
     InvalidLabels,
     LabelFileError,
     UnknownFile,
@@ -82,6 +83,7 @@ DIGITS: Final = re.compile(r"[0-9]+")
 
 NOT_FOUND: Final = "No label file has that name."
 SAVE_FAILED: Final = "The file could not be written; it is unchanged."
+NOT_SYNCED: Final = "The labels may not have reached the disk; save again."
 
 
 class LabelServer(ThreadingHTTPServer):
@@ -277,6 +279,9 @@ class LabelHandler(BaseHTTPRequestHandler):
             return
         except LabelFileError as error:
             self._send_error(HTTPStatus.CONFLICT, "malformed_file", str(error))
+            return
+        except FolderSyncError:
+            self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "save_failed", NOT_SYNCED)
             return
         except OSError:
             # The OS message can hold local paths; the file is unchanged either way.

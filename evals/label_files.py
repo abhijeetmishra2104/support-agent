@@ -57,6 +57,11 @@ class UnknownFile(LookupError):  # noqa: N818 (the plan fixes the name)
     """No label file has that id."""
 
 
+class FolderSyncError(OSError):
+    """The new file is in place but the folder could not be synced, so the rename might
+    not survive a power cut. Unlike any other failed write, the file has changed."""
+
+
 @dataclass(frozen=True)
 class Question:
     name: JudgeName
@@ -149,7 +154,11 @@ def _is_plain_file(path: Path) -> bool:
 
 def load(path: Path) -> dict[str, Any]:
     """The file's content, after checking its shape. LabelFileError on any failure."""
-    data = _parse(path, _read_bytes(path))
+    return _checked(path, _read_bytes(path))
+
+
+def _checked(path: Path, raw: bytes) -> dict[str, Any]:
+    data = _parse(path, raw)
     _check_shape(path, data)
     return data
 
@@ -355,12 +364,13 @@ def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
 
     UnknownFile for an id that names no label file, LabelFileError for a malformed file or
     one not in the standard format, OSError when the write fails (the old file is then
-    left as it was).
+    left as it was), FolderSyncError when only the final folder sync fails.
     """
     path = file_path(folder, file_id)
     with _SAVE_LOCK:
+        # One read: the bytes checked against the format are the bytes parsed.
         raw = _read_bytes(path)
-        data = load(path)
+        data = _checked(path, raw)
         if not _is_standard(path, data, raw):
             raise LabelFileError(
                 f"{path.name}: not in the standard format (2-space JSON, final newline); "
@@ -399,3 +409,19 @@ def _write_atomically(path: Path, payload: bytes) -> None:
         with contextlib.suppress(OSError):
             temp.unlink()
         raise
+    try:
+        _sync_folder(path.parent)
+    except OSError as error:
+        raise FolderSyncError(error.errno, error.strerror) from None
+
+
+def _sync_folder(folder: Path) -> None:
+    """Flush the folder entry itself: fsync on the file makes its bytes durable, but the
+    rename lives in the folder and could otherwise be lost in a power cut."""
+    if os.name == "nt":  # Windows cannot open a folder as a file to sync it
+        return
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
