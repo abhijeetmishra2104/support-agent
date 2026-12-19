@@ -651,7 +651,7 @@
       setStatus(message);
     } catch (error) {
       if (error.code === "not_synced") {
-        await notSynced(error, id);
+        await notSynced(error, id, sent);
         return null;
       }
       // The file on disk is unchanged; the edits stay on the page to try again.
@@ -680,16 +680,25 @@
   }
 
   // 'not_synced': the labels were written but the folder could not be synced, so they
-  // might not survive a power cut. The file changed, so this is handled like a stale copy:
-  // the owner reloads it to see what is on disk, and is never told to save again.
-  async function notSynced(error, id) {
+  // might not survive a power cut. What is on disk is the labels that were sent (the
+  // server drops a blank note, which labelsToSend has already done) and the reply's ETag
+  // is its version, so the page takes them as saved just as after a successful save: no
+  // unsaved marker, no reload needed, and the next save goes through. Only the warning
+  // differs. (A note of only characters Python counts as space and JavaScript does not,
+  // such as U+001C, is dropped on disk but kept here; saving it again changes nothing.)
+  async function notSynced(error, id, sent) {
+    let advice = "";
     if (state.current === id) {
-      state.stale = true;
       if (error.version) {
         state.version = error.version;
+        state.stale = false;
+        takeSaved(copyLabels(sent), sent);
+      } else {
+        // Without the new version the next save would be refused, so reload instead.
+        state.stale = true;
+        advice = ` Click ${id} in the file list to reload it.`;
       }
     }
-    const advice = state.current === id ? ` Click ${id} in the file list to reload it.` : "";
     try {
       await refreshListing();
     } catch (refreshError) {
