@@ -34,7 +34,8 @@
     saved: null, // its labels as last saved
     draft: null, // the labels being edited
     focus: 0, // index of the focused question
-    busy: false,
+    busy: false, // a save is in flight: no other file may be opened until it answers
+    opening: 0, // counts openFile calls, so only the latest one's reply is shown
     parts: [], // per question: the DOM nodes that change as labels change
   };
 
@@ -185,8 +186,9 @@
     }
     button.append(el("span", "file-id", item.id));
     button.append(el("span", "file-count", `${item.labelled} of ${total}`));
+    button.disabled = state.busy;
     button.addEventListener("click", function () {
-      if (item.id !== state.current) {
+      if (!state.busy && item.id !== state.current) {
         openFile(item.id, false);
       }
     });
@@ -209,16 +211,28 @@
 
   // `before` is a status message to keep in front of "Opened ...", such as a save note.
   async function openFile(id, force, before) {
+    // A save's reply belongs to the file it was sent for; switching now could mix them.
+    if (state.busy) {
+      return;
+    }
     if (!force && isDirty() && !confirm("This file has unsaved labels. Leave it without saving?")) {
       return;
     }
+    state.opening += 1;
+    const ticket = state.opening;
     const lead = before ? `${before} ` : "";
     setStatus(`${lead}Opening ${id}…`);
     let data;
     try {
       data = await fetchFile(id);
     } catch (error) {
-      setStatus(`Could not open ${id}: ${error.message}`, "error");
+      if (ticket === state.opening) {
+        setStatus(`Could not open ${id}: ${error.message}`, "error");
+      }
+      return;
+    }
+    // Two clicks in a row: a slow reply to the first must not replace the second file.
+    if (ticket !== state.opening) {
       return;
     }
     state.current = data.id;
@@ -560,6 +574,29 @@
     state.busy = busy;
     page.save.disabled = busy;
     page.saveNext.disabled = busy;
+    for (const button of page.fileList.querySelectorAll("button")) {
+      button.disabled = busy;
+    }
+  }
+
+  // Takes in the labels the server saved, but keeps any choice or note changed while the
+  // save was in flight: those differ from what was sent, and are still to be saved.
+  function takeSaved(saved, sent) {
+    for (const question of state.questions) {
+      const name = question.name;
+      const draft = state.draft[name];
+      if (draft.label === sent[name].label) {
+        draft.label = saved[name].label;
+      }
+      if (cleanNote(draft.note) === (sent[name].note || "")) {
+        draft.note = saved[name].note;
+      }
+    }
+    state.saved = saved;
+    state.questions.forEach(function (_question, index) {
+      updateQuestion(index);
+    });
+    updateDirty();
   }
 
   // Resolves to the status message of a successful save, or null when nothing was saved.
@@ -567,17 +604,17 @@
     if (!state.current || state.busy) {
       return null;
     }
+    // Fixed before the request: a file opened while it is in flight must not take the reply.
+    const id = state.current;
+    const sent = labelsToSend();
     setBusy(true);
-    setStatus(`Saving ${state.current}…`);
+    setStatus(`Saving ${id}…`);
     let message;
     try {
-      const reply = await sendLabels(state.current, labelsToSend());
-      state.saved = copyLabels(reply.labels);
-      state.draft = copyLabels(reply.labels);
-      state.questions.forEach(function (_question, index) {
-        updateQuestion(index);
-      });
-      updateDirty();
+      const reply = await sendLabels(id, sent);
+      if (state.current === id && reply.id === id) {
+        takeSaved(copyLabels(reply.labels), sent);
+      }
       message = `Saved ${reply.id}: ${reply.labelled} of ${questionCount()} labelled.`;
       setStatus(message);
     } catch (error) {
@@ -613,11 +650,13 @@
   }
 
   async function saveAndOpenNext() {
+    const from = state.current;
     const saved = await save();
-    if (saved === null) {
+    // Stop if nothing was saved, or another file was opened while the save was in flight.
+    if (saved === null || state.current !== from) {
       return;
     }
-    const next = nextFileAfter(state.current);
+    const next = nextFileAfter(from);
     if (next) {
       await openFile(next, true, saved);
     } else if (state.labelled === state.total) {
