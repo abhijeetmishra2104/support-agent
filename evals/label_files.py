@@ -30,7 +30,8 @@ from evals.judges.judge import JUDGE_NAMES, JUDGES_DIR, PROMPTS_DIR, REQUIRED_LA
 
 DEFAULT_LABELLING_DIR: Final[Path] = JUDGES_DIR / "labelling"
 FILE_GLOB: Final = "label-*.json"
-FILE_ID: Final = re.compile(r"label-\d{2}")
+# [0-9], not \d: in Python \d also matches other scripts' digits, such as Arabic-Indic.
+FILE_ID: Final = re.compile(r"label-[0-9]{2}")
 LABEL_VALUES: Final = ("", "pass", "fail")
 LABELLED_VALUES: Final = ("pass", "fail")
 ENTRY_KEYS: Final = frozenset({"label", "note"})
@@ -127,13 +128,19 @@ def serialise(data: Mapping[str, Any]) -> bytes:
 
 def file_path(folder: Path, file_id: str) -> Path:
     """The path of an existing label file. Only an exact id such as "label-07" names a
-    file, so no request can reach anything else in or beside the folder."""
+    file, and only a plain file in the folder (not a symbolic link), so no request can
+    reach anything else in or beside the folder."""
     if FILE_ID.fullmatch(file_id) is None:
         raise UnknownFile(file_id)
     path = folder / f"{file_id}.json"
-    if not path.is_file():
+    if not _is_plain_file(path):
         raise UnknownFile(file_id)
     return path
+
+
+def _is_plain_file(path: Path) -> bool:
+    # is_file() follows a link, so a link to a file anywhere would pass it alone.
+    return not path.is_symlink() and path.is_file()
 
 
 def load(path: Path) -> dict[str, Any]:
@@ -145,9 +152,15 @@ def load(path: Path) -> dict[str, Any]:
 
 def _read_bytes(path: Path) -> bytes:
     try:
-        return path.read_bytes()
+        with open(path, "rb", opener=_open_no_follow) as handle:
+            return handle.read()
     except OSError:
         raise LabelFileError(f"{path.name}: cannot be read") from None
+
+
+def _open_no_follow(name: str, flags: int) -> int:
+    # Also refuses a link swapped in after file_path() checked the name.
+    return os.open(name, flags | os.O_NOFOLLOW)
 
 
 def _parse(path: Path, raw: bytes) -> dict[str, Any]:
@@ -223,8 +236,11 @@ def _labelled_count(data: Mapping[str, Any]) -> int:
 
 
 def _label_paths(folder: Path) -> list[Path]:
-    # Only exact ids: a stray "label-x.json" could never be opened, so it is not listed.
-    return sorted(p for p in folder.glob(FILE_GLOB) if FILE_ID.fullmatch(p.stem))
+    # Only exact ids and plain files: a stray "label-x.json" or a link could never be
+    # opened, so it is neither listed nor counted.
+    return sorted(
+        p for p in folder.glob(FILE_GLOB) if FILE_ID.fullmatch(p.stem) and _is_plain_file(p)
+    )
 
 
 def _try_load(path: Path) -> tuple[dict[str, Any] | None, str | None]:
