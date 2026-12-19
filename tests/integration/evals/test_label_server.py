@@ -18,8 +18,10 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import re
 import shutil
+import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -1191,3 +1193,169 @@ def test_second_save_with_the_first_save_etag_succeeds(running: Running) -> None
 
     assert second.status == 200, second.text
     assert second.json()["labelled"] == 2
+
+
+# Re-review: a folder sync that fails after the labels were written
+
+NOT_SYNCED = (
+    "The labels were written but may not be safe on disk yet; reload the file to check them."
+)
+
+
+def _fail_sync(_folder: Path) -> None:
+    raise OSError("SYNC-DETAIL-5521 /private/secret/path")
+
+
+def test_failed_folder_sync_is_reported_as_not_synced(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(label_files, "_sync_folder", _fail_sync)
+
+    reply = put(running, "label-01", body=_labels_body("pass", "fail", "pass"))
+
+    body = _error(reply, 500, "not_synced")
+    assert body["message"] == NOT_SYNCED
+    assert "SYNC-DETAIL-5521" not in reply.text
+
+
+def test_failed_folder_sync_reply_carries_the_etag_of_the_written_file(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = running.folder / "label-01.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(label_files, "_sync_folder", _fail_sync)
+
+    reply = put(running, "label-01", body=_labels_body("pass", "fail", "pass"))
+
+    assert reply.status == 500, reply.text
+    assert path.read_bytes() != before
+    assert json.loads(path.read_bytes())["labels"]["accuracy"] == {"label": "pass"}
+    assert reply.header("ETag") == _etag_of(path)
+
+
+def test_save_with_the_etag_from_a_not_synced_reply_succeeds(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(label_files, "_sync_folder", _fail_sync)
+    first = put(running, "label-01", body=_labels_body("pass", "", ""))
+    monkeypatch.undo()
+    etag = first.header("ETag")
+    assert first.status == 500, first.text
+    assert etag is not None
+
+    second = put(
+        running, "label-01", body=_labels_body("pass", "fail", ""), headers=[("If-Match", etag)]
+    )
+
+    assert second.status == 200, second.text
+    assert second.json()["labelled"] == 2
+
+
+# Re-review: If-Match forms other than one strong tag
+
+
+def test_save_with_if_match_star_writes_without_a_version_check(running: Running) -> None:
+    assert put(running, "label-01", body=_labels_body("fail", "fail", "fail")).status == 200
+
+    reply = put(
+        running, "label-01", body=_labels_body("pass", "pass", "pass"), headers=[("If-Match", "*")]
+    )
+
+    assert reply.status == 200, reply.text
+    saved = json.loads((running.folder / "label-01.json").read_bytes())["labels"]
+    assert {name: saved[name]["label"] for name in JUDGE_NAMES} == dict.fromkeys(
+        JUDGE_NAMES, "pass"
+    )
+
+
+def _refused_if_match(run: Running, values: Sequence[str]) -> None:
+    before = _file_bytes(run)
+
+    reply = put(run, "label-01", headers=[("If-Match", value) for value in values])
+
+    body = _error(reply, 412, "version_mismatch")
+    assert body["message"] == VERSION_MISMATCH
+    assert _file_bytes(run) == before
+
+
+def test_save_with_a_weak_etag_is_refused(running: Running) -> None:
+    current = _etag_of(running.folder / "label-01.json")
+
+    _refused_if_match(running, ["W/" + current])
+
+
+def test_save_with_two_if_match_headers_is_refused(running: Running) -> None:
+    current = _etag_of(running.folder / "label-01.json")
+
+    _refused_if_match(running, [current, current])
+
+
+def test_save_with_a_list_of_etags_in_if_match_is_refused(running: Running) -> None:
+    current = _etag_of(running.folder / "label-01.json")
+    other = '"' + "0" * 64 + '"'
+
+    _refused_if_match(running, [f"{current}, {other}"])
+
+
+# Re-review: a file too deep to write back opens but cannot be saved
+
+WRITER_DEPTH = 3_000
+
+
+def _too_deep_to_write(file_id: str) -> bytes:
+    """Standard-format JSON whose store_facts are nested deep enough to stop the indented
+    writer but not the parser (the unit tests check that split)."""
+    nested: list[Any] = []
+    for _ in range(WRITER_DEPTH):
+        nested = [nested]
+    data = _html_file() | {"id": file_id}
+    data["store_facts"] = dict(data["store_facts"]) | {"deep": nested}
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(WRITER_DEPTH * 3 + 1_000)
+    try:
+        return _standard(data)
+    finally:
+        sys.setrecursionlimit(old)
+
+
+@pytest.fixture
+def with_writer_depth(serve: Callable[[Path], Running], labelling: Path) -> Running:
+    (labelling / "label-08.json").write_bytes(_too_deep_to_write("label-08"))
+    return serve(labelling)
+
+
+def test_file_too_deep_to_write_back_opens(with_writer_depth: Running) -> None:
+    reply = get(with_writer_depth, "/api/files/label-08")
+
+    assert reply.status == 200, reply.text
+    assert reply.json()["id"] == "label-08"
+
+
+def test_file_too_deep_to_write_back_cannot_be_saved(with_writer_depth: Running) -> None:
+    path = with_writer_depth.folder / "label-08.json"
+    before = path.read_bytes()
+
+    body = _error(put(with_writer_depth, "label-08"), 409, "malformed_file")
+
+    assert body["message"].startswith("label-08.json:")
+    assert "nested too deeply" in body["message"]
+    assert path.read_bytes() == before
+    assert put(with_writer_depth, "label-01").status == 200
+
+
+# Re-review: a FIFO in the folder
+
+
+@pytest.fixture
+def with_fifo(serve: Callable[[Path], Running], labelling: Path) -> Running:
+    os.mkfifo(labelling / "label-06.json")
+    return serve(labelling)
+
+
+def test_fifo_is_not_listed_and_cannot_be_opened(with_fifo: Running) -> None:
+    listing = get(with_fifo, "/api/files")
+
+    assert listing.status == 200, listing.text
+    assert "label-06" not in [item["id"] for item in listing.json()["files"]]
+    _error(get(with_fifo, "/api/files/label-06"), 404, "not_found")
+    _error(put(with_fifo, "label-06"), 404, "not_found")

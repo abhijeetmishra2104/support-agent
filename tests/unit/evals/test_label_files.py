@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import threading
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -1200,3 +1201,269 @@ def test_save_reads_the_file_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.undo()
 
     assert len(reads) == 1, reads
+
+
+# Re-review: a folder sync that fails after the rename
+
+
+def _fail_sync(_folder: Path) -> None:
+    raise OSError("SYNC-DETAIL-5521 /private/secret/path")
+
+
+def test_failed_folder_sync_raises_folder_sync_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    monkeypatch.setattr(label_files, "_sync_folder", _fail_sync)
+
+    with pytest.raises(label_files.FolderSyncError):
+        save_labels(folder, "label-01", _labels("pass", "fail", "pass"))
+
+
+def test_failed_folder_sync_still_leaves_the_new_labels_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    path = folder / "label-01.json"
+    expected = json.loads(path.read_bytes())
+    labels = _labels("pass", "fail", "pass", notes={"promises": "Promised a date."})
+    expected["labels"] = labels
+    monkeypatch.setattr(label_files, "_sync_folder", _fail_sync)
+
+    with pytest.raises(label_files.FolderSyncError):
+        save_labels(folder, "label-01", labels)
+
+    assert path.read_bytes() == _standard(expected)
+    assert _temp_files(folder) == []
+
+
+# Re-review: a file nested deeper than the writer can follow
+
+WRITER_DEPTH = 3_000
+
+
+def _nested_in_store_facts(file_id: str, depth: int = WRITER_DEPTH) -> bytes:
+    """A label file in the standard format whose store_facts hold a list nested `depth`
+    deep: shallow enough for the parser, too deep for the indented writer (checked below)."""
+    nested: list[Any] = []
+    for _ in range(depth):
+        nested = [nested]
+    data = _synthetic(file_id)
+    data["store_facts"]["deep"] = nested
+    old = sys.getrecursionlimit()
+    sys.setrecursionlimit(depth * 3 + 1_000)
+    try:
+        return _standard(data)
+    finally:
+        sys.setrecursionlimit(old)
+
+
+def test_writer_depth_loads_but_cannot_be_written_back() -> None:
+    # Precondition for the tests below: the depth reaches the writer, not the parser.
+    raw = _nested_in_store_facts("label-08")
+
+    data = json.loads(raw)
+    with pytest.raises(RecursionError):
+        serialise(data)
+
+
+def test_file_too_deep_to_write_back_still_loads(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    path = _write(folder, "label-08.json", _nested_in_store_facts("label-08"))
+
+    assert load(path)["id"] == "label-08"
+
+
+def test_file_too_deep_to_write_back_is_refused_on_save_and_unchanged(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    path = _write(folder, "label-08.json", _nested_in_store_facts("label-08"))
+    before = _snapshot(folder)
+
+    with pytest.raises(LabelFileError) as error:
+        save_labels(folder, "label-08", _labels("pass", "pass", "pass"))
+
+    assert str(error.value).startswith("label-08.json:")
+    assert "nested too deeply" in str(error.value)
+    assert _snapshot(folder) == before
+    assert path.read_bytes() == _nested_in_store_facts("label-08")
+
+
+# Re-review: a FIFO (or anything but a plain file) is never read
+
+FIFO_TIMEOUT = 5.0
+
+
+def _folder_with_fifo(tmp_path: Path) -> Path:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json"])
+    os.mkfifo(folder / "label-06.json")
+    return folder
+
+
+def test_fifo_label_file_is_not_listed(tmp_path: Path) -> None:
+    items = statuses(_folder_with_fifo(tmp_path))
+
+    assert [s.id for s in items] == ["label-01", "label-02"]
+
+
+def test_fifo_label_file_cannot_be_named(tmp_path: Path) -> None:
+    folder = _folder_with_fifo(tmp_path)
+
+    with pytest.raises(UnknownFile):
+        file_path(folder, "label-06")
+
+
+def _unblock(fifo: Path) -> None:
+    """Open the FIFO's writing end and close it, so a reader stuck in open() or read()
+    gets end-of-file and lets go of the save lock instead of hanging the test run."""
+    try:
+        fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:  # no reader: nothing is stuck on it
+        return
+    os.close(fd)
+
+
+def _run_with_timeout(action: Callable[[], object]) -> tuple[threading.Thread, list[object]]:
+    outcome: list[object] = []
+
+    def target() -> None:
+        try:
+            outcome.append(action())
+        except BaseException as error:  # handed back to the test thread to check
+            outcome.append(error)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout=FIFO_TIMEOUT)
+    return thread, outcome
+
+
+def test_file_swapped_for_a_fifo_after_the_check_is_refused_promptly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json"])
+    target = folder / "label-01.json"
+    real_file_path = label_files.file_path
+
+    def swap_for_fifo(where: Path, file_id: str) -> Path:
+        path = real_file_path(where, file_id)
+        if path == target:
+            path.unlink()
+            os.mkfifo(path)
+        return path
+
+    monkeypatch.setattr(label_files, "file_path", swap_for_fifo)
+    thread, outcome = _run_with_timeout(
+        lambda: save_labels(folder, "label-01", _labels("pass", "pass", "pass"))
+    )
+    hung = thread.is_alive()
+    if hung:
+        _unblock(target)
+        thread.join(timeout=FIFO_TIMEOUT)
+
+    assert not hung, "the save blocked on the FIFO instead of refusing it"
+    assert len(outcome) == 1 and isinstance(outcome[0], LabelFileError), outcome
+    assert str(outcome[0]).startswith("label-01.json:")
+    assert stat.S_ISFIFO(os.lstat(target).st_mode)
+    assert _temp_files(folder) == []
+
+
+def test_save_lock_is_free_after_a_fifo_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json"])
+    target = folder / "label-01.json"
+    real_file_path = label_files.file_path
+
+    def swap_for_fifo(where: Path, file_id: str) -> Path:
+        path = real_file_path(where, file_id)
+        if path == target:
+            path.unlink()
+            os.mkfifo(path)
+        return path
+
+    monkeypatch.setattr(label_files, "file_path", swap_for_fifo)
+    first, _ = _run_with_timeout(
+        lambda: save_labels(folder, "label-01", _labels("pass", "pass", "pass"))
+    )
+    first_hung = first.is_alive()
+    labels = _labels("fail", "", "pass")
+    second, outcome = _run_with_timeout(lambda: save_labels(folder, "label-02", labels))
+    second_hung = second.is_alive()
+    if first_hung or second_hung:
+        _unblock(target)
+        first.join(timeout=FIFO_TIMEOUT)
+        second.join(timeout=FIFO_TIMEOUT)
+
+    assert not first_hung, "the save blocked on the FIFO and kept the save lock"
+    assert not second_hung, "a save of another file waited on the lock"
+    assert len(outcome) == 1 and isinstance(outcome[0], dict), outcome
+    assert json.loads((folder / "label-02.json").read_bytes())["labels"] == labels
+
+
+# Re-review: the mode is taken from the opened file, not looked up again by path
+
+
+def test_save_takes_the_mode_from_the_opened_file_not_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    target = folder / "label-01.json"
+    os.chmod(target, 0o604)
+    real_file_path = label_files.file_path
+    real_stat = Path.stat
+    checked: list[bool] = []
+
+    def checked_file_path(where: Path, file_id: str) -> Path:
+        path = real_file_path(where, file_id)
+        checked.append(True)
+        return path
+
+    def guarded_stat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        # After file_path() has checked the name, the target is only ever used through
+        # the descriptor that was opened; a second lookup by path could meet a swapped file.
+        if checked and os.path.abspath(self) == os.path.abspath(target):
+            raise AssertionError("Path.stat was called on the label file during the save")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(label_files, "file_path", checked_file_path)
+    monkeypatch.setattr(Path, "stat", guarded_stat)
+    labels = _labels("pass", "fail", "")
+    save_labels(folder, "label-01", labels)
+    monkeypatch.undo()
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o604
+    assert json.loads(target.read_bytes())["labels"] == labels
+
+
+# Re-review: an OS without O_NOFOLLOW or O_NONBLOCK (Windows) can still read and save
+
+
+def _without_posix_open_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Removed from the os module itself, which label_files uses, as on Windows. A builder
+    # that keeps the flag in a module constant `_NOFOLLOW` gets it zeroed the same way.
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    monkeypatch.delattr(os, "O_NONBLOCK", raising=False)
+    monkeypatch.setattr(label_files, "_NOFOLLOW", 0, raising=False)
+    monkeypatch.setattr(label_files, "_NONBLOCK", 0, raising=False)
+
+
+def test_load_works_without_o_nofollow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    expected = json.loads((folder / "label-01.json").read_bytes())
+    _without_posix_open_flags(monkeypatch)
+
+    data = load(folder / "label-01.json")
+    monkeypatch.undo()
+
+    assert data == expected
+
+
+def test_save_works_without_o_nofollow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    labels = _labels("pass", "", "fail")
+    _without_posix_open_flags(monkeypatch)
+
+    save_labels(folder, "label-01", labels)
+    monkeypatch.undo()
+
+    assert json.loads((folder / "label-01.json").read_bytes())["labels"] == labels

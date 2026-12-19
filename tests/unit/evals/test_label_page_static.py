@@ -223,3 +223,14 @@ def test_script_sends_if_match_when_saving() -> None:
     script = _read("app.js")
 
     assert re.search(r"""["']If-Match["']""", script, re.IGNORECASE)
+
+
+# Re-review: a save that was written but not synced, and reloading after a stale save
+
+
+def test_script_handles_a_save_that_was_written_but_not_synced() -> None:
+    assert re.search(r"""["']not_synced["']""", _read("app.js"))
+
+
+def test_script_warns_that_reloading_discards_the_choices_shown() -> None:
+    assert "discard the choices shown" in _read("app.js")
