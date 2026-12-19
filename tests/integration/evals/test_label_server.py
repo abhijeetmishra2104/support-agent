@@ -15,8 +15,10 @@ integration test uses.
 
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
+import re
 import shutil
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -972,3 +974,220 @@ def test_server_with_a_broken_prompt_fails_at_startup(
     with pytest.raises(ValueError, match=r"accuracy\.md"):
         server = label.make_server(0, labelling)
         server.server_close()
+
+
+# Review fixes: absurd lengths, symlinks, odd file names, deep nesting and file versions
+
+
+def test_content_length_of_five_thousand_digits_is_refused_as_too_large(
+    running: Running,
+) -> None:
+    before = _file_bytes(running)
+
+    reply = put(
+        running,
+        "label-01",
+        body=b"",
+        content_length=False,
+        headers=[("Content-Length", "9" * 5000)],
+    )
+
+    _error(reply, 413, "payload_too_large")
+    assert _file_bytes(running) == before
+    assert get(running, "/api/files").status == 200
+
+
+@pytest.mark.parametrize("width", [8, 12, 40])
+def test_content_length_longer_than_seven_digits_is_refused_as_too_large(
+    running: Running, width: int
+) -> None:
+    before = _file_bytes(running)
+    body = _labels_body()
+
+    # A small number padded with zeros, and the body really sent: only the length of the
+    # digit string decides.
+    reply = put(
+        running,
+        "label-01",
+        body=body,
+        content_length=False,
+        headers=[("Content-Length", str(len(body)).zfill(width))],
+    )
+
+    _error(reply, 413, "payload_too_large")
+    assert _file_bytes(running) == before
+
+
+SYMLINK_ID = "label-09"
+
+
+@pytest.fixture
+def with_symlink(
+    serve: Callable[[Path], Running], labelling: Path, tmp_path: Path
+) -> tuple[Running, Path]:
+    """label-09.json in the folder is a link to a correctly shaped file outside it."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / f"{SYMLINK_ID}.json"
+    shutil.copyfile(REAL_DIR / f"{SYMLINK_ID}.json", target)
+    _labelled(target, {name: "pass" for name in JUDGE_NAMES})
+    (labelling / f"{SYMLINK_ID}.json").symlink_to(target)
+    return serve(labelling), target
+
+
+def test_symlinked_file_is_not_listed(with_symlink: tuple[Running, Path]) -> None:
+    run, _ = with_symlink
+
+    listing = get(run, "/api/files").json()
+
+    assert SYMLINK_ID not in [item["id"] for item in listing["files"]]
+    assert listing["labelled"] == 0
+
+
+def test_symlinked_file_cannot_be_opened(with_symlink: tuple[Running, Path]) -> None:
+    run, _ = with_symlink
+
+    _error(get(run, f"/api/files/{SYMLINK_ID}"), 404, "not_found")
+
+
+def test_symlinked_file_cannot_be_saved_through(with_symlink: tuple[Running, Path]) -> None:
+    run, target = with_symlink
+    before = target.read_bytes()
+
+    _error(put(run, SYMLINK_ID), 404, "not_found")
+
+    assert target.read_bytes() == before
+    assert (run.folder / f"{SYMLINK_ID}.json").is_symlink()
+
+
+def test_file_named_with_non_ascii_digits_is_not_listed(
+    serve: Callable[[Path], Running], labelling: Path
+) -> None:
+    odd_id = "label-\u0661\u0662"  # Arabic-Indic digits for 12
+    data = json.loads((REAL_DIR / "label-12.json").read_bytes())
+    data["id"] = odd_id
+    (labelling / f"{odd_id}.json").write_bytes(_standard(data))
+    run = serve(labelling)
+
+    listing = get(run, "/api/files").json()
+
+    assert odd_id not in [item["id"] for item in listing["files"]]
+    assert len(listing["files"]) == 4
+
+
+@pytest.fixture
+def with_deep_nesting(serve: Callable[[Path], Running], labelling: Path) -> Running:
+    depth = 100_000
+    (labelling / "label-07.json").write_bytes(
+        ('{"id": "label-07", "transcript": ' + "[" * depth + "]" * depth + "}\n").encode()
+    )
+    return serve(labelling)
+
+
+def test_deeply_nested_file_does_not_break_the_list(with_deep_nesting: Running) -> None:
+    reply = get(with_deep_nesting, "/api/files")
+
+    assert reply.status == 200, reply.text
+    items = {item["id"]: item for item in reply.json()["files"]}
+    assert items["label-07"]["labelled"] == 0
+    assert items["label-07"]["error"].startswith("label-07.json:")
+    assert "nested too deeply" in items["label-07"]["error"]
+    assert all(items[i]["error"] is None for i in ("label-01", "label-02", "label-12", HTML_FILE))
+
+
+def test_deeply_nested_file_cannot_be_opened(with_deep_nesting: Running) -> None:
+    _error(get(with_deep_nesting, "/api/files/label-07"), 409, "malformed_file")
+    assert get(with_deep_nesting, "/api/files/label-01").status == 200
+
+
+def test_deeply_nested_file_cannot_be_saved(with_deep_nesting: Running) -> None:
+    path = with_deep_nesting.folder / "label-07.json"
+    before = path.read_bytes()
+
+    _error(put(with_deep_nesting, "label-07"), 409, "malformed_file")
+
+    assert path.read_bytes() == before
+
+
+ETAG = re.compile(r'"[0-9a-f]{64}"')
+VERSION_MISMATCH = "This file changed since it was opened; reload it before saving."
+
+
+def _etag_of(path: Path) -> str:
+    return '"' + hashlib.sha256(path.read_bytes()).hexdigest() + '"'
+
+
+def test_opening_a_file_gives_its_version_as_an_etag(running: Running) -> None:
+    for file_id in ("label-01", "label-12", HTML_FILE):
+        reply = get(running, f"/api/files/{file_id}")
+
+        etag = reply.header("ETag")
+        assert etag is not None, file_id
+        assert ETAG.fullmatch(etag), etag
+        assert etag == _etag_of(running.folder / f"{file_id}.json")
+        assert set(reply.json()) == {
+            "id",
+            "session_customer_id",
+            "store_facts",
+            "transcript",
+            "labels",
+        }
+
+
+def test_save_with_the_current_etag_succeeds_and_gives_the_new_one(running: Running) -> None:
+    opened = get(running, "/api/files/label-01").header("ETag")
+    assert opened is not None
+
+    reply = put(running, "label-01", headers=[("If-Match", opened)])
+
+    assert reply.status == 200, reply.text
+    assert set(reply.json()) == {"id", "labels", "labelled"}
+    new = reply.header("ETag")
+    assert new is not None
+    assert new != opened
+    assert new == _etag_of(running.folder / "label-01.json")
+    assert get(running, "/api/files/label-01").header("ETag") == new
+
+
+def test_save_with_a_stale_etag_is_refused_and_nothing_is_written(running: Running) -> None:
+    opened = get(running, "/api/files/label-01").header("ETag")
+    assert opened is not None
+    assert put(running, "label-01", body=_labels_body("pass", "pass", "pass")).status == 200
+    before = _file_bytes(running)
+
+    reply = put(
+        running,
+        "label-01",
+        body=_labels_body("fail", "fail", "fail"),
+        headers=[("If-Match", opened)],
+    )
+
+    body = _error(reply, 412, "version_mismatch")
+    assert body["message"] == VERSION_MISMATCH
+    assert _file_bytes(running) == before
+
+
+def test_save_with_a_made_up_etag_is_refused(running: Running) -> None:
+    before = _file_bytes(running)
+
+    reply = put(running, "label-01", headers=[("If-Match", '"' + "0" * 64 + '"')])
+
+    _error(reply, 412, "version_mismatch")
+    assert _file_bytes(running) == before
+
+
+def test_second_save_with_the_first_save_etag_succeeds(running: Running) -> None:
+    opened = get(running, "/api/files/label-02").header("ETag")
+    assert opened is not None
+    first = put(
+        running, "label-02", body=_labels_body("pass", "", ""), headers=[("If-Match", opened)]
+    )
+    saved = first.header("ETag")
+    assert saved is not None
+
+    second = put(
+        running, "label-02", body=_labels_body("pass", "fail", ""), headers=[("If-Match", saved)]
+    )
+
+    assert second.status == 200, second.text
+    assert second.json()["labelled"] == 2
