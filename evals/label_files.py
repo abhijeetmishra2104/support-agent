@@ -446,8 +446,12 @@ def _write_atomically(path: Path, payload: bytes, mode: int) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        # mkstemp creates the file as 0600; keep the permissions the label file had.
-        os.chmod(temp, mode)
+            # mkstemp creates the file as 0600; keep the permissions the label file had.
+            # Set through the descriptor: a path call would follow a link put in its place.
+            if os.chmod in os.supports_fd:
+                os.fchmod(handle.fileno(), mode)
+        if os.chmod not in os.supports_fd:  # Windows: no fchmod
+            os.chmod(temp, mode)
         os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
