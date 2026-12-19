@@ -11,6 +11,9 @@ only read, and every save goes to a copy under `tmp_path`.
 
 from __future__ import annotations
 
+import builtins
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -917,3 +920,283 @@ def test_concurrent_saves_leave_one_complete_payload(tmp_path: Path) -> None:
     assert serialise(data) == raw
     assert data["labels"] in (first, second)
     assert _temp_files(folder) == []
+
+
+# Review fixes: symlinks, odd file names, deep nesting, missing prompts, versions and
+# durable, single-read saves
+
+
+def _outside_label_file(tmp_path: Path, file_id: str, labels: Labels) -> Path:
+    """A correctly shaped label file outside the labelling folder."""
+    outside = tmp_path / "outside"
+    outside.mkdir(exist_ok=True)
+    data = json.loads((REAL_DIR / f"{file_id}.json").read_bytes())
+    data["labels"] = {name: dict(entry) for name, entry in labels.items()}
+    target = outside / f"{file_id}.json"
+    target.write_bytes(_standard(data))
+    return target
+
+
+def _folder_with_symlink(tmp_path: Path) -> tuple[Path, Path]:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json", "label-03.json"])
+    target = _outside_label_file(tmp_path, "label-05", _labels("pass", "pass", "pass"))
+    (folder / "label-05.json").symlink_to(target)
+    return folder, target
+
+
+def test_symlinked_label_file_is_not_listed(tmp_path: Path) -> None:
+    folder, _ = _folder_with_symlink(tmp_path)
+
+    assert [s.id for s in statuses(folder)] == ["label-01", "label-02", "label-03"]
+
+
+def test_symlinked_label_file_cannot_be_named(tmp_path: Path) -> None:
+    folder, _ = _folder_with_symlink(tmp_path)
+
+    with pytest.raises(UnknownFile):
+        file_path(folder, "label-05")
+
+
+def test_symlinked_label_file_is_never_written_through(tmp_path: Path) -> None:
+    folder, target = _folder_with_symlink(tmp_path)
+    before = target.read_bytes()
+
+    with pytest.raises(UnknownFile):
+        save_labels(folder, "label-05", _labels("fail", "fail", "fail"))
+
+    assert target.read_bytes() == before
+    assert (folder / "label-05.json").is_symlink()
+
+
+def test_symlinked_label_file_is_not_counted(tmp_path: Path) -> None:
+    folder, _ = _folder_with_symlink(tmp_path)
+
+    result = count_labelled(folder)
+
+    assert result.files_found == 3
+    assert result.labelled == 0
+    assert result.per_judge == {name: 0 for name in JUDGE_NAMES}
+
+
+ARABIC_INDIC_ID = "label-\u0661\u0662"  # "label-" and the Arabic-Indic digits for 12
+
+
+def _folder_with_arabic_indic_digits(tmp_path: Path) -> Path:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json"])
+    data = json.loads((REAL_DIR / "label-12.json").read_bytes())
+    data["id"] = ARABIC_INDIC_ID
+    data["labels"] = {name: {"label": "pass"} for name in JUDGE_NAMES}
+    _write(folder, f"{ARABIC_INDIC_ID}.json", _standard(data))
+    return folder
+
+
+def test_file_id_with_non_ascii_digits_is_not_listed(tmp_path: Path) -> None:
+    folder = _folder_with_arabic_indic_digits(tmp_path)
+
+    assert [s.id for s in statuses(folder)] == ["label-01", "label-02"]
+
+
+def test_file_id_with_non_ascii_digits_is_not_counted(tmp_path: Path) -> None:
+    folder = _folder_with_arabic_indic_digits(tmp_path)
+
+    result = count_labelled(folder)
+
+    assert result.files_found == 2
+    assert result.labelled == 0
+
+
+def test_file_id_with_non_ascii_digits_cannot_be_named(tmp_path: Path) -> None:
+    folder = _folder_with_arabic_indic_digits(tmp_path)
+
+    with pytest.raises(UnknownFile):
+        file_path(folder, ARABIC_INDIC_ID)
+
+
+DEPTH = 100_000
+
+
+def _deeply_nested(file_id: str) -> bytes:
+    """Valid JSON whose transcript is nested far deeper than the parser can follow."""
+    return ('{"id": "' + file_id + '", "transcript": ' + "[" * DEPTH + "]" * DEPTH + "}\n").encode()
+
+
+def _folder_with_deep_nesting(tmp_path: Path) -> Path:
+    folder = _copy_real(tmp_path, ["label-01.json", "label-02.json"])
+    _set_labels(folder / "label-02.json", _labels("pass", "", ""))
+    _write(folder, "label-07.json", _deeply_nested("label-07"))
+    return folder
+
+
+def test_deeply_nested_file_is_listed_as_malformed(tmp_path: Path) -> None:
+    items = {s.id: s for s in statuses(_folder_with_deep_nesting(tmp_path))}
+
+    nested = items["label-07"]
+    assert nested.labelled == 0
+    assert nested.error is not None
+    assert nested.error.startswith("label-07.json:")
+    assert "nested too deeply" in nested.error
+
+
+def test_deeply_nested_file_leaves_the_others_listed(tmp_path: Path) -> None:
+    items = statuses(_folder_with_deep_nesting(tmp_path))
+
+    assert [s.id for s in items] == ["label-01", "label-02", "label-07"]
+    assert {s.id: (s.labelled, s.error) for s in items if s.id != "label-07"} == {
+        "label-01": (0, None),
+        "label-02": (1, None),
+    }
+
+
+def test_deeply_nested_file_is_counted_as_an_error(tmp_path: Path) -> None:
+    result = count_labelled(_folder_with_deep_nesting(tmp_path))
+
+    assert result.labelled == 1
+    assert any(e.startswith("label-07.json:") and "nested too deeply" in e for e in result.errors)
+
+
+def _missing(path: Path) -> None:
+    path.unlink()
+
+
+def _a_folder(path: Path) -> None:
+    path.unlink()
+    path.mkdir()
+
+
+def _not_utf8(path: Path) -> None:
+    path.write_bytes(b"Promises: did the agent \xff\xfe avoid promising outcomes?\n")
+
+
+@pytest.mark.parametrize("spoil", [_missing, _a_folder, _not_utf8])
+def test_prompt_that_cannot_be_read_is_refused_naming_the_file(
+    tmp_path: Path, spoil: Callable[[Path], None]
+) -> None:
+    folder = _copy_prompts(tmp_path)
+    spoil(folder / "promises.md")
+
+    with pytest.raises(ValueError) as error:
+        questions(folder)
+
+    assert "promises.md" in str(error.value)
+
+
+def test_file_version_is_the_sha256_of_the_raw_bytes() -> None:
+    raw = (REAL_DIR / "label-01.json").read_bytes()
+
+    version = label_files.file_version(raw)
+
+    assert version == hashlib.sha256(raw).hexdigest()
+    assert len(version) == 64
+    assert set(version) <= set("0123456789abcdef")
+
+
+def test_file_version_changes_when_the_bytes_change() -> None:
+    raw = (REAL_DIR / "label-01.json").read_bytes()
+
+    assert label_files.file_version(raw) != label_files.file_version(raw + b" ")
+
+
+def test_save_with_the_current_version_writes_the_labels(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    path = folder / "label-01.json"
+    labels = _labels("pass", "fail", "pass")
+
+    save_labels(
+        folder, "label-01", labels, expected_version=label_files.file_version(path.read_bytes())
+    )
+
+    assert json.loads(path.read_bytes())["labels"] == labels
+
+
+def test_save_with_a_stale_version_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    path = folder / "label-01.json"
+    opened = label_files.file_version(path.read_bytes())
+    save_labels(folder, "label-01", _labels("pass", "", ""))
+    before = _snapshot(folder)
+
+    with pytest.raises(label_files.VersionMismatch):
+        save_labels(folder, "label-01", _labels("fail", "fail", "fail"), expected_version=opened)
+
+    assert _snapshot(folder) == before
+    assert _temp_files(folder) == []
+
+
+def test_save_with_a_made_up_version_is_refused(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    before = _snapshot(folder)
+
+    with pytest.raises(label_files.VersionMismatch):
+        save_labels(folder, "label-01", _labels("pass", "pass", "pass"), expected_version="0" * 64)
+
+    assert _snapshot(folder) == before
+
+
+def test_version_mismatch_is_not_a_label_file_error() -> None:
+    # The server answers it with its own reply (412), not as a malformed file (409).
+    assert issubclass(label_files.VersionMismatch, Exception)
+    assert not issubclass(label_files.VersionMismatch, LabelFileError)
+
+
+def test_save_without_a_version_still_writes(tmp_path: Path) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    labels = _labels("fail", "", "pass")
+
+    save_labels(folder, "label-01", labels, expected_version=None)
+
+    assert json.loads((folder / "label-01.json").read_bytes())["labels"] == labels
+
+
+def test_save_syncs_the_file_and_then_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    real_fsync = os.fsync
+    synced: list[tuple[bool, int]] = []
+
+    def record(fd: int) -> None:
+        info = os.fstat(fd)
+        synced.append((stat.S_ISDIR(info.st_mode), info.st_ino))
+        real_fsync(fd)
+
+    monkeypatch.setattr(label_files.os, "fsync", record)
+    save_labels(folder, "label-01", _labels("pass", "fail", "pass"))
+    monkeypatch.undo()
+
+    assert len(synced) >= 2
+    assert synced[0][0] is False
+    assert synced[1] == (True, folder.stat().st_ino)
+
+
+def _target_reads(target: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every open of `target` for reading, whether through pathlib or the built-in open.
+
+    Path.read_bytes and Path.read_text go through io.open, and open() is the built-in, so
+    one counter on both sees each read exactly once.
+    """
+    reads: list[str] = []
+    real_open = io.open
+    wanted = target.resolve()
+
+    def counting_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if (
+            isinstance(file, (str, os.PathLike))
+            and Path(file).resolve() == wanted
+            and not set(mode) & set("wax+")
+        ):
+            reads.append(mode)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", counting_open)
+    monkeypatch.setattr(builtins, "open", counting_open)
+    return reads
+
+
+def test_save_reads_the_file_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _copy_real(tmp_path, ["label-01.json"])
+    reads = _target_reads(folder / "label-01.json", monkeypatch)
+
+    save_labels(folder, "label-01", _labels("pass", "fail", ""))
+    monkeypatch.undo()
+
+    assert len(reads) == 1, reads
