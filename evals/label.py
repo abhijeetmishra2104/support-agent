@@ -1,4 +1,4 @@
-"""The judge labelling page: `python -m evals.label`.
+"""The judge labelling page: `python -m evals.label [--port N] [--check]`.
 
 A small local server for the owner to hand-label the 20 transcripts in
 `evals/judges/labelling/`. It serves three static files from `evals/labelling_page/` and
@@ -9,11 +9,17 @@ The server listens on 127.0.0.1 only. Because a page on any other site could sti
 requests to it, it also refuses a Host header that is not its own address (DNS
 rebinding) and a save whose Origin is not its own page (cross-site requests), and it
 never sends a CORS header.
+
+`--check` starts no server: it prints how many of the 60 questions are labelled and exits
+0 only when every one is, which is when `python -m evals.validate_judges` can run.
 """
 
+import argparse
+import errno
 import json
 import re
-from collections.abc import Mapping
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,12 +30,14 @@ from urllib.parse import urlsplit
 from evals.judges.judge import JUDGE_NAMES
 from evals.label_files import (
     DEFAULT_LABELLING_DIR,
+    EXPECTED_FILES,
     LABELLED_VALUES,
     TOTAL_QUESTIONS,
     FileStatus,
     InvalidLabels,
     LabelFileError,
     UnknownFile,
+    count_labelled,
     file_path,
     first_unlabelled,
     labels_view,
@@ -308,3 +316,74 @@ def _next_file(items: list[FileStatus]) -> str | None:
 
 def make_server(port: int, folder: Path) -> LabelServer:
     return LabelServer(port, folder)
+
+
+# The command line
+
+
+def check(folder: Path) -> int:
+    """Print what is labelled; 0 when all 60 questions in all 20 files are."""
+    result = count_labelled(folder)
+    for error in result.errors:
+        print(error)
+    for name in JUDGE_NAMES:
+        print(f"{name}: {result.per_judge[name]} of {EXPECTED_FILES} labelled")
+    total = f"Labelled {result.labelled} of {TOTAL_QUESTIONS} questions."
+    if result.complete:
+        total += " Run python -m evals.validate_judges next."
+    print(total)
+    return 0 if result.complete else 1
+
+
+def _port(value: str) -> int:
+    # Digits only: int() would also take "+80", " 80" or "8_0".
+    if DIGITS.fullmatch(value) is None or not 1 <= int(value) <= 65535:
+        raise argparse.ArgumentTypeError("must be a whole number from 1 to 65535")
+    return int(value)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m evals.label",
+        description="Hand-label the judge transcripts on a local page at 127.0.0.1.",
+    )
+    parser.add_argument("--port", type=_port, default=DEFAULT_PORT, help=f"default {DEFAULT_PORT}")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="print how many questions are labelled and exit 0 only when all are",
+    )
+    return parser
+
+
+def _serve(port: int, folder: Path) -> int:
+    try:
+        server = make_server(port, folder)
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            print(f"Port {port} is in use; choose another with --port.", file=sys.stderr)
+        else:
+            print(f"Cannot listen on port {port}: {error.strerror}", file=sys.stderr)
+        return 2
+    except ValueError as error:  # a judge prompt without its question line
+        print(f"Cannot start: {error}", file=sys.stderr)
+        return 2
+    print(f"Labelling page: http://{HOST}:{server.port}/ (Ctrl+C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.check:
+        return check(LABELLING_DIR)
+    return _serve(args.port, LABELLING_DIR)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
