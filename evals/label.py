@@ -38,14 +38,17 @@ from evals.label_files import (
     InvalidLabels,
     LabelFileError,
     UnknownFile,
+    VersionMismatch,
     count_labelled,
     file_path,
+    file_version,
     first_unlabelled,
     labels_view,
-    load,
+    load_with_version,
     parse_labels,
     questions,
     save_labels,
+    serialise,
     statuses,
 )
 
@@ -80,9 +83,11 @@ SECURITY_HEADERS: Final = (
 FILE_ROUTE: Final = re.compile(r"/api/files/([^/]+)")
 SAVE_ROUTE: Final = re.compile(r"/api/files/([^/]+)/labels")
 DIGITS: Final = re.compile(r"[0-9]+")
+STRONG_ETAG: Final = re.compile(r'"([0-9a-f]{64})"')
 
 NOT_FOUND: Final = "No label file has that name."
 SAVE_FAILED: Final = "The file could not be written; it is unchanged."
+VERSION_MISMATCH: Final = "This file changed since it was opened; reload it before saving."
 NOT_SYNCED: Final = "The labels may not have reached the disk; save again."
 
 
@@ -255,7 +260,7 @@ class LabelHandler(BaseHTTPRequestHandler):
 
     def _send_file(self, file_id: str) -> None:
         try:
-            data = load(file_path(self.server.folder, file_id))
+            data, version = load_with_version(file_path(self.server.folder, file_id))
         except UnknownFile:
             self._not_found()
             return
@@ -264,7 +269,7 @@ class LabelHandler(BaseHTTPRequestHandler):
             return
         fields = ("id", "session_customer_id", "store_facts", "transcript")
         view = {key: data[key] for key in fields} | {"labels": labels_view(data)}
-        self._send_json(HTTPStatus.OK, view)
+        self._send_json(HTTPStatus.OK, view, etag=version)
 
     def _save(self, file_id: str, body: object) -> None:
         try:
@@ -273,9 +278,12 @@ class LabelHandler(BaseHTTPRequestHandler):
             self._send_error(HTTPStatus.UNPROCESSABLE_ENTITY, "invalid_labels", str(error))
             return
         try:
-            data = save_labels(self.server.folder, file_id, labels)
+            data = save_labels(self.server.folder, file_id, labels, self._expected_version())
         except UnknownFile:
             self._not_found()
+            return
+        except VersionMismatch:
+            self._send_error(HTTPStatus.PRECONDITION_FAILED, "version_mismatch", VERSION_MISMATCH)
             return
         except LabelFileError as error:
             self._send_error(HTTPStatus.CONFLICT, "malformed_file", str(error))
@@ -289,7 +297,18 @@ class LabelHandler(BaseHTTPRequestHandler):
             return
         labelled = sum(data["labels"][name]["label"] in LABELLED_VALUES for name in JUDGE_NAMES)
         reply = {"id": file_id, "labels": labels_view(data), "labelled": labelled}
-        self._send_json(HTTPStatus.OK, reply)
+        # save_labels wrote exactly serialise(data), so this is the new file's version.
+        self._send_json(HTTPStatus.OK, reply, etag=file_version(serialise(data)))
+
+    def _expected_version(self) -> str | None:
+        """The version named by If-Match, which is optional: None when absent or "*".
+        Anything but one strong ETag of this server's form can match no file, so it gives
+        a value that never equals a version and the save is refused rather than forced."""
+        values = self.headers.get_all("If-Match") or []
+        if not values or (len(values) == 1 and values[0].strip() == "*"):
+            return None
+        match = STRONG_ETAG.fullmatch(values[0].strip()) if len(values) == 1 else None
+        return match.group(1) if match else ""
 
     # Replies
 
@@ -305,14 +324,20 @@ class LabelHandler(BaseHTTPRequestHandler):
     def _send_error(self, status: HTTPStatus, code: str, message: str) -> None:
         self._send_json(status, {"code": code, "message": message})
 
-    def _send_json(self, status: HTTPStatus, body: Mapping[str, Any]) -> None:
+    def _send_json(
+        self, status: HTTPStatus, body: Mapping[str, Any], etag: str | None = None
+    ) -> None:
         # ASCII escapes: a lone surrogate in a file still gives a reply the browser parses.
-        self._send(status, json.dumps(body).encode("ascii"), JSON_TYPE)
+        self._send(status, json.dumps(body).encode("ascii"), JSON_TYPE, etag)
 
-    def _send(self, status: HTTPStatus, payload: bytes, content_type: str) -> None:
+    def _send(
+        self, status: HTTPStatus, payload: bytes, content_type: str, etag: str | None = None
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
+        if etag is not None:
+            self.send_header("ETag", f'"{etag}"')
         self.end_headers()
         self.wfile.write(payload)
 

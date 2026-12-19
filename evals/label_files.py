@@ -15,6 +15,7 @@ were a message from this tool.
 """
 
 import contextlib
+import hashlib
 import json
 import os as os  # re-exported: tests patch label_files.os.replace and os.fsync
 import re
@@ -55,6 +56,11 @@ class InvalidLabels(ValueError):  # noqa: N818 (the plan fixes the name)
 
 class UnknownFile(LookupError):  # noqa: N818 (the plan fixes the name)
     """No label file has that id."""
+
+
+class VersionMismatch(Exception):  # noqa: N818 (named for what happened, like UnknownFile)
+    """The file changed after the page opened it. Not a LabelFileError: the file is fine,
+    the page's copy of it is out of date."""
 
 
 class FolderSyncError(OSError):
@@ -135,6 +141,11 @@ def serialise(data: Mapping[str, Any]) -> bytes:
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def file_version(raw: bytes) -> str:
+    """The version of a file's exact bytes (hex SHA-256), sent to the page as an ETag."""
+    return hashlib.sha256(raw).hexdigest()
+
+
 def file_path(folder: Path, file_id: str) -> Path:
     """The path of an existing label file. Only an exact id such as "label-07" names a
     file, and only a plain file in the folder (not a symbolic link), so no request can
@@ -155,6 +166,12 @@ def _is_plain_file(path: Path) -> bool:
 def load(path: Path) -> dict[str, Any]:
     """The file's content, after checking its shape. LabelFileError on any failure."""
     return _checked(path, _read_bytes(path))
+
+
+def load_with_version(path: Path) -> tuple[dict[str, Any], str]:
+    """Like load(), with the file_version() of the same bytes that were checked."""
+    raw = _read_bytes(path)
+    return _checked(path, raw), file_version(raw)
 
 
 def _checked(path: Path, raw: bytes) -> dict[str, Any]:
@@ -359,8 +376,15 @@ def _encodable(text: str) -> bool:
 _SAVE_LOCK: Final = threading.Lock()
 
 
-def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
-    """Replace the file's `labels` and write it atomically; returns the saved content.
+def save_labels(
+    folder: Path, file_id: str, labels: Labels, expected_version: str | None = None
+) -> dict[str, Any]:
+    """Replace the file's `labels` and write it atomically; returns the saved content,
+    which is written as serialise() of it.
+
+    With `expected_version`, the save goes ahead only if the file's file_version() is
+    still that; otherwise VersionMismatch and nothing is written. This stops a page left
+    open on an old copy from overwriting labels saved since (another tab, an editor).
 
     UnknownFile for an id that names no label file, LabelFileError for a malformed file or
     one not in the standard format, OSError when the write fails (the old file is then
@@ -370,6 +394,8 @@ def save_labels(folder: Path, file_id: str, labels: Labels) -> dict[str, Any]:
     with _SAVE_LOCK:
         # One read: the bytes checked against the format are the bytes parsed.
         raw = _read_bytes(path)
+        if expected_version is not None and file_version(raw) != expected_version:
+            raise VersionMismatch(path.name)
         data = _checked(path, raw)
         if not _is_standard(path, data, raw):
             raise LabelFileError(
