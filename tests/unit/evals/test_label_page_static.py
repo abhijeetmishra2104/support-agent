@@ -214,3 +214,12 @@ def test_script_says_when_every_file_is_labelled() -> None:
 
 def test_script_shows_what_the_judge_is_told() -> None:
     assert "What the judge is told" in _read("app.js")
+
+
+# Review fix: a save says which version of the file it was made from
+
+
+def test_script_sends_if_match_when_saving() -> None:
+    script = _read("app.js")
+
+    assert re.search(r"""["']If-Match["']""", script, re.IGNORECASE)

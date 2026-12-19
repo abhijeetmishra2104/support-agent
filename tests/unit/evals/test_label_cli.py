@@ -319,3 +319,45 @@ def test_port_already_in_use_exits_two_with_a_message(
 def test_default_folder_is_the_one_validate_judges_reads() -> None:
     assert label.LABELLING_DIR == validate_judges.LABELLING_DIR
     assert label_files.DEFAULT_LABELLING_DIR == validate_judges.LABELLING_DIR
+
+
+# Review fix: a judge prompt that cannot be read stops start-up cleanly
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_missing_prompt_stops_the_server_with_a_message(
+    folder: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in JUDGE_NAMES:
+        shutil.copyfile(
+            REPO_ROOT / "evals" / "judges" / "prompts" / f"{name}.md", prompts / f"{name}.md"
+        )
+    (prompts / "promises.md").unlink()
+    real_questions = label_files.questions
+
+    def from_broken(*_args: object, **_kwargs: object) -> Any:
+        return real_questions(prompts)
+
+    def must_not_serve(*_args: object, **_kwargs: object) -> None:
+        raise ServerStartedError("served with a prompt missing")
+
+    monkeypatch.setattr(label_files, "questions", from_broken)
+    monkeypatch.setattr(label, "questions", from_broken, raising=False)
+    monkeypatch.setattr(label.LabelServer, "serve_forever", must_not_serve)
+
+    code, output = _run(["--port", str(_free_port())], capsys)
+
+    assert code == 2
+    starts = [line for line in _lines(output) if line.startswith("Cannot start:")]
+    assert len(starts) == 1, output
+    assert "promises.md" in starts[0]
