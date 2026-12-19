@@ -88,7 +88,9 @@ STRONG_ETAG: Final = re.compile(r'"([0-9a-f]{64})"')
 NOT_FOUND: Final = "No label file has that name."
 SAVE_FAILED: Final = "The file could not be written; it is unchanged."
 VERSION_MISMATCH: Final = "This file changed since it was opened; reload it before saving."
-NOT_SYNCED: Final = "The labels may not have reached the disk; save again."
+NOT_SYNCED: Final = (
+    "The labels were written but may not be safe on disk yet; reload the file to check them."
+)
 
 
 class LabelServer(ThreadingHTTPServer):
@@ -288,8 +290,14 @@ class LabelHandler(BaseHTTPRequestHandler):
         except LabelFileError as error:
             self._send_error(HTTPStatus.CONFLICT, "malformed_file", str(error))
             return
-        except FolderSyncError:
-            self._send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "save_failed", NOT_SYNCED)
+        except FolderSyncError as error:
+            # The file did change, so this is not "save_failed": the page must not save its
+            # copy again on the old version. The ETag is the version now on disk.
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"code": "not_synced", "message": NOT_SYNCED},
+                etag=error.version,
+            )
             return
         except OSError:
             # The OS message can hold local paths; the file is unchanged either way.

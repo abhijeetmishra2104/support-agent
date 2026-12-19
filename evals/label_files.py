@@ -65,7 +65,12 @@ class VersionMismatch(Exception):  # noqa: N818 (named for what happened, like U
 
 class FolderSyncError(OSError):
     """The new file is in place but the folder could not be synced, so the rename might
-    not survive a power cut. Unlike any other failed write, the file has changed."""
+    not survive a power cut. Unlike any other failed write, the file has changed:
+    `version` is the file_version() of the bytes that were written."""
+
+    def __init__(self, errno: int | None, strerror: str | None, *, version: str) -> None:
+        super().__init__(errno, strerror)
+        self.version = version
 
 
 @dataclass(frozen=True)
@@ -438,7 +443,7 @@ def _write_atomically(path: Path, payload: bytes) -> None:
     try:
         _sync_folder(path.parent)
     except OSError as error:
-        raise FolderSyncError(error.errno, error.strerror) from None
+        raise FolderSyncError(error.errno, error.strerror, version=file_version(payload)) from None
 
 
 def _sync_folder(folder: Path) -> None:

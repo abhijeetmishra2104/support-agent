@@ -94,7 +94,8 @@
 
   // Talking to the server
 
-  // The reply body, after checking the status; a refusal throws an Error carrying it.
+  // The reply body, after checking the status; a refusal throws an Error carrying its
+  // status, the server's error code and any ETag it sent.
   async function readReply(pending) {
     return (await readVersionedReply(pending)).body;
   }
@@ -121,6 +122,8 @@
         message || "The server refused the request (" + response.status + ").",
       );
       failure.status = response.status;
+      failure.code = body && typeof body.code === "string" ? body.code : "";
+      failure.version = response.headers.get("ETag");
       throw failure;
     }
     return { body: body, version: response.headers.get("ETag") };
@@ -642,6 +645,10 @@
       message = `Saved ${reply.id}: ${reply.labelled} of ${questionCount()} labelled.`;
       setStatus(message);
     } catch (error) {
+      if (error.code === "not_synced") {
+        await notSynced(error, id);
+        return null;
+      }
       // The file on disk is unchanged; the edits stay on the page to try again.
       setStatus(`Not saved: ${error.message}${staleAdvice(error, id)}`, "error");
       setBusy(false);
@@ -665,6 +672,26 @@
     }
     state.stale = true;
     return ` Your choices are still shown: note them, click ${id} in the file list to reload it, then choose them again.`;
+  }
+
+  // 'not_synced': the labels were written but the folder could not be synced, so they
+  // might not survive a power cut. The file changed, so this is handled like a stale copy:
+  // the owner reloads it to see what is on disk, and is never told to save again.
+  async function notSynced(error, id) {
+    if (state.current === id) {
+      state.stale = true;
+      if (error.version) {
+        state.version = error.version;
+      }
+    }
+    const advice = state.current === id ? ` Click ${id} in the file list to reload it.` : "";
+    try {
+      await refreshListing();
+    } catch (refreshError) {
+      // The message below matters more than the counts; a reload refreshes them.
+    }
+    setStatus(`${error.message}${advice}`, "error");
+    setBusy(false);
   }
 
   // The first readable file after this one that still has a question to label, going
