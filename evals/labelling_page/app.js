@@ -32,6 +32,8 @@
     current: null, // the open file's id
     file: null, // the open file as the server sent it
     saved: null, // its labels as last saved
+    version: null, // the open file's ETag, sent back as If-Match so a stale copy is refused
+    stale: false, // the server refused a save because the file changed since it was opened
     draft: null, // the labels being edited
     focus: 0, // index of the focused question
     busy: false, // a save is in flight: no other file may be opened until it answers
@@ -92,7 +94,13 @@
 
   // Talking to the server
 
+  // The reply body, after checking the status; a refusal throws an Error carrying it.
   async function readReply(pending) {
+    return (await readVersionedReply(pending)).body;
+  }
+
+  // The reply body and its ETag, for the routes that send one.
+  async function readVersionedReply(pending) {
     let response;
     try {
       response = await pending;
@@ -109,9 +117,13 @@
     }
     if (!response.ok) {
       const message = body && typeof body.message === "string" ? body.message : "";
-      throw new Error(message || "The server refused the request (" + response.status + ").");
+      const failure = new Error(
+        message || "The server refused the request (" + response.status + ").",
+      );
+      failure.status = response.status;
+      throw failure;
     }
-    return body;
+    return { body: body, version: response.headers.get("ETag") };
   }
 
   function fetchListing() {
@@ -119,16 +131,20 @@
   }
 
   function fetchFile(id) {
-    return readReply(
+    return readVersionedReply(
       fetch(`/api/files/${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } }),
     );
   }
 
-  function sendLabels(id, labels) {
-    return readReply(
+  function sendLabels(id, labels, version) {
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    if (version) {
+      headers["If-Match"] = version;
+    }
+    return readVersionedReply(
       fetch(`/api/files/${encodeURIComponent(id)}/labels`, {
         method: "PUT",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        headers: headers,
         body: JSON.stringify({ labels: labels }),
       }),
     );
@@ -188,7 +204,8 @@
     button.append(el("span", "file-count", `${item.labelled} of ${total}`));
     button.disabled = state.busy;
     button.addEventListener("click", function () {
-      if (!state.busy && item.id !== state.current) {
+      // The open file can be clicked again only to reload it after a refused save.
+      if (!state.busy && (item.id !== state.current || state.stale)) {
         openFile(item.id, false);
       }
     });
@@ -223,8 +240,11 @@
     const lead = before ? `${before} ` : "";
     setStatus(`${lead}Opening ${id}…`);
     let data;
+    let version;
     try {
-      data = await fetchFile(id);
+      const reply = await fetchFile(id);
+      data = reply.body;
+      version = reply.version;
     } catch (error) {
       if (ticket === state.opening) {
         setStatus(`Could not open ${id}: ${error.message}`, "error");
@@ -237,6 +257,8 @@
     }
     state.current = data.id;
     state.file = data;
+    state.version = version;
+    state.stale = false;
     state.saved = copyLabels(data.labels);
     state.draft = copyLabels(data.labels);
     state.focus = firstOpenQuestion();
@@ -611,15 +633,17 @@
     setStatus(`Saving ${id}…`);
     let message;
     try {
-      const reply = await sendLabels(id, sent);
+      const answer = await sendLabels(id, sent, state.version);
+      const reply = answer.body;
       if (state.current === id && reply.id === id) {
+        state.version = answer.version;
         takeSaved(copyLabels(reply.labels), sent);
       }
       message = `Saved ${reply.id}: ${reply.labelled} of ${questionCount()} labelled.`;
       setStatus(message);
     } catch (error) {
       // The file on disk is unchanged; the edits stay on the page to try again.
-      setStatus(`Not saved: ${error.message}`, "error");
+      setStatus(`Not saved: ${error.message}${staleAdvice(error, id)}`, "error");
       setBusy(false);
       return null;
     }
@@ -631,6 +655,16 @@
     }
     setBusy(false);
     return message;
+  }
+
+  // After a 412 the page's copy of the file is out of date: saving again would be refused
+  // too, so the owner is told how to reload, with their choices still on screen to redo.
+  function staleAdvice(error, id) {
+    if (error.status !== 412 || state.current !== id) {
+      return "";
+    }
+    state.stale = true;
+    return ` Your choices are still shown: note them, click ${id} in the file list to reload it, then choose them again.`;
   }
 
   // The first readable file after this one that still has a question to label, going
