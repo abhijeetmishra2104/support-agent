@@ -235,7 +235,12 @@
     if (state.busy) {
       return;
     }
-    if (!force && isDirty() && !confirm("This file has unsaved labels. Leave it without saving?")) {
+    // Clicking the open file after a refused save reloads it over the choices on screen.
+    const question =
+      id === state.current && state.stale
+        ? `Reload ${id} and discard the choices shown?`
+        : "This file has unsaved labels. Leave it without saving?";
+    if (!force && isDirty() && !confirm(question)) {
       return;
     }
     state.opening += 1;
