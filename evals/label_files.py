@@ -1,0 +1,261 @@
+"""Reading, checking and saving the 20 hand-label files in `evals/judges/labelling/`.
+
+The labelling page (`python -m evals.label`) and its `--check` stand on this module. It
+reads each judge's question from the judge's own prompt file, so the owner labels against
+the same words the judge is given, checks the shape of every label file, and counts what
+has been labelled.
+
+Error messages name the file and the rule that failed, never the file's content: a label
+file holds customer text that must not leak into a terminal or an HTTP reply as if it
+were a message from this tool.
+"""
+
+import json
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from evals.judges.judge import JUDGE_NAMES, JUDGES_DIR, PROMPTS_DIR, REQUIRED_LABELS, JudgeName
+
+DEFAULT_LABELLING_DIR: Final[Path] = JUDGES_DIR / "labelling"
+FILE_GLOB: Final = "label-*.json"
+FILE_ID: Final = re.compile(r"label-\d{2}")
+LABEL_VALUES: Final = ("", "pass", "fail")
+LABELLED_VALUES: Final = ("pass", "fail")
+ENTRY_KEYS: Final = frozenset({"label", "note"})
+MAX_NOTE_LENGTH: Final = 1000
+EXPECTED_FILES: Final = REQUIRED_LABELS
+TOTAL_QUESTIONS: Final = EXPECTED_FILES * len(JUDGE_NAMES)
+
+Labels = dict[JudgeName, dict[str, str]]
+_Fail = Callable[[str], Exception]
+
+
+class LabelFileError(Exception):
+    """A label file that cannot be used. str() is '<name>.json: <why>' and never quotes
+    the file's content; a JSON error gives only its line and column."""
+
+
+class UnknownFile(LookupError):  # noqa: N818 (the plan fixes the name)
+    """No label file has that id."""
+
+
+@dataclass(frozen=True)
+class Question:
+    name: JudgeName
+    title: str
+    question: str
+    rubric: str
+
+
+@dataclass(frozen=True)
+class FileStatus:
+    id: str
+    labelled: int
+    error: str | None
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    labelled: int
+    per_judge: dict[JudgeName, int]
+    files_found: int
+    errors: list[str]
+
+    @property
+    def complete(self) -> bool:
+        return (
+            self.labelled == TOTAL_QUESTIONS
+            and self.files_found == EXPECTED_FILES
+            and not self.errors
+        )
+
+
+# Questions
+
+
+def questions(prompts_dir: Path = PROMPTS_DIR) -> list[Question]:
+    """One question per judge, in JUDGE_NAMES order, read from `<name>.md`.
+
+    The prompt's first line is "<Name>: <question>?"; the rest of the file is the rubric
+    the judge is given. A prompt whose first line has another shape is refused, so a
+    reworded prompt cannot silently show the owner a different question from the judge's.
+    """
+    return [_question(name, prompts_dir / f"{name}.md") for name in JUDGE_NAMES]
+
+
+def _question(name: JudgeName, path: Path) -> Question:
+    # The same .strip() as judge.prompt_text, so the rubric matches what the judge reads.
+    text = path.read_text(encoding="utf-8").strip()
+    first, _, rest = text.partition("\n")
+    title = name.capitalize()
+    match = re.fullmatch(rf"{re.escape(title)}: (.+\?)", first)
+    if match is None:
+        raise ValueError(f'{path.name}: the first line must be "{title}: <question>?"')
+    question = match.group(1)
+    return Question(
+        name=name,
+        title=title,
+        question=question[0].upper() + question[1:],
+        rubric=rest.strip(),
+    )
+
+
+# Reading one file
+
+
+def serialise(data: Mapping[str, Any]) -> bytes:
+    """The one format the label files are kept in: 2-space JSON, UTF-8, a final newline."""
+    return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def file_path(folder: Path, file_id: str) -> Path:
+    """The path of an existing label file. Only an exact id such as "label-07" names a
+    file, so no request can reach anything else in or beside the folder."""
+    if FILE_ID.fullmatch(file_id) is None:
+        raise UnknownFile(file_id)
+    path = folder / f"{file_id}.json"
+    if not path.is_file():
+        raise UnknownFile(file_id)
+    return path
+
+
+def load(path: Path) -> dict[str, Any]:
+    """The file's content, after checking its shape. LabelFileError on any failure."""
+    data = _parse(path, _read_bytes(path))
+    _check_shape(path, data)
+    return data
+
+
+def _read_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError:
+        raise LabelFileError(f"{path.name}: cannot be read") from None
+
+
+def _parse(path: Path, raw: bytes) -> dict[str, Any]:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise LabelFileError(f"{path.name}: not UTF-8 text") from None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as error:
+        # Only the position: the parser's message can quote the offending text.
+        raise LabelFileError(
+            f"{path.name}: not valid JSON (line {error.lineno}, column {error.colno})"
+        ) from None
+    if not isinstance(data, dict):
+        raise LabelFileError(f"{path.name}: the top level is not an object")
+    return data
+
+
+def _check_shape(path: Path, data: Mapping[str, Any]) -> None:
+    def fail(why: str) -> LabelFileError:
+        return LabelFileError(f"{path.name}: {why}")
+
+    if data.get("id") != path.stem:
+        raise fail(f'"id" is not "{path.stem}"')
+    customer = data.get("session_customer_id")
+    if not isinstance(customer, int) or isinstance(customer, bool):
+        raise fail('"session_customer_id" is not a whole number')
+    if not isinstance(data.get("store_facts"), dict):
+        raise fail('"store_facts" is not an object')
+    _check_transcript(data.get("transcript"), fail)
+    _check_file_labels(data.get("labels"), fail)
+
+
+def _check_transcript(transcript: object, fail: _Fail) -> None:
+    if not isinstance(transcript, list):
+        raise fail('"transcript" is not a list')
+    for number, turn in enumerate(transcript, start=1):
+        if not isinstance(turn, dict) or not isinstance(turn.get("kind"), str):
+            raise fail(f'transcript turn {number} has no text "kind"')
+
+
+def _check_file_labels(labels: object, fail: _Fail) -> None:
+    if not isinstance(labels, dict):
+        raise fail('"labels" is not an object')
+    if set(labels) != set(JUDGE_NAMES):
+        raise fail('"labels" must have exactly ' + ", ".join(JUDGE_NAMES))
+    for name in JUDGE_NAMES:
+        entry = labels[name]
+        if not isinstance(entry, dict) or "label" not in entry or not set(entry) <= ENTRY_KEYS:
+            raise fail(f'labels "{name}" must have "label" and at most "note"')
+        if not isinstance(entry["label"], str) or entry["label"] not in LABEL_VALUES:
+            raise fail(f'labels "{name}" must be "pass", "fail" or empty')
+        if "note" in entry and not isinstance(entry["note"], str):
+            raise fail(f'labels "{name}" has a note that is not text')
+
+
+def labels_view(data: Mapping[str, Any]) -> dict[JudgeName, dict[str, str]]:
+    """Each question's label and note, with "" for a note that is not there, so the page
+    always gets the same two fields."""
+    labels = data["labels"]
+    return {
+        name: {"label": labels[name]["label"], "note": labels[name].get("note", "")}
+        for name in JUDGE_NAMES
+    }
+
+
+def _labelled_count(data: Mapping[str, Any]) -> int:
+    return sum(data["labels"][name]["label"] in LABELLED_VALUES for name in JUDGE_NAMES)
+
+
+# The whole folder
+
+
+def _label_paths(folder: Path) -> list[Path]:
+    # Only exact ids: a stray "label-x.json" could never be opened, so it is not listed.
+    return sorted(p for p in folder.glob(FILE_GLOB) if FILE_ID.fullmatch(p.stem))
+
+
+def _try_load(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        return load(path), None
+    except LabelFileError as error:
+        return None, str(error)
+
+
+def statuses(folder: Path) -> list[FileStatus]:
+    """Every label file in order with how many of its questions are labelled. A malformed
+    file is listed with labelled=0 and the reason, so the others can still be used."""
+    items = []
+    for path in _label_paths(folder):
+        data, error = _try_load(path)
+        labelled = _labelled_count(data) if data is not None else 0
+        items.append(FileStatus(id=path.stem, labelled=labelled, error=error))
+    return items
+
+
+def first_unlabelled(items: Sequence[FileStatus]) -> str | None:
+    """The first readable file with a question still to label, or None."""
+    for item in items:
+        if item.error is None and item.labelled < len(JUDGE_NAMES):
+            return item.id
+    return None
+
+
+def count_labelled(folder: Path) -> CheckResult:
+    """What `--check` reports. A missing or malformed file counts as unlabelled."""
+    per_judge: dict[JudgeName, int] = dict.fromkeys(JUDGE_NAMES, 0)
+    errors: list[str] = []
+    paths = _label_paths(folder)
+    for path in paths:
+        data, error = _try_load(path)
+        if data is None:
+            errors.append(str(error))
+            continue
+        for name in JUDGE_NAMES:
+            per_judge[name] += data["labels"][name]["label"] in LABELLED_VALUES
+    if len(paths) != EXPECTED_FILES:
+        errors.append(f"expected {EXPECTED_FILES} label files, found {len(paths)}")
+    return CheckResult(
+        labelled=sum(per_judge.values()),
+        per_judge=per_judge,
+        files_found=len(paths),
+        errors=errors,
+    )
