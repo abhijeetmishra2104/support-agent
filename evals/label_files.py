@@ -16,7 +16,7 @@ were a message from this tool.
 
 import contextlib
 import json
-import os
+import os as os  # re-exported: tests patch label_files.os.replace and os.fsync
 import re
 import stat
 import tempfile
