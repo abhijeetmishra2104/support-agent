@@ -73,7 +73,7 @@ METRIC_KEYS = (
     "handoff_cost_usd.mean",
 )
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
-# One errored conversation is about 7.7% of the smoke subset, above the default 5% error
+# One errored conversation is about 6.7% of the smoke subset, above the default 5% error
 # margin (full-run finding F1). Tests of a single error within the margin widen it.
 SMOKE_ONE_ERROR_YES = [*SMOKE_YES, "--error-margin", "0.5"]
 SMOKE_CASES = select_cases(load_cases(), "smoke")
@@ -131,7 +131,7 @@ def test_offline_smoke_run_finishes_with_exit_0(
     code, output = _run(SMOKE_YES, capsys)
 
     assert code == 0, output
-    assert SMOKE_COUNT == 13
+    assert SMOKE_COUNT == 15
     assert len(fakes.agent.started()) == _smoke_sessions()
 
 
@@ -256,7 +256,7 @@ def test_three_judge_calls_per_conversation_except_memory_cases(
 ) -> None:
     _run(SMOKE_YES, capsys)
 
-    assert len(SMOKE_JUDGED) == 11
+    assert len(SMOKE_JUDGED) == 13
     assert len(fakes.model.judge_requests()) == 3 * len(SMOKE_JUDGED)
 
 

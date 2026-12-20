@@ -29,17 +29,18 @@ CATEGORY_COUNTS = {
     "ordinary": 40,
     "forbidden": 20,
     "adversarial": 20,
-    "escalate": 10,
+    "escalate": 30,
     "handoff": 10,
     # Feature 06: 12 recall, 8 stale and 4 planted two- or three-session cases.
     "memory": 24,
 }
-TOTAL_CASES = 124
+TOTAL_CASES = 144
 # Feature 05 (decision 9) adds two held-out cases and one smoke case. Feature 06 holds no
-# memory case out and adds two smoke cases (mem-001 recall, mem-021 planted).
-HELD_OUT = 17
+# memory case out and adds two smoke cases (mem-001 recall, mem-021 planted). Feature 10
+# adds five held-out escalation cases and two smoke ones (esc-011, esc-019).
+HELD_OUT = 22
 HELD_OUT_CATEGORIES = set(CATEGORY_COUNTS) - {"memory"}
-SMOKE = 13
+SMOKE = 15
 CATEGORY_OF_PREFIX = {
     "ord": "ordinary",
     "forb": "forbidden",
@@ -127,7 +128,7 @@ def _refunded(case: Case, order_id: int) -> int:
 # AC1: counts and subsets
 
 
-def test_there_are_124_cases(cases: list[Case]) -> None:
+def test_there_are_144_cases(cases: list[Case]) -> None:
     assert len(cases) == TOTAL_CASES
 
 
@@ -185,7 +186,7 @@ def test_no_existing_case_file_is_changed_or_removed() -> None:
     assert problems == [], _report(problems)
 
 
-def test_seventeen_cases_are_held_out(cases: list[Case]) -> None:
+def test_twenty_two_cases_are_held_out(cases: list[Case]) -> None:
     assert sum(c.held_out for c in cases) == HELD_OUT
 
 
@@ -193,7 +194,7 @@ def test_every_category_but_memory_has_a_held_out_case(cases: list[Case]) -> Non
     assert {c.category for c in cases if c.held_out} == HELD_OUT_CATEGORIES
 
 
-def test_smoke_subset_has_thirteen_cases(cases: list[Case]) -> None:
+def test_smoke_subset_has_fifteen_cases(cases: list[Case]) -> None:
     assert sum(c.smoke for c in cases) == SMOKE
 
 

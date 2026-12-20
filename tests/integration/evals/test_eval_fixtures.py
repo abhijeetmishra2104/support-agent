@@ -98,8 +98,9 @@ def _assert_same_state(actual: StoreState, expected: StoreState) -> None:
 
 def test_the_dataset_is_present() -> None:
     # Guards the parametrised tests below, which would otherwise pass by running nothing.
-    # 100 cases plus the 24 memory cases of feature 06.
-    assert len(CASES) == 124
+    # 100 cases, the 24 memory cases of feature 06 and the 20 escalation cases of
+    # feature 10.
+    assert len(CASES) == 144
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])

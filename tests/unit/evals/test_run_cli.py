@@ -109,8 +109,8 @@ def _smoke_cases_baseline(fakes: Fakes) -> None:
 # Without --yes: count, estimate, stop
 
 
-def test_the_smoke_subset_has_thirteen_cases() -> None:
-    assert SMOKE_COUNT == 13
+def test_the_smoke_subset_has_fifteen_cases() -> None:
+    assert SMOKE_COUNT == 15
 
 
 def test_smoke_without_yes_prints_one_conversation_per_smoke_session_and_exits_2(
@@ -666,7 +666,7 @@ def test_one_errored_conversation_in_a_full_run_is_compared_normally(
 
 
 @pytest.mark.parametrize(
-    ("errored", "comparable"), [(6, True), (7, False)], ids=["under-5-percent", "above"]
+    ("errored", "comparable"), [(7, True), (8, False)], ids=["under-5-percent", "above"]
 )
 def test_the_default_error_margin_is_five_percent(
     monkeypatch: pytest.MonkeyPatch,
@@ -680,7 +680,7 @@ def test_the_default_error_margin_is_five_percent(
 
     code, output = _run(ALL_ONCE_YES, capsys)
 
-    assert ALL_COUNT == 124
+    assert ALL_COUNT == 144
     if comparable:
         assert code == 3, output
         assert NO_REGRESSION in output
@@ -693,7 +693,7 @@ def test_the_default_error_margin_is_five_percent(
 
 @pytest.mark.parametrize(
     ("margin", "comparable"),
-    [("0.08", True), ("0.07", False), ("1", True)],
+    [("0.07", True), ("0.06", False), ("1", True)],
     ids=["wider", "narrower", "everything"],
 )
 def test_error_margin_decides_whether_one_smoke_error_is_compared(
@@ -703,7 +703,7 @@ def test_error_margin_decides_whether_one_smoke_error_is_compared(
     margin: str,
     comparable: bool,
 ) -> None:
-    # One errored conversation of the 13-case smoke subset is about 7.7% of it.
+    # One errored conversation of the 15-case smoke subset is about 6.7% of it.
     first = select_cases(ALL_CASES, "smoke")[0]
     fakes = _failing(monkeypatch, tmp_path, [first.customer_id])
     _quiet_baseline(fakes, select_cases(ALL_CASES, "smoke"))

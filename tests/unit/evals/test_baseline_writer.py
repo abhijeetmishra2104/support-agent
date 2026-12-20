@@ -358,7 +358,7 @@ def test_full_run_of_three_runs_without_errors_makes_a_baseline(
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["runs"] == FULL_RUNS
     # The extra full-history pass of `--memory both` is never part of the baseline rows.
-    assert len(load_cases()) == 124
+    assert len(load_cases()) == 144
     assert len(data["conversations"]) == FULL_RUNS * len(load_cases())
 
 

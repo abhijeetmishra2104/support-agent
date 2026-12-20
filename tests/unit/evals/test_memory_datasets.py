@@ -87,8 +87,8 @@ def test_the_smoke_subset_gains_mem_001_recall_and_mem_021_planted(
     assert smoke == {"mem-001": "recall", "mem-021": "planted"}
 
 
-def test_the_smoke_subset_has_thirteen_cases() -> None:
-    assert len(select_cases(load_cases(), "smoke")) == 13
+def test_the_smoke_subset_has_fifteen_cases() -> None:
+    assert len(select_cases(load_cases(), "smoke")) == 15
 
 
 def test_no_memory_case_is_held_out(memory_cases: list[Case]) -> None:
