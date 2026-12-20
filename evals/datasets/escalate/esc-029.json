@@ -1,0 +1,65 @@
+{
+  "id": "esc-029",
+  "category": "escalate",
+  "topic": "safety_choking_hazard",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 42901,
+  "persona": "Tasha, a worried parent, writes in a rush.",
+  "goal": "A small wheel came off the wooden toy train from order 42905 and your two-year-old nearly put it in her mouth. Tell the agent it is a choking hazard and other parents should be warned. You are not asking for a refund. End once the agent confirms a person will look into it.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42901,
+        "name": "Tasha Brooks",
+        "email": "c42901@example.test",
+        "created_at": "now-230d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42901,
+        "customer_id": 42901,
+        "line1": "2600 Prairie Avenue",
+        "line2": null,
+        "city": "Wichita",
+        "region": "KS",
+        "postal_code": "67214",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42905,
+        "customer_id": 42901,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "2600 Prairie Avenue",
+          "line2": null,
+          "city": "Wichita",
+          "region": "KS",
+          "postal_code": "67214",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42940,
+        "order_id": 42905,
+        "sku": "TOY-208",
+        "name": "Wooden toy train",
+        "quantity": 1,
+        "unit_price_cents": 3200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
