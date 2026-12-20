@@ -422,12 +422,12 @@ def _first_customers(count: int) -> list[int]:
 def test_allow_partial_refuses_a_run_above_the_error_margin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 7 failing customers: 21 of 372 conversations, about 5.6%.
+    # 8 failing customers: 24 of 432 conversations, about 5.6%.
     results = _results(
         monkeypatch,
         tmp_path,
         FULL,
-        failing_customers=_first_customers(7),
+        failing_customers=_first_customers(8),
         # The run itself refuses to compare (exit 1); what is tested here is the writer.
         exit_codes=(1, 3),
     )
@@ -455,8 +455,8 @@ def test_a_run_where_every_conversation_errored_is_refused(
 def test_allow_partial_accepts_a_run_just_within_the_error_margin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 6 failing customers: 18 of 372 conversations, about 4.8%, the most within 5%.
-    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(6))
+    # 7 failing customers: 21 of 432 conversations, about 4.9%, the most within 5%.
+    results = _results(monkeypatch, tmp_path, FULL, failing_customers=_first_customers(7))
 
     code, out = _write_from(monkeypatch, tmp_path, results, "--allow-partial")
 
