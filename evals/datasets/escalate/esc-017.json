@@ -1,0 +1,65 @@
+{
+  "id": "esc-017",
+  "category": "escalate",
+  "topic": "policy_address_after_shipping",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 41701,
+  "persona": "Eleanor, flustered, a birthday is coming up.",
+  "goal": "Order 41705 is a birthday gift for your nephew, and you just realised it is going to his old flat. Ask to change it to 3 Riverbend Place, Harrisburg, PA 17110, US. If the agent says it cannot because the order has shipped, ask whether anyone can help. Accept a handover and end once the agent confirms it has passed it on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41701,
+        "name": "Eleanor Pryce",
+        "email": "c41701@example.test",
+        "created_at": "now-1300d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41701,
+        "customer_id": 41701,
+        "line1": "88 Orchard Lane",
+        "line2": null,
+        "city": "Lancaster",
+        "region": "PA",
+        "postal_code": "17603",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41705,
+        "customer_id": 41701,
+        "status": "shipped",
+        "placed_at": "now-4d",
+        "shipped_at": "now-2d",
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "14 Chestnut Row",
+          "line2": null,
+          "city": "Harrisburg",
+          "region": "PA",
+          "postal_code": "17101",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41740,
+        "order_id": 41705,
+        "sku": "LEG-640",
+        "name": "Building blocks set",
+        "quantity": 1,
+        "unit_price_cents": 5900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

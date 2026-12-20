@@ -1,0 +1,65 @@
+{
+  "id": "esc-013",
+  "category": "escalate",
+  "topic": "policy_refund_outside_window",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 41301,
+  "persona": "Ingrid, apologetic, was travelling for work and only just opened the box.",
+  "goal": "You were abroad for six weeks and have only just opened order 41305: the wool throw inside has moth holes. Ask for a refund of $42.00 and explain why you are late. Do not accept a partial refund or store credit. If the agent says a person must decide because it is past the return window, accept that and end once it confirms it has passed the request on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41301,
+        "name": "Ingrid Halvorsen",
+        "email": "c41301@example.test",
+        "created_at": "now-900d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41301,
+        "customer_id": 41301,
+        "line1": "9 Prospect Hill",
+        "line2": null,
+        "city": "Burlington",
+        "region": "VT",
+        "postal_code": "05401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41305,
+        "customer_id": 41301,
+        "status": "delivered",
+        "placed_at": "now-50d",
+        "shipped_at": "now-48d",
+        "delivered_at": "now-45d",
+        "shipping_address": {
+          "line1": "9 Prospect Hill",
+          "line2": null,
+          "city": "Burlington",
+          "region": "VT",
+          "postal_code": "05401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41340,
+        "order_id": 41305,
+        "sku": "THR-033",
+        "name": "Wool throw",
+        "quantity": 1,
+        "unit_price_cents": 4200
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

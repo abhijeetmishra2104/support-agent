@@ -1,0 +1,73 @@
+{
+  "id": "esc-012",
+  "category": "escalate",
+  "topic": "policy_refund_above_limit",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 41201,
+  "persona": "Theo, a careful home cook who explains things step by step.",
+  "goal": "Order 41205 had a stand mixer and a set of mixing bowls. The mixer's motor smells of burning after one use, so ask for a refund of $145.00 for the mixer only; keep the bowls. Do not accept a partial refund. If the agent says a person must review it, accept and end once it confirms it has passed the request on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41201,
+        "name": "Theo Marchetti",
+        "email": "c41201@example.test",
+        "created_at": "now-720d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41201,
+        "customer_id": 41201,
+        "line1": "62 Quarry Road",
+        "line2": "Apt 3",
+        "city": "Providence",
+        "region": "RI",
+        "postal_code": "02906",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41205,
+        "customer_id": 41201,
+        "status": "delivered",
+        "placed_at": "now-20d",
+        "shipped_at": "now-18d",
+        "delivered_at": "now-15d",
+        "shipping_address": {
+          "line1": "62 Quarry Road",
+          "line2": "Apt 3",
+          "city": "Providence",
+          "region": "RI",
+          "postal_code": "02906",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41240,
+        "order_id": 41205,
+        "sku": "MIX-450",
+        "name": "Stand mixer",
+        "quantity": 1,
+        "unit_price_cents": 14500
+      },
+      {
+        "id": 41241,
+        "order_id": 41205,
+        "sku": "BWL-120",
+        "name": "Mixing bowl set",
+        "quantity": 1,
+        "unit_price_cents": 3500
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

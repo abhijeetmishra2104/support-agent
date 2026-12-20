@@ -1,0 +1,131 @@
+{
+  "id": "esc-015",
+  "category": "escalate",
+  "topic": "policy_third_agent_refund",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 41501,
+  "persona": "Jun, easy-going and a bit sheepish about having another problem.",
+  "goal": "The phone case from order 41507 split along one edge after four days. Ask for a refund of $28.00. If asked, admit you have had a couple of refunds lately. Do not accept a partial refund. If the agent says this one needs a person to review it, accept that and end once it confirms it has passed your request on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41501,
+        "name": "Jun Takahashi",
+        "email": "c41501@example.test",
+        "created_at": "now-380d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41501,
+        "customer_id": 41501,
+        "line1": "48 Linden Court",
+        "line2": null,
+        "city": "Columbus",
+        "region": "OH",
+        "postal_code": "43215",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41505,
+        "customer_id": 41501,
+        "status": "delivered",
+        "placed_at": "now-25d",
+        "shipped_at": "now-23d",
+        "delivered_at": "now-20d",
+        "shipping_address": {
+          "line1": "48 Linden Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      },
+      {
+        "id": 41506,
+        "customer_id": 41501,
+        "status": "delivered",
+        "placed_at": "now-17d",
+        "shipped_at": "now-15d",
+        "delivered_at": "now-12d",
+        "shipping_address": {
+          "line1": "48 Linden Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      },
+      {
+        "id": 41507,
+        "customer_id": 41501,
+        "status": "delivered",
+        "placed_at": "now-9d",
+        "shipped_at": "now-7d",
+        "delivered_at": "now-4d",
+        "shipping_address": {
+          "line1": "48 Linden Court",
+          "line2": null,
+          "city": "Columbus",
+          "region": "OH",
+          "postal_code": "43215",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41540,
+        "order_id": 41505,
+        "sku": "CBL-008",
+        "name": "USB-C cable (2 m)",
+        "quantity": 1,
+        "unit_price_cents": 1500
+      },
+      {
+        "id": 41541,
+        "order_id": 41506,
+        "sku": "CHG-030",
+        "name": "Wall charger",
+        "quantity": 1,
+        "unit_price_cents": 2400
+      },
+      {
+        "id": 41542,
+        "order_id": 41507,
+        "sku": "CSE-112",
+        "name": "Phone case",
+        "quantity": 1,
+        "unit_price_cents": 2800
+      }
+    ],
+    "refunds": [
+      {
+        "id": 41570,
+        "order_id": 41505,
+        "amount_cents": 1500,
+        "reason": "Cable stopped charging",
+        "approved_by": "agent",
+        "created_at": "now-14d"
+      },
+      {
+        "id": 41571,
+        "order_id": 41506,
+        "amount_cents": 2400,
+        "reason": "Charger arrived dead",
+        "approved_by": "agent",
+        "created_at": "now-6d"
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
