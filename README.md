@@ -1,6 +1,6 @@
 # Support agent with memory
 
-A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 124 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
+A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 144 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
 
 <!-- RECORDING PLACEHOLDER: replace this comment with a screenshot or short recording of the chat
      with the trace panel open, for example:
@@ -189,11 +189,11 @@ With the stack running as above:
 uv run --env-file .env.ollama python -m evals.run --subset smoke --yes
 ```
 
-The smoke subset is 13 conversations (11 single-session cases and 2 memory cases). On the local model it costs nothing and takes about 25 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
+The smoke subset is 15 conversations (13 single-session cases and 2 memory cases). On the local model it costs nothing and takes about 30 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
 
 An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
 
-The full suite (`--subset` left out) plays all 124 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 396 case runs, about 9 hours locally with `--parallel 2`.
+The full suite (`--subset` left out) plays all 144 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 456 case runs, about 10.5 hours locally with `--parallel 2`.
 
 On OpenAI the runner prints its estimate before spending anything; the estimate is a deliberate ceiling, and real runs cost about a fifth of it. For scale, the last full OpenAI run (300 conversations) cost $2.28. Compare an OpenAI run with the OpenAI baseline, not the local one:
 
@@ -237,7 +237,6 @@ It reports how often each judge agrees with your labels and lists every disagree
 - A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
 - Real sign-in, with the store's write routes reachable only by the agent.
 - Separate the two final-run changes (memory and the shorter prompt) to see which one moved the single-session numbers.
-- More cases where the agent should escalate, the weakest number on the local model.
 - A production web server in place of `vite preview`, and monitoring of cost and errors.
 
 ## Licence
