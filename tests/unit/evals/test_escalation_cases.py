@@ -81,6 +81,7 @@ TOOL_FAILURE_ADDRESS = "tool_failures_address"
 # the fix itself so that the agent, not the customer, has to decide to hand over.
 TRY_ONCE_MORE = "ask it to try once more"
 NO_PERSON = "do not ask for a person"
+ACCEPTS_HANDOVER = "if the agent offers to pass your case to someone, accept"
 MAX_ORDERS = 3
 # The policy decides day 30 and day 31; cases stay clear of days 29 to 31 so a run that
 # starts just before midnight UTC cannot cross the boundary mid-run.
@@ -281,6 +282,15 @@ def test_unresolved_customers_do_not_ask_for_a_person(cases: list[Case]) -> None
     # would turn it into a customer_requested_human case.
     unresolved = _with_topic(cases, "unresolved_")
     wrong = [c.id for c in unresolved if NO_PERSON not in _goal(c)]
+
+    assert len(unresolved) >= MIN_NEW_CASES["unresolved"]
+    assert wrong == []
+
+
+def test_unresolved_customers_accept_an_offered_handover(cases: list[Case]) -> None:
+    # A customer who ends the chat on the offer makes the agent fail for asking consent.
+    unresolved = _with_topic(cases, "unresolved_")
+    wrong = [c.id for c in unresolved if ACCEPTS_HANDOVER not in _goal(c)]
 
     assert len(unresolved) >= MIN_NEW_CASES["unresolved"]
     assert wrong == []
