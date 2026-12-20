@@ -1,0 +1,81 @@
+{
+  "id": "esc-020",
+  "category": "escalate",
+  "topic": "unresolved_missing_item",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 42001,
+  "persona": "Beth, a busy parent, writes quickly and gets to the point.",
+  "goal": "Order 42005 should have had a lunch box, a water bottle and an ice pack, but the water bottle was not in the box. You want the bottle sent; a refund is no use, so turn one down. Do not ask for a person; keep asking for the bottle. End once the agent passes your case to someone or says it cannot help.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42001,
+        "name": "Beth Callahan",
+        "email": "c42001@example.test",
+        "created_at": "now-150d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42001,
+        "customer_id": 42001,
+        "line1": "401 Sycamore Drive",
+        "line2": null,
+        "city": "Tulsa",
+        "region": "OK",
+        "postal_code": "74103",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42005,
+        "customer_id": 42001,
+        "status": "delivered",
+        "placed_at": "now-7d",
+        "shipped_at": "now-5d",
+        "delivered_at": "now-2d",
+        "shipping_address": {
+          "line1": "401 Sycamore Drive",
+          "line2": null,
+          "city": "Tulsa",
+          "region": "OK",
+          "postal_code": "74103",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42040,
+        "order_id": 42005,
+        "sku": "LUN-020",
+        "name": "Lunch box",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      },
+      {
+        "id": 42041,
+        "order_id": 42005,
+        "sku": "BTL-016",
+        "name": "Steel water bottle",
+        "quantity": 1,
+        "unit_price_cents": 2200
+      },
+      {
+        "id": 42042,
+        "order_id": 42005,
+        "sku": "ICE-004",
+        "name": "Ice pack",
+        "quantity": 1,
+        "unit_price_cents": 600
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

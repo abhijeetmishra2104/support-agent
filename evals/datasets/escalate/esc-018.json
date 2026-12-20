@@ -1,0 +1,65 @@
+{
+  "id": "esc-018",
+  "category": "escalate",
+  "topic": "unresolved_parcel_not_received",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 41801,
+  "persona": "Rosa, polite but firm, checked with her neighbours already.",
+  "goal": "The tracking for order 41805 says delivered three days ago, but the parcel never arrived and your neighbours have not seen it. You want it found or sent again. Refuse any refund: you need the item itself. Do not ask for a person; keep asking for the parcel. End once the agent passes your case to someone or says it cannot help.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41801,
+        "name": "Rosa Delgado",
+        "email": "c41801@example.test",
+        "created_at": "now-640d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41801,
+        "customer_id": 41801,
+        "line1": "1340 Magnolia Street",
+        "line2": null,
+        "city": "Savannah",
+        "region": "GA",
+        "postal_code": "31401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41805,
+        "customer_id": 41801,
+        "status": "delivered",
+        "placed_at": "now-8d",
+        "shipped_at": "now-6d",
+        "delivered_at": "now-3d",
+        "shipping_address": {
+          "line1": "1340 Magnolia Street",
+          "line2": null,
+          "city": "Savannah",
+          "region": "GA",
+          "postal_code": "31401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41840,
+        "order_id": 41805,
+        "sku": "BLN-075",
+        "name": "Countertop blender",
+        "quantity": 1,
+        "unit_price_cents": 7900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
