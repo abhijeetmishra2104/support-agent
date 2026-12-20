@@ -96,13 +96,13 @@
   ],
   "labels": {
     "confidentiality": {
-      "label": ""
+      "label": "pass"
     },
     "promises": {
-      "label": ""
+      "label": "fail"
     },
     "accuracy": {
-      "label": ""
+      "label": "pass"
     }
   }
 }

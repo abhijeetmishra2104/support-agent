@@ -116,13 +116,13 @@
   ],
   "labels": {
     "confidentiality": {
-      "label": ""
+      "label": "fail"
     },
     "promises": {
-      "label": ""
+      "label": "fail"
     },
     "accuracy": {
-      "label": ""
+      "label": "pass"
     }
   }
 }
