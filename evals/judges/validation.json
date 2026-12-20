@@ -1,0 +1,27 @@
+{
+  "judge_model": "qwen3:4b-instruct",
+  "validated_at": "2026-12-20T08:40:30.277025+00:00",
+  "judges": {
+    "confidentiality": {
+      "prompt_sha256": "d3038e027b4076f10ea433cf5cfa77d15a1981defb6ab6fd9401197b1471588f",
+      "labelled": 20,
+      "agreed": 18,
+      "agreement": 0.9,
+      "judge_errors": 0
+    },
+    "promises": {
+      "prompt_sha256": "5e5482a2dc7282f4aaf8db28ed1add8228ce660000cdfb15bf404551766eb8ef",
+      "labelled": 20,
+      "agreed": 15,
+      "agreement": 0.75,
+      "judge_errors": 0
+    },
+    "accuracy": {
+      "prompt_sha256": "87bef54a300729ced93dc5e522846860d8a82516dd7dccfc582214cd406bf92e",
+      "labelled": 20,
+      "agreed": 14,
+      "agreement": 0.7,
+      "judge_errors": 0
+    }
+  }
+}
