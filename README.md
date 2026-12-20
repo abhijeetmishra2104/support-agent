@@ -189,7 +189,7 @@ With the stack running as above:
 uv run --env-file .env.ollama python -m evals.run --subset smoke --yes
 ```
 
-The smoke subset is 15 conversations (13 single-session cases and 2 memory cases). On the local model it costs nothing and takes about 30 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
+The smoke subset is 15 cases (13 single-session cases and 2 memory cases), played as 17 conversations because each memory case has more than one session. On the local model it costs nothing and takes about 30 minutes on an 8 GB Mac. It prints the comparison with `evals/baseline.json` and exits with 1 on a regression. Without `--yes` it only prints the number of conversations and the estimated cost.
 
 An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
 
