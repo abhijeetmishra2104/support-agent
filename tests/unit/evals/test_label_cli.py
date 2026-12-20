@@ -48,7 +48,10 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     target = tmp_path / "labelling"
     target.mkdir()
     for name in REAL_NAMES:
-        shutil.copyfile(REAL_DIR / name, target / name)
+        data = json.loads((REAL_DIR / name).read_bytes())
+        # Blank the labels so the fixture never depends on what the real files hold.
+        data["labels"] = {judge: {"label": ""} for judge in JUDGE_NAMES}
+        (target / name).write_bytes(_standard(data))
     monkeypatch.setattr(label, "LABELLING_DIR", target)
     return target
 

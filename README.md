@@ -125,7 +125,7 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 - **No real authentication.** The customer is chosen from a list, not signed in. The store's write routes are reachable directly, without the agent's policy checks; writes from other websites are refused, but a script can still call them. Everything typed into a public demo (transcripts, saved memories, tickets) can be read or deleted by any visitor, so it must not hold real personal details.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
 - **The simulated customer is a model.** The same 4B model plays the customer, answers as the agent and judges the result in the local baseline, so a weakness it shares with itself can go unnoticed.
-- **The judges are not validated.** Their agreement with human labels has not been measured: the 20 transcripts set aside for hand labelling (`evals/judges/labelling/`) have not been labelled yet. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
+- **Only one judge is validated.** On the 20 hand-labelled transcripts (`evals/judges/labelling/`, results in `evals/judges/validation.json`), the local judges agree with a person on confidentiality 18 of 20 times (90%), promises 15 of 20 (75%) and accuracy 14 of 20 (70%). Only confidentiality reaches the 80% bar, so promises and accuracy pass rates should be read as rough. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
 - **Small samples.** Several numbers rest on 12 to 35 conversations, so a change of a few points can be noise.
 - **The local model's context is 4,096 tokens.** Long memory conversations can overflow it, which shows up as fallback handoff tickets.
 - **The demo guards are simple.** The rate limit counts per client address in one process (behind a reverse proxy every visitor shares one count). The spending guard is checked before each message and before each end-of-conversation memory extraction, so work already running when the limit is reached can still carry the day a little past it.
@@ -233,7 +233,7 @@ It reports how often each judge agrees with your labels and lists every disagree
 
 ## What would come next
 
-- Label the 20 judge transcripts by hand and gate the judges that agree with people at least 80% of the time.
+- Sharpen the promises and accuracy judges until they agree with the hand labels at least 80% of the time, then consider gating on the validated judges.
 - A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
 - Real sign-in, with the store's write routes reachable only by the agent.
 - Separate the two final-run changes (memory and the shorter prompt) to see which one moved the single-session numbers.
