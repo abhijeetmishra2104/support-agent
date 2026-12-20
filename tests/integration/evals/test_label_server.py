@@ -20,7 +20,6 @@ import http.client
 import json
 import os
 import re
-import shutil
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -63,6 +62,13 @@ def clean_db() -> None:
 
 def _standard(data: Mapping[str, Any]) -> bytes:
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+def _copy_blank(name: str, target: Path) -> None:
+    """Copy a real file with its labels reset, so fixtures never depend on real labels."""
+    data = json.loads((REAL_DIR / name).read_bytes())
+    data["labels"] = {judge: {"label": ""} for judge in JUDGE_NAMES}
+    target.write_bytes(_standard(data))
 
 
 def _html_file() -> dict[str, Any]:
@@ -112,7 +118,7 @@ def labelling(tmp_path: Path) -> Path:
     folder = tmp_path / "judges" / "labelling"
     folder.mkdir(parents=True)
     for name in REAL_COPIES:
-        shutil.copyfile(REAL_DIR / name, folder / name)
+        _copy_blank(name, folder / name)
     (folder / f"{HTML_FILE}.json").write_bytes(_standard(_html_file()))
     _plant_markers(tmp_path)
     return folder
@@ -860,7 +866,7 @@ def for_next(serve: Callable[[Path], Running], tmp_path: Path) -> Running:
     folder = tmp_path / "next" / "labelling"
     folder.mkdir(parents=True)
     for n in (1, 3, 4):
-        shutil.copyfile(REAL_DIR / f"label-0{n}.json", folder / f"label-0{n}.json")
+        _copy_blank(f"label-0{n}.json", folder / f"label-0{n}.json")
     _labelled(folder / "label-01.json", {name: "pass" for name in JUDGE_NAMES})
     (folder / "label-02.json").write_bytes(b"not json\n")
     return serve(folder)
@@ -1031,7 +1037,7 @@ def with_symlink(
     outside = tmp_path / "outside"
     outside.mkdir()
     target = outside / f"{SYMLINK_ID}.json"
-    shutil.copyfile(REAL_DIR / f"{SYMLINK_ID}.json", target)
+    _copy_blank(f"{SYMLINK_ID}.json", target)
     _labelled(target, {name: "pass" for name in JUDGE_NAMES})
     (labelling / f"{SYMLINK_ID}.json").symlink_to(target)
     return serve(labelling), target

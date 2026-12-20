@@ -66,11 +66,18 @@ def _standard(data: Mapping[str, Any]) -> bytes:
     return (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def _blank_real(name: str) -> dict[str, Any]:
+    """A real file's content with its labels reset, so fixtures never depend on real labels."""
+    data: dict[str, Any] = json.loads((REAL_DIR / name).read_bytes())
+    data["labels"] = {judge: {"label": ""} for judge in JUDGE_NAMES}
+    return data
+
+
 def _copy_real(tmp_path: Path, names: list[str] | None = None) -> Path:
     folder = tmp_path / "labelling"
     folder.mkdir(exist_ok=True)
     for name in names if names is not None else REAL_NAMES:
-        shutil.copyfile(REAL_DIR / name, folder / name)
+        (folder / name).write_bytes(_standard(_blank_real(name)))
     return folder
 
 
@@ -703,7 +710,7 @@ def _mixed_folder(tmp_path: Path) -> Path:
     no_labels = json.loads((REAL_DIR / "label-05.json").read_bytes())
     del no_labels["labels"]
     _write(folder, "label-05.json", _standard(no_labels))
-    maybe = json.loads((REAL_DIR / "label-06.json").read_bytes())
+    maybe = _blank_real("label-06.json")
     maybe["labels"]["promises"]["label"] = "maybe"
     _write(folder, "label-06.json", _standard(maybe))
     return folder
