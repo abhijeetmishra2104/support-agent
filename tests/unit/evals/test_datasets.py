@@ -9,11 +9,13 @@ expects an impossible refund would fail every run and measure nothing.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -150,6 +152,35 @@ def test_each_case_file_sits_in_its_category_folder_named_by_its_id() -> None:
         relative = path.relative_to(DATASETS_DIR)
         if relative.parts != (data["category"], f"{data['id']}.json"):
             problems.append(str(relative))
+
+    assert problems == [], _report(problems)
+
+
+# Feature 10: the case files on main before it (commit 5123fc0), each with the sha256 of
+# its bytes. New cases may be added, but no existing case may change or go away, or the
+# new baseline would not be comparable with the old one on the cases they share.
+EXISTING_CASE_FILES = Path(__file__).parent / "data" / "case_files_5123fc0.json"
+EXISTING_CASE_FILE_COUNT = 124
+
+
+def _existing_case_hashes() -> dict[str, str]:
+    hashes: dict[str, str] = json.loads(EXISTING_CASE_FILES.read_text(encoding="utf-8"))
+    return hashes
+
+
+def test_the_existing_case_manifest_lists_every_case_before_feature_10() -> None:
+    # Guards the check below, which would pass on an empty manifest.
+    assert len(_existing_case_hashes()) == EXISTING_CASE_FILE_COUNT
+
+
+def test_no_existing_case_file_is_changed_or_removed() -> None:
+    problems: list[str] = []
+    for relative, expected in sorted(_existing_case_hashes().items()):
+        path = DATASETS_DIR / relative
+        if not path.is_file():
+            problems.append(f"{relative}: removed")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            problems.append(f"{relative}: changed")
 
     assert problems == [], _report(problems)
 
