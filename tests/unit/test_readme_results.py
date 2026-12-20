@@ -2,7 +2,9 @@
 
 Feature 10 replaces the baseline with a fresh full run, and the README's numbers must be
 updated with it. Each row of the Results table is tied to one metric of the baseline: the
-value as the README rounds it, and the number of conversations behind it.
+value as the README rounds it, and the number of conversations behind it. The sizes of the
+suite and of the smoke subset the README states must match the dataset (feature 10 adds 20
+cases, 2 of them to the smoke subset).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from typing import Any
 import pytest
 
 from evals.baseline import BASELINE_PATH
+from evals.cases import load_cases, select_cases
 
 README = Path(__file__).parents[2] / "README.md"
 
@@ -38,6 +41,11 @@ PERCENT = re.compile(r"([0-9]+(?:\.[0-9]+)?)%")
 DOLLARS = re.compile(r"\$([0-9]+(?:\.[0-9]+)?)")
 SECONDS = re.compile(r"([0-9]+(?:\.[0-9]+)?) s\b")
 CONVERSATIONS = re.compile(r"\(([0-9]+) conversations\b")
+SUITE_SIZES = (
+    re.compile(r"evaluation suite of ([0-9]+) scripted cases"),
+    re.compile(r"plays all ([0-9]+) cases"),
+)
+SMOKE_SIZE = re.compile(r"smoke subset is ([0-9]+)\b")
 
 
 @pytest.fixture(scope="module")
@@ -134,3 +142,20 @@ def test_results_text_states_the_baselines_conversation_count(
     count = _first(CONVERSATIONS, results_section, int)
 
     assert count == len(baseline["conversations"])
+
+
+# Suite sizes stated in the README text
+
+
+def _readme_text() -> str:
+    # Joined into one line so a sentence wrapped across lines still matches.
+    return " ".join(README.read_text(encoding="utf-8").split())
+
+
+@pytest.mark.parametrize("pattern", SUITE_SIZES, ids=["introduction", "running-the-evals"])
+def test_readme_states_the_number_of_cases(pattern: re.Pattern[str]) -> None:
+    assert _first(pattern, _readme_text(), int) == len(load_cases())
+
+
+def test_readme_states_the_smoke_subset_size() -> None:
+    assert _first(SMOKE_SIZE, _readme_text(), int) == len(select_cases(load_cases(), "smoke"))
