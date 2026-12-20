@@ -204,6 +204,33 @@ uv run --env-file .env python -m evals.run --subset smoke --yes --baseline /tmp/
 
 The same smoke run can be started by hand on GitHub Actions (the `evals` workflow), using an `OPENAI_API_KEY` repository secret. CI runs lint, type checks, all tests, the web checks, a start-up check of the production stack and a secret scan on every push, and never calls a model.
 
+#### Checking the judges against a person
+
+The three judges (confidentiality, promises, accuracy) are checked against hand labels on the 20 transcripts in `evals/judges/labelling/`. To label them:
+
+```sh
+uv run python -m evals.label
+```
+
+Open `http://127.0.0.1:8765/` (`--port` picks another port). Each transcript is shown beside the store facts it is judged against, with each judge's question and, folded away, the full instructions that judge is given. For each question, choose pass or fail and add a note if you want. The page never shows what a judge decided. The keys:
+
+| Key | Action |
+|---|---|
+| `p` | Mark the focused question pass |
+| `f` | Mark the focused question fail |
+| `j`, `k` | Move to the next or previous question |
+| `n` | Save, then open the next unlabelled file |
+
+Labels are saved into the same files, and nothing else in them changes. The page only listens on this machine.
+
+`uv run python -m evals.label --check` shows how many of the 60 questions are labelled. Once all are, run the judges on the same transcripts:
+
+```sh
+uv run --env-file .env.ollama python -m evals.validate_judges --yes
+```
+
+It reports how often each judge agrees with your labels and lists every disagreement. On the local model this costs nothing.
+
 ## What would come next
 
 - Label the 20 judge transcripts by hand and gate the judges that agree with people at least 80% of the time.

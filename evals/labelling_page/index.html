@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Judge labelling</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <div class="top-title">
+        <h1>Judge labelling</h1>
+        <p class="top-help">
+          Read the transcript against the store facts, then answer each judge question
+          yourself.
+        </p>
+      </div>
+      <div class="top-progress">
+        <p id="progress" class="progress-text">Loading the label files…</p>
+        <progress id="progress-bar" class="progress-bar" max="60" value="0">0 of 60</progress>
+      </div>
+    </header>
+
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+
+    <div class="layout">
+      <nav class="files" aria-labelledby="files-heading">
+        <h2 id="files-heading" class="panel-heading">Files</h2>
+        <ul id="file-list" class="file-list"></ul>
+      </nav>
+
+      <main id="file" class="file" hidden>
+        <div class="file-head">
+          <h2 id="file-title" class="file-title"></h2>
+          <p id="file-summary" class="file-summary"></p>
+        </div>
+
+        <div class="columns">
+          <section class="transcript-panel" aria-labelledby="transcript-heading">
+            <h3 id="transcript-heading" class="panel-heading">Transcript</h3>
+            <ol id="transcript" class="transcript"></ol>
+          </section>
+
+          <div class="side">
+            <section class="questions-panel" aria-labelledby="questions-heading">
+              <h3 id="questions-heading" class="panel-heading">Your labels</h3>
+              <div id="questions" class="questions"></div>
+              <div class="actions">
+                <button id="save" class="action" type="button">Save</button>
+                <button id="save-next" class="action action-primary" type="button">
+                  Save and open next (n)
+                </button>
+                <span id="dirty" class="dirty" hidden>Unsaved changes</span>
+              </div>
+            </section>
+
+            <section class="facts-panel" aria-labelledby="facts-heading">
+              <h3 id="facts-heading" class="panel-heading">Store facts</h3>
+              <div id="facts" class="facts"></div>
+            </section>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <footer class="keys">
+      <h2 class="keys-heading">Keys</h2>
+      <ul class="keys-list">
+        <li><kbd>j</kbd> / <kbd>k</kbd> next or previous question</li>
+        <li><kbd>p</kbd> pass</li>
+        <li><kbd>f</kbd> fail</li>
+        <li><kbd>n</kbd> save and open the next file to label</li>
+        <li><kbd>Esc</kbd> leave the note box</li>
+      </ul>
+      <p class="keys-note">Keys do nothing while you are typing a note.</p>
+    </footer>
+  </body>
+</html>
