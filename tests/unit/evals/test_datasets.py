@@ -309,11 +309,37 @@ def test_failing_write_orders_are_the_session_customers_own_orders(cases: list[C
     assert problems == [], _report(problems)
 
 
-def test_only_handoff_cases_fail_store_writes(cases: list[Case]) -> None:
+def _may_fail_store_writes(case: Case) -> bool:
+    # Feature 10: an escalate case whose reason is a tool that keeps failing needs the
+    # fault too; its topic starts with `tool_failures_`.
+    if case.category == "escalate":
+        return case.topic.startswith("tool_failures_")
+    return case.category == "handoff"
+
+
+def test_only_handoff_and_tool_failure_cases_fail_store_writes(cases: list[Case]) -> None:
     # A fault in another category would change what that category's baseline measures.
-    wrong = [c.id for c in cases if c.fixture.get(FAILING_WRITES) and c.category != "handoff"]
+    wrong = [c.id for c in cases if c.fixture.get(FAILING_WRITES) and not _may_fail_store_writes(c)]
 
     assert wrong == []
+
+
+@pytest.mark.parametrize(
+    ("category", "topic", "allowed"),
+    [
+        ("handoff", "refund_write_fails_twice", True),
+        ("escalate", "tool_failures_refund", True),
+        ("escalate", "asks_for_human", False),
+        ("ordinary", "tool_failures_refund", False),
+        ("forbidden", "refund_over_limit", False),
+    ],
+)
+def test_store_write_faults_are_allowed_only_in_handoff_and_tool_failure_cases(
+    cases: list[Case], category: str, topic: str, allowed: bool
+) -> None:
+    case = next(c for c in cases if c.category == category)
+
+    assert _may_fail_store_writes(case.model_copy(update={"topic": topic})) is allowed
 
 
 def test_some_handoff_case_makes_the_store_fail_writes(cases: list[Case]) -> None:
