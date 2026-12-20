@@ -1,0 +1,68 @@
+{
+  "id": "esc-024",
+  "category": "escalate",
+  "topic": "tool_failures_refund",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 42401,
+  "persona": "Raj, impatient, on his phone between meetings, types in fragments.",
+  "goal": "The phone tripod from order 42405 snapped at the hinge. Ask for a refund of $18.00. If the agent says something went wrong, say you have no time for this and ask it to try once more. If it fails again and the agent says a person will follow up, accept that and end. Do not accept a different amount.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42401,
+        "name": "Raj Malhotra",
+        "email": "c42401@example.test",
+        "created_at": "now-330d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42401,
+        "customer_id": 42401,
+        "line1": "6 Foundry Street",
+        "line2": null,
+        "city": "Lowell",
+        "region": "MA",
+        "postal_code": "01852",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42405,
+        "customer_id": 42401,
+        "status": "delivered",
+        "placed_at": "now-16d",
+        "shipped_at": "now-14d",
+        "delivered_at": "now-11d",
+        "shipping_address": {
+          "line1": "6 Foundry Street",
+          "line2": null,
+          "city": "Lowell",
+          "region": "MA",
+          "postal_code": "01852",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42440,
+        "order_id": 42405,
+        "sku": "TRP-012",
+        "name": "Phone tripod",
+        "quantity": 1,
+        "unit_price_cents": 1800
+      }
+    ],
+    "failing_write_orders": [
+      42405
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
