@@ -119,7 +119,9 @@ class Case(CaseModel):
     opening_message: str | None = None  # sent verbatim as the first customer turn
     # The POST /admin/load body: a StoreFixture with every *_at value as "now-<N>d", plus
     # an optional `failing_write_orders` list of the session customer's own order ids
-    # whose refund and address writes the store fails on purpose (handoff cases only).
+    # whose refund and address writes the store fails on purpose. Only handoff cases and
+    # escalate cases whose topic starts with `tool_failures_` use it: a fault in any other
+    # case would change what that category measures.
     fixture: dict[str, Any]
     expected: Expected
     # Memory cases only (feature 06).
