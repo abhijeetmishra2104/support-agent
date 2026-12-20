@@ -113,6 +113,23 @@ def test_the_smoke_subset_has_fifteen_cases() -> None:
     assert SMOKE_COUNT == 15
 
 
+# Feature 10: `--subset smoke` help states the subset's size, which must stay true.
+SMOKE_HELP_SIZE = re.compile(r"smoke: (\d+) cases")
+
+
+def test_subset_help_states_the_smoke_subset_size(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, output = _run(["--help"], capsys)
+    # argparse wraps help text to the terminal width, which can split the phrase.
+    match = SMOKE_HELP_SIZE.search(" ".join(output.split()))
+
+    assert code == 0, output
+    assert match is not None, output
+    assert int(match.group(1)) == SMOKE_COUNT == 15
+    _assert_nothing_contacted(fakes)
+
+
 def test_smoke_without_yes_prints_one_conversation_per_smoke_session_and_exits_2(
     fakes: Fakes, capsys: pytest.CaptureFixture[str]
 ) -> None:
