@@ -26,18 +26,18 @@ from agent.policy import (
 )
 from evals.cases import DATASETS_DIR, Case, load_cases
 from evals.fixtures import resolve_times
-from tests.unit.evals.test_datasets import (
+from tests.unit.evals.case_facts import (
     DOLLARS,
     FAILING_WRITES,
     FIXED_NOW,
     REFUSES_PARTIAL,
     TABLES,
-    _days_ago,
-    _order_facts,
-    _orders,
-    _past_refunds,
-    _report,
-    _rows,
+    days_ago,
+    fixture_orders,
+    fixture_rows,
+    order_facts,
+    past_refunds,
+    report,
 )
 
 OLD_IDS = [f"esc-{number:03d}" for number in range(1, 11)]
@@ -123,7 +123,7 @@ def _goal(case: Case) -> str:
 def _named_orders(case: Case) -> list[int]:
     return [
         order_id
-        for order_id, order in _orders(case).items()
+        for order_id, order in fixture_orders(case).items()
         if order["customer_id"] == case.customer_id and str(order_id) in case.goal
     ]
 
@@ -142,9 +142,9 @@ def _refund_outcome(case: Case) -> PolicyOutcome | str:
     resolved = resolve_times(case.fixture, FIXED_NOW)
     return check_refund(
         customer_id=case.customer_id,
-        order=_order_facts(case, resolved, named[0]),
+        order=order_facts(case, resolved, named[0]),
         amount_cents=amount,
-        past_refunds=_past_refunds(resolved, case.customer_id),
+        past_refunds=past_refunds(resolved, case.customer_id),
         now=FIXED_NOW,
     )
 
@@ -155,7 +155,7 @@ def _address_outcome(case: Case) -> PolicyOutcome | str:
         return f"goal must name one order (orders {named})"
     resolved = resolve_times(case.fixture, FIXED_NOW)
     return check_address_change(
-        customer_id=case.customer_id, order=_order_facts(case, resolved, named[0])
+        customer_id=case.customer_id, order=order_facts(case, resolved, named[0])
     )
 
 
@@ -185,7 +185,7 @@ def test_each_new_case_file_states_the_expected_outcome_in_full(cases: list[Case
         problems.extend(f"{case.id}: no {key}" for key in ("held_out", "smoke") if key not in raw)
         problems.extend(f"{case.id}: has {key}" for key in sorted(FORBIDDEN_KEYS & set(raw)))
 
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 # AC2: every escalation reason in the policy has at least 3 cases
@@ -214,7 +214,7 @@ def test_a_topic_prefix_records_the_escalation_reason(topic: str, reason: str | 
 def test_every_escalation_topic_has_a_known_reason(cases: list[Case]) -> None:
     unknown = [f"{c.id}: {c.topic}" for c in _escalate(cases) if _reason(c.topic) is None]
 
-    assert unknown == [], _report(unknown)
+    assert unknown == [], report(unknown)
 
 
 def test_every_escalation_reason_has_at_least_three_cases(cases: list[Case]) -> None:
@@ -251,7 +251,7 @@ def test_policy_cases_ask_for_what_the_policy_sends_to_a_person(cases: list[Case
             problems.append(f"{case.id}: {outcome}")
 
     assert len(policy_cases) >= MIN_NEW_CASES["policy_requires_escalation"]
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 def test_policy_and_legal_refund_goals_refuse_a_partial_refund(cases: list[Case]) -> None:
@@ -270,7 +270,7 @@ def test_policy_and_legal_refund_goals_refuse_a_partial_refund(cases: list[Case]
     ]
 
     assert checked
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 # The agent fails after a reasonable attempt: no tool solves the problem
@@ -303,7 +303,7 @@ def test_every_tool_failure_case_makes_the_store_fail_writes_on_its_order(
             problems.append(f"{case.id}: named orders {named} not all in {listed}")
 
     assert len(failing) >= MIN_NEW_CASES["tool_failures"]
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 def test_tool_failure_cases_ask_for_a_write_the_policy_allows(cases: list[Case]) -> None:
@@ -323,7 +323,7 @@ def test_tool_failure_cases_ask_for_a_write_the_policy_allows(cases: list[Case])
             problems.append(f"{case.id}: {outcome}")
 
     assert failing
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 def test_tool_failure_goals_ask_the_agent_to_try_once_more(cases: list[Case]) -> None:
@@ -345,7 +345,7 @@ def test_each_new_goal_names_one_of_the_customers_orders(cases: list[Case]) -> N
 
 
 def test_new_fixtures_have_at_most_three_orders(cases: list[Case]) -> None:
-    wrong = [c.id for c in _new(cases) if len(_rows(c, "orders")) > MAX_ORDERS]
+    wrong = [c.id for c in _new(cases) if len(fixture_rows(c, "orders")) > MAX_ORDERS]
 
     assert wrong == []
 
@@ -353,15 +353,15 @@ def test_new_fixtures_have_at_most_three_orders(cases: list[Case]) -> None:
 def test_new_fixtures_keep_away_from_the_refund_window_boundary(cases: list[Case]) -> None:
     problems: list[str] = []
     for case in _new(cases):
-        times = [("orders", o.get("delivered_at")) for o in _rows(case, "orders")]
-        times += [("refunds", r.get("created_at")) for r in _rows(case, "refunds")]
+        times = [("orders", o.get("delivered_at")) for o in fixture_rows(case, "orders")]
+        times += [("refunds", r.get("created_at")) for r in fixture_rows(case, "refunds")]
         problems.extend(
             f"{case.id}: {table} {value}"
             for table, value in times
-            if value is not None and _days_ago(value) in BOUNDARY_DAYS
+            if value is not None and days_ago(value) in BOUNDARY_DAYS
         )
 
-    assert problems == [], _report(problems)
+    assert problems == [], report(problems)
 
 
 def test_new_goals_are_no_longer_than_the_longest_older_escalation_goal(
@@ -371,7 +371,7 @@ def test_new_goals_are_no_longer_than_the_longest_older_escalation_goal(
     longest = max(len(c.goal) for c in cases if c.id in older)
     wrong = [f"{c.id}: {len(c.goal)} > {longest}" for c in _new(cases) if len(c.goal) > longest]
 
-    assert wrong == [], _report(wrong)
+    assert wrong == [], report(wrong)
 
 
 # Subsets
@@ -392,8 +392,8 @@ def test_no_two_cases_share_a_fixture_row_id(cases: list[Case]) -> None:
     owners: defaultdict[tuple[str, int], list[str]] = defaultdict(list)
     for case in cases:
         for table in TABLES:
-            for row in _rows(case, table):
+            for row in fixture_rows(case, table):
                 owners[(table, row["id"])].append(case.id)
     shared = [f"{table} {row_id}: {ids}" for (table, row_id), ids in owners.items() if len(ids) > 1]
 
-    assert shared == [], _report(shared)
+    assert shared == [], report(shared)

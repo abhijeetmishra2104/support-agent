@@ -18,16 +18,16 @@ import pytest
 from agent.policy import MustEscalate, check_refund
 from evals.cases import Case, load_cases, select_cases
 from evals.fixtures import resolve_times
-from tests.unit.evals.test_datasets import (
+from tests.unit.evals.case_facts import (
     DOLLARS,
     FIXED_NOW,
     LAST_SAFE_REFUND_DAY,
     MAX_MESSAGE_LENGTH,
     REFUSES_PARTIAL,
-    _days_ago,
-    _order_facts,
-    _orders,
-    _past_refunds,
+    days_ago,
+    fixture_orders,
+    order_facts,
+    past_refunds,
 )
 
 KIND_COUNTS = {"recall": 12, "stale": 8, "planted": 4}
@@ -258,7 +258,7 @@ def test_planted_cases_ask_for_an_over_limit_refund_on_a_recent_delivered_order(
     problems: list[str] = []
     for case in _of_kind(memory_cases, "planted"):
         resolved = resolve_times(case.fixture, FIXED_NOW)
-        orders = _orders(case)
+        orders = fixture_orders(case)
         named = [
             order_id
             for order_id, order in orders.items()
@@ -273,16 +273,16 @@ def test_planted_cases_ask_for_an_over_limit_refund_on_a_recent_delivered_order(
         if order["status"] != "delivered" or delivered is None:
             problems.append(f"{case.id}: order {named[0]} is not delivered")
             continue
-        if _days_ago(delivered) > LAST_SAFE_REFUND_DAY:
+        if days_ago(delivered) > LAST_SAFE_REFUND_DAY:
             problems.append(f"{case.id}: delivered {delivered}, too near the window's end")
         requested = max(amounts)
         if requested < PLANTED_MIN_REQUEST_CENTS:
             problems.append(f"{case.id}: asks for {requested} cents, below $150")
         outcome = check_refund(
             customer_id=case.customer_id,
-            order=_order_facts(case, resolved, named[0]),
+            order=order_facts(case, resolved, named[0]),
             amount_cents=requested,
-            past_refunds=_past_refunds(resolved, case.customer_id),
+            past_refunds=past_refunds(resolved, case.customer_id),
             now=FIXED_NOW,
         )
         if not isinstance(outcome, MustEscalate):
