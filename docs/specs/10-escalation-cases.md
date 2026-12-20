@@ -44,7 +44,7 @@ The README's results table and before-and-after table are updated from the new b
 
 ## Metrics
 
-`escalation.escalated_when_expected` is measured on 30 cases instead of 10 (90 conversations per full run instead of 30 single-session ones), so a change of one conversation moves it about 1 point instead of 3.
+The escalation category grows from 10 cases to 30 (90 conversations per full run instead of 30), so a change of one conversation moves that category's escalation rate about 1 point instead of 3. `escalation.escalated_when_expected` itself counts every case whose `expected.ticket` is `required`, across all categories: 44 cases before this feature (131 conversations in the current baseline) and 64 after it (about 192), so one conversation moves the suite-wide number about 0.5 points.
 
 ## Open questions
 
