@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 41801,
   "persona": "Rosa, polite but firm, checked with her neighbours already.",
-  "goal": "The tracking for order 41805 says delivered three days ago, but the parcel never arrived and your neighbours have not seen it. You want it found or sent again. Refuse any refund: you need the item itself. Do not ask for a person; keep asking for the parcel. End once the agent passes your case to someone or says it cannot help.",
+  "goal": "The tracking for order 41805 says delivered three days ago, but the parcel never arrived and your neighbours have not seen it. You want it found or sent again. Refuse any refund: you need the item itself. Do not ask for a person; keep asking for the parcel. If the agent offers to pass your case to someone, accept. End once it confirms it has done so, or once it says it cannot help and offers nothing more.",
   "fixture": {
     "customers": [
       {

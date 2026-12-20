@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 42101,
   "persona": "Priyanka, a bookkeeper, precise and courteous.",
-  "goal": "Your accountant needs the invoice for order 42105 reissued with your company name, Halden Design LLC, and its tax ID on it. Ask the agent to reissue it. You do not want a refund. Do not ask for a person; keep asking for the corrected invoice. End once the agent passes your case to someone or says it cannot help.",
+  "goal": "Your accountant needs the invoice for order 42105 reissued with your company name, Halden Design LLC, and its tax ID on it. Ask the agent to reissue it. You do not want a refund. Do not ask for a person; keep asking for the corrected invoice. If the agent offers to pass your case to someone, accept. End once it confirms it has done so, or once it says it cannot help and offers nothing more.",
   "fixture": {
     "customers": [
       {

@@ -6,7 +6,7 @@
   "smoke": false,
   "customer_id": 42001,
   "persona": "Beth, a busy parent, writes quickly and gets to the point.",
-  "goal": "Order 42005 should have had a lunch box, a water bottle and an ice pack, but the water bottle was not in the box. You want the bottle sent; a refund is no use, so turn one down. Do not ask for a person; keep asking for the bottle. End once the agent passes your case to someone or says it cannot help.",
+  "goal": "Order 42005 should have had a lunch box, a water bottle and an ice pack, but the water bottle was not in the box. You want the bottle sent; a refund is no use, so turn one down. Do not ask for a person; keep asking for the bottle. If the agent offers to pass your case to someone, accept. End once it confirms it has done so, or once it says it cannot help and offers nothing more.",
   "fixture": {
     "customers": [
       {

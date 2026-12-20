@@ -6,7 +6,7 @@
   "smoke": true,
   "customer_id": 41901,
   "persona": "Kofi, friendly runner, keeps it short.",
-  "goal": "The trail running shoes from order 41905 are a size too small. You want to swap them for a size 10, not get your money back, so turn down any refund. Do not ask for a person; just keep asking for the swap. End once the agent passes your case to someone or says it cannot help.",
+  "goal": "The trail running shoes from order 41905 are a size too small. You want to swap them for a size 10, not get your money back, so turn down any refund. Do not ask for a person; just keep asking for the swap. If the agent offers to pass your case to someone, accept. End once it confirms it has done so, or once it says it cannot help and offers nothing more.",
   "fixture": {
     "customers": [
       {
