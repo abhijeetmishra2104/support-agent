@@ -225,7 +225,13 @@ def _unit_interval(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
-    parser.add_argument("--subset", choices=("smoke", "all", "memory"), default="all")
+    parser.add_argument(
+        "--subset",
+        choices=("smoke", "all", "memory"),
+        default="all",
+        help="smoke: 15 cases run once (a quick check); all: every case, 3 runs (the default); "
+        "memory: only the memory cases, run once",
+    )
     parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
     parser.add_argument(
