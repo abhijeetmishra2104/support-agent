@@ -19,6 +19,7 @@ from tests.agent_fakes import (
     tool_request,
     transient,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 
 COLUMNS = (
@@ -38,7 +39,7 @@ COLUMNS = (
 
 
 def _start(client: TestClient, customer_id: int = 1) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id})
+    response = signed_in_as(client, customer_id).post("/conversations", json={})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id
@@ -199,8 +200,8 @@ def test_rows_belong_to_the_conversation_that_made_the_call(
     first = _start(agent_client, 1)
     second = _start(agent_client, 2)
 
-    _send(agent_client, first, "a")
-    _send(agent_client, second, "b")
+    _send(signed_in_as(agent_client, 1), first, "a")
+    _send(signed_in_as(agent_client, 2), second, "b")
     _send(agent_client, second, "c")
 
     assert len(_rows(agent_migrated_engine, first)) == 1

@@ -30,6 +30,7 @@ from tests.agent_fakes import (
     tool_request,
     transient,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import TODAY
 
 NOT_STREAMED = {"stream": "false"}
@@ -69,7 +70,7 @@ def _handed_off() -> str:
 
 
 def _start(client: TestClient, customer_id: int = 1) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id})
+    response = signed_in_as(client, customer_id).post("/conversations", json={})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id

@@ -124,7 +124,7 @@ def service_turn(
         now=lambda: BASE_TIME,
     )
     conversation = service.start_conversation(customer_id)
-    list(service.send_message(conversation.id, user_text))
+    list(service.send_message(conversation.id, user_text, customer_id=customer_id))
     with sessions() as session:
         history = load_history(session, conversation.id)
     return [item["output"] for item in history if item.get("type") == "function_call_output"]
@@ -489,7 +489,9 @@ def test_service_clock_decides_the_refund_window(
     )
     conversation = service.start_conversation(1)
 
-    events = list(service.send_message(conversation.id, "Refund $10 on order 1005, please."))
+    events = list(
+        service.send_message(conversation.id, "Refund $10 on order 1005, please.", customer_id=1)
+    )
 
     results = [e for e in events if isinstance(e, ToolResultEvent)]
     assert [(e.name, e.ok, e.error) for e in results] == [("create_refund", True, None)]

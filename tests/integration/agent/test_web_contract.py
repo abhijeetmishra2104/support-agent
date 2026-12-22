@@ -25,6 +25,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.sse_parsing import parse_sse
 
 NOT_STREAMED = {"stream": "false"}
@@ -84,7 +85,7 @@ def fake_store() -> FakeStore:
 
 
 def _start(client: TestClient, customer_id: int = 1) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id})
+    response = signed_in_as(client, customer_id).post("/conversations", json={})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id
@@ -149,7 +150,7 @@ def _escalated(client: TestClient, model: ScriptedModel) -> int:
 
 
 def test_a_new_conversation_has_the_fields_the_chat_view_reads(agent_client: TestClient) -> None:
-    response = agent_client.post("/conversations", json={"customer_id": 1})
+    response = signed_in_as(agent_client, 1).post("/conversations", json={})
 
     assert response.status_code == 201
     body = response.json()

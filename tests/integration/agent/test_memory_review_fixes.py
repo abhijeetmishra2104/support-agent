@@ -40,6 +40,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     HISTORY_BLOCK_FOOTER,
@@ -197,6 +198,7 @@ def test_the_cutoff_is_set_only_on_that_customers_open_or_recently_ended_convers
     _move_end_back(agent_migrated_engine, ended_one, hours=2)
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
+    signed_in_as(agent_client, 1)
     assert agent_client.delete("/customers/1/memories").status_code == 200
 
     assert _cutoff(agent_migrated_engine, open_one) is not None
@@ -213,6 +215,7 @@ def test_deleting_nothing_still_sets_the_cutoff(
     conversation_id = insert_conversation(agent_migrated_engine, 1)
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
+    signed_in_as(agent_client, 1)
     assert agent_client.delete("/customers/1/memories").json()["deleted"] == 0
 
     assert _cutoff(agent_migrated_engine, conversation_id) is not None
@@ -429,6 +432,7 @@ def test_deleting_one_memory_by_route_also_deletes_its_older_versions(
 ) -> None:
     newest, _, other = _chain(agent_migrated_engine)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.delete(f"/customers/1/memories/{newest}")
 
     assert response.status_code == 204
@@ -588,8 +592,8 @@ def _history_lines(model: ScriptedModel) -> list[dict[str, str]]:
 @pytest.mark.parametrize(
     "body",
     [
-        {"customer_id": 1, "memory_mode": "full_history"},
-        {"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [1]},
+        {"memory_mode": "full_history"},
+        {"memory_mode": "full_history", "history_conversation_ids": [1]},
     ],
     ids=["no-ids", "with-ids"],
 )
@@ -598,7 +602,7 @@ def test_full_history_is_refused_without_eval_modes(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=False)
 
-    response = client.post("/conversations", json=body)
+    response = signed_in_as(client, 1).post("/conversations", json=body)
 
     assert response.status_code == 422
     assert response.json()["code"] == "invalid_input"
@@ -609,7 +613,7 @@ def test_memories_mode_works_without_eval_modes(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=False)
 
-    response = client.post("/conversations", json={"customer_id": 1})
+    response = signed_in_as(client, 1).post("/conversations", json={})
 
     assert response.status_code == 201
     assert response.json()["memory_mode"] == "memories"
@@ -620,9 +624,9 @@ def test_full_history_works_with_eval_modes(
 ) -> None:
     past = _past(agent_client, scripted_model, "I live in Berlin.")
 
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [past]},
+        json={"memory_mode": "full_history", "history_conversation_ids": [past]},
     )
 
     assert response.status_code == 201

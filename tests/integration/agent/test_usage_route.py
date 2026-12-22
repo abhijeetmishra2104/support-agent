@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, text
 
 from tests.agent_fakes import CALL_LATENCY_MS, FAKE_MODEL, ScriptedModel, text_reply, transient
+from tests.agent_sessions import signed_in_as
 
 USAGE_FIELDS = {
     "model",
@@ -32,7 +33,7 @@ USAGE_FIELDS = {
 
 
 def _start(client: TestClient, customer_id: int = 1) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id})
+    response = signed_in_as(client, customer_id).post("/conversations", json={})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id
@@ -264,7 +265,7 @@ def test_usage_counts_only_the_requested_conversation(
     _insert_call(agent_migrated_engine, second, "model-a", input_tokens=9000, latency_ms=90)
     _insert_call(agent_migrated_engine, second, "model-b", input_tokens=7000, latency_ms=70)
 
-    models = _usage(agent_client, first)["models"]
+    models = _usage(signed_in_as(agent_client, 1), first)["models"]
 
     assert [(m["model"], m["calls"], m["input_tokens"]) for m in models] == [("model-a", 1, 100)]
 
@@ -312,6 +313,7 @@ def test_usage_reflects_the_calls_a_real_turn_records(
 
 
 def test_usage_of_an_unknown_conversation_is_404(agent_client: TestClient) -> None:
+    signed_in_as(agent_client, 1)
     response = agent_client.get("/conversations/999/usage")
 
     assert response.status_code == 404
@@ -323,6 +325,7 @@ def test_usage_of_an_unknown_conversation_is_404(agent_client: TestClient) -> No
 def test_out_of_range_conversation_id_is_422(
     agent_client: TestClient, conversation_id: int
 ) -> None:
+    signed_in_as(agent_client, 1)
     response = agent_client.get(f"/conversations/{conversation_id}/usage")
 
     assert response.status_code == 422
@@ -333,6 +336,7 @@ def test_out_of_range_conversation_id_is_422(
 def test_errors_have_the_same_body_shape_as_the_transcript_route(
     agent_client: TestClient, conversation_id: str
 ) -> None:
+    signed_in_as(agent_client, 1)
     usage = agent_client.get(f"/conversations/{conversation_id}/usage")
     transcript = agent_client.get(f"/conversations/{conversation_id}")
 

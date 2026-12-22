@@ -21,6 +21,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.memory_helpers import (
     active_texts,
     end,
@@ -261,6 +262,7 @@ def test_listing_one_customers_memories_shows_none_of_anothers(
 ) -> None:
     ada_id, _ = _seed_both(agent_migrated_engine)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.get("/customers/1/memories")
 
     assert response.status_code == 200
@@ -272,6 +274,7 @@ def test_deleting_another_customers_memory_by_route_is_404_and_keeps_it(
 ) -> None:
     _, grace_id = _seed_both(agent_migrated_engine)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.delete(f"/customers/1/memories/{grace_id}")
 
     assert response.status_code == 404

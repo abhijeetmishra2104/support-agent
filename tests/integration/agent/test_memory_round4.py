@@ -38,6 +38,7 @@ from tests.agent_fakes import (
     tool_request,
     transient,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     EXTRACTION_MARKER,
@@ -253,6 +254,7 @@ def test_forgetting_everything_by_route_with_nothing_saved_cuts_off_the_others(
     _end_ago(agent_migrated_engine, old, timedelta(hours=2))
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.delete("/customers/1/memories")
 
     assert (response.status_code, response.json()["deleted"]) == (200, 0)
@@ -269,6 +271,7 @@ def test_forgetting_another_customers_memory_by_route_cuts_off_only_the_caller(
     mine = insert_conversation(agent_migrated_engine, 1)
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
+    signed_in_as(agent_client, 1)
     assert agent_client.delete(f"/customers/1/memories/{theirs}").status_code == 404
 
     assert _cutoff(agent_migrated_engine, mine) is not None

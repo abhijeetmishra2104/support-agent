@@ -39,6 +39,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     EXTRACTION_MARKER,
@@ -342,6 +343,7 @@ def test_deleting_a_missing_memory_by_route_still_sets_the_cutoff(
     conversation_id = insert_conversation(agent_migrated_engine, 1)
     other_customer = insert_conversation(agent_migrated_engine, 2)
 
+    signed_in_as(agent_client, 1)
     assert agent_client.delete("/customers/1/memories/999999").status_code == 404
 
     assert _cutoff(agent_migrated_engine, conversation_id) is not None
