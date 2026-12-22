@@ -1,8 +1,8 @@
 """Signed session cookies: who is signed in, for customers and for staff.
 
 A session is a stateless token, `v1.<payload>.<mac>`. The payload is the base64url (no
-padding) of a JSON object {"v": 1, "role", "sub", "name", "exp"}; the MAC is the base64url
-HMAC-SHA256 of the payload segment, keyed with SESSION_SECRET. Nothing is stored on the
+padding) of the UTF-8 bytes of a compact JSON object {"v": 1, "role", "sub", "name", "exp"};
+the MAC is the base64url HMAC-SHA256 of the payload segment, keyed with SESSION_SECRET. Nothing is stored on the
 server, so a restart keeps everyone signed in, and nothing but the secret can make a token
 the agent accepts. The price is that a session cannot be revoked before it expires: signing
 out clears the cookie in that browser only.
@@ -33,8 +33,8 @@ COOKIE_NAMES: Final[dict[Role, str]] = {"customer": CUSTOMER_COOKIE, "staff": ST
 # Eight hours from sign-in, not extended by use: a stolen cookie is good for a working day
 # at most.
 SESSION_TTL_SECONDS: Final = 8 * 60 * 60
-# Far above any real token (a 200-character name gives about 400), and the bound on how much
-# input the reader handles before refusing it.
+# Above the longest token the agent issues (a 200-character name of 4-byte characters gives
+# about 1,200), and the bound on how much input the reader handles before refusing it.
 MAX_COOKIE_LENGTH: Final = 2048
 NOT_SIGNED_IN_MESSAGE: Final = "Please sign in."
 # The same upper bound as every other id: Postgres INTEGER.
@@ -105,7 +105,10 @@ class SessionSigner:
             "name": account.name,
             "exp": int(self._clock()) + self._ttl_seconds,
         }
-        segment = _b64encode(json.dumps(payload, separators=(",", ":")).encode())
+        # UTF-8 rather than \u escapes: an escape costs six bytes (twelve for an emoji) where
+        # UTF-8 costs at most four, so any name the store allows fits MAX_COOKIE_LENGTH.
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        segment = _b64encode(text.encode("utf-8"))
         return f"{_VERSION}.{segment}.{self._mac(segment)}"
 
     def read(self, token: str) -> SessionUser | None:
@@ -131,7 +134,9 @@ class SessionSigner:
         """The payload read strictly: a signed token of the wrong shape is still refused,
         so a bug that ever signed one cannot turn into a session."""
         try:
-            payload = json.loads(_b64decode(segment))
+            # Decoded as UTF-8 here, not by json.loads, which would also take UTF-16 or
+            # UTF-32. UnicodeDecodeError is a ValueError.
+            payload = json.loads(_b64decode(segment).decode("utf-8"))
         except (binascii.Error, ValueError, RecursionError):
             return None
         if not isinstance(payload, dict) or set(payload) != _PAYLOAD_KEYS:
