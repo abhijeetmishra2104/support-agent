@@ -23,6 +23,7 @@ from agent.service import (
     InvalidCredentials,
     MemoryNotFound,
     TicketClosed,
+    TicketFull,
     TicketNotFound,
 )
 from agent.spending import PAUSED_MESSAGE, DemoPaused
@@ -66,6 +67,13 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     ),
     TicketNotFound: (404, "ticket_not_found", "No ticket with that id."),
     TicketClosed: (409, "ticket_closed", "This ticket is closed, so it takes no more replies."),
+    # A fixed message: the refused reply's text is never echoed.
+    TicketFull: (
+        409,
+        "reply_limit",
+        "This ticket has as many replies as it can hold, so it takes no more. Close it to "
+        "hand the conversation back to the agent.",
+    ),
     StoreUnavailable: (
         503,
         "store_unavailable",

@@ -128,6 +128,10 @@ class TicketClosed(Exception):  # noqa: N818
     """A reply to a closed ticket."""
 
 
+class TicketFull(Exception):  # noqa: N818
+    """A reply to a ticket that already has as many replies as the store keeps."""
+
+
 class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
     """A conversation asked for an eval-only mode (full history or memory off) while eval
     modes are off."""
@@ -305,13 +309,15 @@ class AgentService:
 
     def reply_to_ticket(self, ticket_id: int, body: str) -> dict[str, Any]:
         """Add a person's reply, which the customer sees in their conversation. Raises
-        TicketNotFound or TicketClosed."""
+        TicketNotFound, TicketClosed or TicketFull."""
         try:
             return self.store.reply_to_ticket(ticket_id, body=body)
         except StoreNotFound:
             raise TicketNotFound() from None
-        except StoreConflict:
-            # ticket_closed is the only conflict the store client lets through here.
+        except StoreConflict as conflict:
+            # The client lets through only ticket_closed and reply_limit here.
+            if conflict.code == "reply_limit":
+                raise TicketFull() from None
             raise TicketClosed() from None
 
     def close_ticket(self, ticket_id: int) -> dict[str, Any]:

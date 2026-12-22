@@ -17,9 +17,19 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, Query
 
 from agent.deps import ServiceDep, StaffDep, error_responses, rate_limit
-from agent.schemas import ConsoleReplyIn, PathId
+from agent.schemas import ConsoleReplyIn, ErrorBody, PathId
 
 router = APIRouter(prefix="/console", tags=["console"])
+
+# A reply has two conflicts, both with a fixed message that never echoes the reply.
+_REPLY_RESPONSES = {
+    **error_responses(401, 404, 409, 422, 429, 503),
+    409: {
+        "model": ErrorBody,
+        "description": "`ticket_closed` when the ticket is closed; `reply_limit` when it "
+        "already has as many replies as the store keeps (20).",
+    },
+}
 
 
 @router.get("/tickets", responses=error_responses(401, 422, 503))
@@ -41,14 +51,14 @@ def get_ticket(ticket_id: PathId, _: StaffDep, service: ServiceDep) -> dict[str,
 @router.post(
     "/tickets/{ticket_id}/replies",
     status_code=201,
-    responses=error_responses(401, 404, 409, 422, 429, 503),
+    responses=_REPLY_RESPONSES,
     dependencies=[Depends(rate_limit("console"))],
 )
 def reply_to_ticket(
     ticket_id: PathId, body: ConsoleReplyIn, _: StaffDep, service: ServiceDep
 ) -> dict[str, Any]:
     """Reply to the customer; they see it in their conversation. 409 ticket_closed when
-    the ticket is closed."""
+    the ticket is closed, 409 reply_limit when it already has 20 replies."""
     return service.reply_to_ticket(ticket_id, body.body)
 
 

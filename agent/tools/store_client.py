@@ -54,7 +54,8 @@ _TICKET_CONFLICTS = frozenset({"order_customer_mismatch"})
 # note_limit: the store keeps at most 20 notes per ticket.
 _NOTE_CONFLICTS = frozenset({"ticket_closed", "note_limit"})
 _NO_CONFLICTS: frozenset[str] = frozenset()
-_REPLY_CONFLICTS = frozenset({"ticket_closed"})
+# reply_limit: the store keeps at most 20 replies per ticket.
+_REPLY_CONFLICTS = frozenset({"ticket_closed", "reply_limit"})
 # The one 401 that is an answer rather than a failure: the email or password is wrong.
 _INVALID_CREDENTIALS = "invalid_credentials"
 
@@ -239,7 +240,8 @@ class StoreClient:
 
     def reply_to_ticket(self, ticket_id: int, *, body: str) -> dict[str, Any]:
         """Add a person's reply, which the customer sees. A closed ticket raises
-        StoreConflict("ticket_closed"); a missing one, StoreNotFound."""
+        StoreConflict("ticket_closed"), a full one StoreConflict("reply_limit"); a missing
+        one, StoreNotFound."""
         path = f"/tickets/{validate_id(ticket_id)}/replies"
         return _object(self._send("POST", path, {"body": body}, 201, _REPLY_CONFLICTS))
 
