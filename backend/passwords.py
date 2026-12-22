@@ -30,7 +30,9 @@ MAX_PASSWORD_LENGTH = 128
 # Argon2 operations allowed at once: 2 x 64 MiB at most.
 MAX_CONCURRENT_HASHES = 2
 # How long a hash or verify waits for a slot. Read at each call, so tests can shorten it.
-HASH_SLOT_TIMEOUT_SECONDS = 5.0
+# At most half the agent's store timeout (5 s): the wait plus a verify then ends before the
+# agent gives up, so a slot that frees late never runs a verify nobody is waiting for.
+HASH_SLOT_TIMEOUT_SECONDS = 2.0
 BUSY_CODE = "busy"
 BUSY_MESSAGE = (
     "The store is checking too many passwords at once. Nothing was checked; try again in "
