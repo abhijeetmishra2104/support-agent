@@ -90,6 +90,7 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     404: "The resource does not exist.",
     409: "The request breaks one of the store's rules.",
     422: "The request is not valid.",
+    503: "The store is too busy to do this now; the same request may work a moment later.",
 }
 
 

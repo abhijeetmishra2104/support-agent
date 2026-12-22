@@ -52,6 +52,12 @@ class Unauthorized(StoreError):  # noqa: N818
     status_code = 401
 
 
+class Unavailable(StoreError):  # noqa: N818
+    """The store cannot do this right now; the same request may work a moment later."""
+
+    status_code = 503
+
+
 def error_response(
     status_code: int, code: str, message: str, headers: dict[str, str] | None = None
 ) -> JSONResponse:
