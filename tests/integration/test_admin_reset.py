@@ -60,14 +60,23 @@ def snapshot(engine: Engine) -> Snapshot:
         }
 
 
+# Argon2id hashes carry a fresh random salt each time (feature 12), so the same seed
+# password hashes differently on every reset. test_password_storage checks what they hold.
+SALTED_COLUMNS = frozenset({"password_hash"})
+
+
 def split_times(snap: Snapshot) -> tuple[Snapshot, list[datetime | None]]:
-    """Separate the `*_at` columns from everything else, keeping a stable order."""
+    """Separate the `*_at` columns from everything else, keeping a stable order.
+
+    Salted password hashes are left out of both."""
     rest: Snapshot = {}
     times: list[datetime | None] = []
     for table, rows in snap.items():
         rest[table] = []
         for r in rows:
-            rest[table].append({k: v for k, v in r.items() if not k.endswith("_at")})
+            rest[table].append(
+                {k: v for k, v in r.items() if not k.endswith("_at") and k not in SALTED_COLUMNS}
+            )
             times.extend(v for k, v in sorted(r.items()) if k.endswith("_at"))
     return rest, times
 
@@ -83,6 +92,7 @@ def test_reset_returns_the_seed_counts(client: TestClient, fixed_now: datetime) 
     assert counts["order_items"] == len(expected.order_items)
     assert counts["refunds"] == len(expected.refunds)
     assert (counts["tickets"], counts["ticket_replies"]) == (0, 0)
+    assert counts["staff"] == 1
 
 
 def test_reset_counts_match_the_rows_in_the_database(

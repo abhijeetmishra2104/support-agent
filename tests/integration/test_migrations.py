@@ -268,11 +268,13 @@ def test_downgrading_0002_removes_handoff_and_notes_and_upgrading_restores_them(
     migrated_engine: Engine, alembic_config: Config
 ) -> None:
     try:
-        command.downgrade(alembic_config, "-1")
+        # Named rather than "-1": migration 0003 (feature 12) now sits on top of 0002.
+        command.downgrade(alembic_config, "0001")
         assert _current_revision(migrated_engine) == "0001"
         assert "ticket_notes" not in _table_names(migrated_engine)
         assert "handoff" not in _column_names(migrated_engine, "tickets")
-        assert _table_names(migrated_engine) == (set(STORE_TABLES) - {"ticket_notes"}) | {
+        # The staff table comes from 0003, so it is gone too.
+        assert _table_names(migrated_engine) == (set(STORE_TABLES) - {"ticket_notes", "staff"}) | {
             "alembic_version"
         }
     finally:

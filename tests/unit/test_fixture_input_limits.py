@@ -36,7 +36,11 @@ DEFAULT_IDS: dict[str, int] = {
     "tickets": 1,
     "ticket_replies": 1,
     "ticket_notes": 1,
+    "staff": 1,
 }
+# A password that passes the fixture rules; the rules themselves are in test_fixture_passwords.
+CUSTOMER_PASSWORD = "customer-pass-123"
+STAFF_PASSWORD = "staff-pass-123"
 
 
 def valid_fixture(ids: dict[str, int] | None = None) -> dict[str, Any]:
@@ -44,13 +48,14 @@ def valid_fixture(ids: dict[str, int] | None = None) -> dict[str, Any]:
     ids = {**DEFAULT_IDS, **(ids or {})}
     data = (
         FixtureBuilder()
-        .customer(ids["customers"], with_address=False)
+        .customer(ids["customers"], with_address=False, password=CUSTOMER_PASSWORD)
         .address(ids["addresses"], ids["customers"], line2="Flat 1")
         .order(ids["orders"], ids["customers"], total_cents=5000)
         .refund(ids["refunds"], ids["orders"], 1000)
         .ticket(ids["tickets"], ids["customers"], order_id=ids["orders"])
         .reply(ids["ticket_replies"], ids["tickets"], "A reply")
         .note(ids["ticket_notes"], ids["tickets"], "A note")
+        .staff(ids["staff"], password=STAFF_PASSWORD)
         .build()
     )
     data["orders"][0]["shipping_address"]["line2"] = "Unit 2"
@@ -94,6 +99,7 @@ def _setter(table: str, *path: str) -> Callable[[dict[str, Any]], None]:
 TEXT_FIELDS = [
     _setter("customers", "name"),
     _setter("customers", "email"),
+    _setter("customers", "password"),
     _setter("addresses", "line1"),
     _setter("addresses", "line2"),
     _setter("addresses", "city"),
@@ -111,6 +117,9 @@ TEXT_FIELDS = [
     _setter("tickets", "summary"),
     _setter("ticket_replies", "body"),
     _setter("ticket_notes", "body"),
+    _setter("staff", "name"),
+    _setter("staff", "email"),
+    _setter("staff", "password"),
 ]
 
 

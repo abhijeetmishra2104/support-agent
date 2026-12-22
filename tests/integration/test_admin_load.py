@@ -395,7 +395,9 @@ DEFAULT_IDS: dict[str, int] = {
     "tickets": 1,
     "ticket_replies": 1,
     "ticket_notes": 1,
+    "staff": 1,
 }
+STAFF_PASSWORD = "staff-pass-123"
 
 
 def fixture_with_id(table: str, row_id: int) -> tuple[dict[str, Any], dict[str, int]]:
@@ -410,6 +412,7 @@ def fixture_with_id(table: str, row_id: int) -> tuple[dict[str, Any], dict[str, 
         .ticket(ids["tickets"], ids["customers"], order_id=ids["orders"])
         .reply(ids["ticket_replies"], ids["tickets"], "A reply")
         .note(ids["ticket_notes"], ids["tickets"], "A note")
+        .staff(ids["staff"], password=STAFF_PASSWORD)
         .build()
     )
     data["order_items"][0]["id"] = ids["order_items"]
@@ -434,6 +437,11 @@ def test_fixture_id_at_the_maximum_loads_and_reads_back(client: TestClient, tabl
     assert ticket["id"] == ids["tickets"]
     assert [r["id"] for r in ticket["replies"]] == [ids["ticket_replies"]]
     assert [n["id"] for n in ticket["notes"]] == [ids["ticket_notes"]]
+    # Staff rows have no read route; the store's credential check returns the id.
+    credentials = {"email": f"staff{ids['staff']}@example.com", "password": STAFF_PASSWORD}
+    staff = client.post("/auth/staff/verify", json=credentials)
+    assert staff.status_code == 200, staff.text
+    assert staff.json()["id"] == ids["staff"]
 
 
 @pytest.mark.parametrize("table", STORE_TABLES)
