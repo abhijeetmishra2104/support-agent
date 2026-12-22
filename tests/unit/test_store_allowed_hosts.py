@@ -75,7 +75,15 @@ def test_check_allowed_hosts_never_echoes_the_refused_value() -> None:
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setenv("STORE_DATABASE_URL", UNREACHABLE_DATABASE_URL)
-    for name in ("ALLOWED_HOSTS", "WEB_ORIGIN", "ENABLE_ADMIN_ROUTES"):
+    # ENVIRONMENT and STORE_SERVICE_TOKEN too (feature 12): a shell set up for production
+    # would otherwise stop create_app() before the Host check is reached.
+    for name in (
+        "ALLOWED_HOSTS",
+        "WEB_ORIGIN",
+        "ENABLE_ADMIN_ROUTES",
+        "ENVIRONMENT",
+        "STORE_SERVICE_TOKEN",
+    ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
