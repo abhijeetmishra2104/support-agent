@@ -74,8 +74,15 @@ def verify_password(password_hash: str | None, password: str) -> bool:
     return matched and password_hash is not None
 
 
+def prepare_dummy_hash() -> None:
+    """Build the dummy hash now. The store calls this at start-up, so even the first
+    unknown email costs one verify and no hash, the same as a wrong password."""
+    _dummy_hash()
+
+
 @cache
 def _dummy_hash() -> str:
     # A random password nobody knows, hashed with the same parameters as a real one, so
-    # verifying against it costs the same. Built once, on the first check that needs it.
+    # verifying against it costs the same. Built once: at start-up in the running store,
+    # or on first use where nothing started it (scripts and unit tests).
     return hash_password(secrets.token_urlsafe(32))

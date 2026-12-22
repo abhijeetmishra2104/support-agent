@@ -12,6 +12,7 @@ from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
 from backend.faults import WriteFaults
 from backend.origin import OriginCheck
+from backend.passwords import prepare_dummy_hash
 from backend.routes import admin, auth, customers, health, orders, tickets
 from backend.schemas.common import error_responses
 from backend.service_token import ServiceTokenCheck
@@ -23,6 +24,9 @@ DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "backend")
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Before serving, so the first sign-in with an unknown email takes no longer than any
+    # other failed one; built lazily, its extra hash would show that the email is unknown.
+    prepare_dummy_hash()
     yield
     app.state.engine.dispose()
 
