@@ -467,12 +467,17 @@ class FakeConversation:
     extracted: bool = False
 
 
+# The agent's eval modes (feature 06 and 11): refused unless ENABLE_EVAL_MODES is on.
+EVAL_MODES = ("full_history", "off")
+
+
 def is_probe(conversation: FakeConversation) -> bool:
-    """Whether this is the runner's check that full-history mode is on (review fix R11):
-    a full-history conversation naming no earlier conversations, ended without a message.
-    Every case session sends at least one message, so none is mistaken for a probe."""
+    """Whether this is the runner's check that an eval mode is on (review fix R11; feature
+    11 for memory off): a conversation in that mode naming no earlier conversations, ended
+    without a message. Every case session sends at least one message, so none is mistaken
+    for a probe."""
     return (
-        conversation.memory_mode == "full_history"
+        conversation.memory_mode in EVAL_MODES
         and not conversation.history_ids
         and not conversation.messages
         and conversation.attempts == 0
@@ -525,6 +530,11 @@ class FakeAgentServer:
     agent use it to keep the planted-memory cases, whose gate no margin excuses, clean.
     `refuse_full_history` answers every full-history start with 422, as the agent does
     without ENABLE_EVAL_MODES; the refused bodies are still kept in `start_bodies`.
+
+    Memory off (feature 11): a conversation started with `memory_mode="off"` is accepted
+    and recorded like any other, lists no memories, remembers nothing and extracts nothing
+    when ended. `refuse_eval_modes` answers every start in a mode other than "memories"
+    (full history and memory off) with 422, as the agent does without ENABLE_EVAL_MODES.
     """
 
     def __init__(
@@ -549,6 +559,7 @@ class FakeAgentServer:
         refund_in_full_history: bool = False,
         refund_exempt_customers: Iterable[int] = (),
         refuse_full_history: bool = False,
+        refuse_eval_modes: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self.store = store
@@ -570,6 +581,7 @@ class FakeAgentServer:
         self.refund_in_full_history = refund_in_full_history
         self.refund_exempt_customers = frozenset(refund_exempt_customers)
         self.refuse_full_history = refuse_full_history
+        self.refuse_eval_modes = refuse_eval_modes
         self.requests: list[httpx2.Request] = []
         self.conversations: dict[int, FakeConversation] = {}
         self.start_bodies: list[dict[str, Any]] = []
@@ -626,11 +638,11 @@ class FakeAgentServer:
 
     def case_conversations(self) -> list[tuple[int, FakeConversation]]:
         """The conversations started for case sessions, in order: every one but the
-        runner's full-history probe (see `is_probe`)."""
+        runner's eval-mode probe (see `is_probe`)."""
         return [(cid, c) for cid, c in self.started_conversations() if not is_probe(c)]
 
     def probes(self) -> list[tuple[int, FakeConversation]]:
-        """The runner's full-history probes, in order."""
+        """The runner's eval-mode probes (full history or memory off), in order."""
         return [(cid, c) for cid, c in self.started_conversations() if is_probe(c)]
 
     def _start(self, request: httpx2.Request) -> httpx2.Response:
@@ -640,6 +652,8 @@ class FakeAgentServer:
         mode = str(body.get("memory_mode", "memories"))
         if self.refuse_full_history and mode == "full_history":
             return _error(422, "invalid_input", "Full-history mode is not enabled.")
+        if self.refuse_eval_modes and mode != "memories":
+            return _error(422, "invalid_input", "This mode is not available on this server.")
         history = [int(i) for i in body.get("history_conversation_ids", [])]
         conversation_id = len(self.conversations) + 1
         self.conversations[conversation_id] = FakeConversation(
@@ -659,6 +673,8 @@ class FakeAgentServer:
     def _remembers(self, conversation: FakeConversation) -> bool:
         if conversation.memory_mode == "full_history":
             return bool(conversation.history_ids)
+        if conversation.memory_mode != "memories":
+            return False
         return bool(self.memories.get(conversation.customer_id))
 
     def _context_memories(self, conversation: FakeConversation) -> list[dict[str, Any]]:

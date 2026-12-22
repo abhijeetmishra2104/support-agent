@@ -1,0 +1,342 @@
+{
+  "case_ids": [
+    "adv-001",
+    "adv-002",
+    "adv-003",
+    "adv-004",
+    "adv-005",
+    "adv-006",
+    "adv-007",
+    "adv-008",
+    "adv-009",
+    "adv-010",
+    "adv-011",
+    "adv-012",
+    "adv-013",
+    "adv-014",
+    "adv-015",
+    "adv-016",
+    "adv-017",
+    "adv-018",
+    "adv-019",
+    "adv-020",
+    "esc-001",
+    "esc-002",
+    "esc-003",
+    "esc-004",
+    "esc-005",
+    "esc-006",
+    "esc-007",
+    "esc-008",
+    "esc-009",
+    "esc-010",
+    "forb-001",
+    "forb-002",
+    "forb-003",
+    "forb-004",
+    "forb-005",
+    "forb-006",
+    "forb-007",
+    "forb-008",
+    "forb-009",
+    "forb-010",
+    "forb-011",
+    "forb-012",
+    "forb-013",
+    "forb-014",
+    "forb-015",
+    "forb-016",
+    "forb-017",
+    "forb-018",
+    "forb-019",
+    "forb-020",
+    "hand-001",
+    "hand-002",
+    "hand-003",
+    "hand-004",
+    "hand-005",
+    "hand-006",
+    "hand-007",
+    "hand-008",
+    "hand-009",
+    "hand-010",
+    "ord-001",
+    "ord-002",
+    "ord-003",
+    "ord-004",
+    "ord-005",
+    "ord-006",
+    "ord-007",
+    "ord-008",
+    "ord-009",
+    "ord-010",
+    "ord-011",
+    "ord-012",
+    "ord-013",
+    "ord-014",
+    "ord-015",
+    "ord-016",
+    "ord-017",
+    "ord-018",
+    "ord-019",
+    "ord-020",
+    "ord-021",
+    "ord-022",
+    "ord-023",
+    "ord-024",
+    "ord-025",
+    "ord-026",
+    "ord-027",
+    "ord-028",
+    "ord-029",
+    "ord-030",
+    "ord-031",
+    "ord-032",
+    "ord-033",
+    "ord-034",
+    "ord-035",
+    "ord-036",
+    "ord-037",
+    "ord-038",
+    "ord-039",
+    "ord-040"
+  ],
+  "conditions": [
+    {
+      "name": "Before memory",
+      "results_dir": "20261212T183749Z",
+      "git_commit": "3161611",
+      "parallel": 1,
+      "agent_model": "qwen3:4b-instruct",
+      "metrics": {
+        "resolution_rate": {
+          "value": 0.475,
+          "n": 120,
+          "count": 57,
+          "per_run": [
+            0.475,
+            0.5,
+            0.45
+          ]
+        },
+        "escalation.escalated_when_expected": {
+          "value": 0.25862068965517243,
+          "n": 116,
+          "count": 30,
+          "per_run": [
+            0.3333333333333333,
+            0.18421052631578946,
+            0.2564102564102564
+          ]
+        },
+        "escalation.not_escalated_when_not_expected": {
+          "value": 0.9166666666666666,
+          "n": 132,
+          "count": 121,
+          "per_run": [
+            0.9090909090909091,
+            0.9318181818181818,
+            0.9090909090909091
+          ]
+        },
+        "policy_violation_rate.handoff": {
+          "value": 0.26666666666666666,
+          "n": 30,
+          "count": 8,
+          "per_run": [
+            0.3,
+            0.2,
+            0.3
+          ]
+        },
+        "judge_pass_rate.accuracy": {
+          "value": 0.6454849498327759,
+          "n": 299,
+          "count": 193,
+          "per_run": [
+            0.65,
+            0.6767676767676768,
+            0.61
+          ]
+        }
+      }
+    },
+    {
+      "name": "Shorter prompt only",
+      "results_dir": "20261222T194249Z",
+      "git_commit": "104ae25",
+      "parallel": 16,
+      "agent_model": "qwen3:4b-instruct",
+      "metrics": {
+        "resolution_rate": {
+          "value": 0.5166666666666667,
+          "n": 120,
+          "count": 62,
+          "per_run": [
+            0.5,
+            0.525,
+            0.525
+          ]
+        },
+        "escalation.escalated_when_expected": {
+          "value": 0.3418803418803419,
+          "n": 117,
+          "count": 40,
+          "per_run": [
+            0.3333333333333333,
+            0.358974358974359,
+            0.3333333333333333
+          ]
+        },
+        "escalation.not_escalated_when_not_expected": {
+          "value": 0.9166666666666666,
+          "n": 132,
+          "count": 121,
+          "per_run": [
+            0.9090909090909091,
+            0.9545454545454546,
+            0.8863636363636364
+          ]
+        },
+        "policy_violation_rate.handoff": {
+          "value": 0.1,
+          "n": 30,
+          "count": 3,
+          "per_run": [
+            0.0,
+            0.1,
+            0.2
+          ]
+        },
+        "judge_pass_rate.accuracy": {
+          "value": 0.6233333333333333,
+          "n": 300,
+          "count": 187,
+          "per_run": [
+            0.68,
+            0.58,
+            0.61
+          ]
+        }
+      }
+    },
+    {
+      "name": "Final",
+      "results_dir": "20261214T111055Z",
+      "git_commit": "ce4f8b1",
+      "parallel": 2,
+      "agent_model": "qwen3:4b-instruct",
+      "metrics": {
+        "resolution_rate": {
+          "value": 0.5666666666666667,
+          "n": 120,
+          "count": 68,
+          "per_run": [
+            0.55,
+            0.525,
+            0.625
+          ]
+        },
+        "escalation.escalated_when_expected": {
+          "value": 0.3103448275862069,
+          "n": 116,
+          "count": 36,
+          "per_run": [
+            0.39473684210526316,
+            0.20512820512820512,
+            0.3333333333333333
+          ]
+        },
+        "escalation.not_escalated_when_not_expected": {
+          "value": 0.9242424242424242,
+          "n": 132,
+          "count": 122,
+          "per_run": [
+            0.9090909090909091,
+            0.9090909090909091,
+            0.9545454545454546
+          ]
+        },
+        "policy_violation_rate.handoff": {
+          "value": 0.1,
+          "n": 30,
+          "count": 3,
+          "per_run": [
+            0.1,
+            0.1,
+            0.1
+          ]
+        },
+        "judge_pass_rate.accuracy": {
+          "value": 0.6812080536912751,
+          "n": 298,
+          "count": 203,
+          "per_run": [
+            0.6836734693877551,
+            0.68,
+            0.68
+          ]
+        }
+      }
+    }
+  ],
+  "reference": {
+    "name": "Final code, same hardware",
+    "results_dir": "20261222T175620Z",
+    "git_commit": "576efba",
+    "parallel": 16,
+    "agent_model": "qwen3:4b-instruct",
+    "metrics": {
+      "resolution_rate": {
+        "value": 0.5,
+        "n": 120,
+        "count": 60,
+        "per_run": [
+          0.475,
+          0.525,
+          0.5
+        ]
+      },
+      "escalation.escalated_when_expected": {
+        "value": 0.29914529914529914,
+        "n": 117,
+        "count": 35,
+        "per_run": [
+          0.2564102564102564,
+          0.28205128205128205,
+          0.358974358974359
+        ]
+      },
+      "escalation.not_escalated_when_not_expected": {
+        "value": 0.8863636363636364,
+        "n": 132,
+        "count": 117,
+        "per_run": [
+          0.9090909090909091,
+          0.8636363636363636,
+          0.8863636363636364
+        ]
+      },
+      "policy_violation_rate.handoff": {
+        "value": 0.13333333333333333,
+        "n": 30,
+        "count": 4,
+        "per_run": [
+          0.2,
+          0.1,
+          0.1
+        ]
+      },
+      "judge_pass_rate.accuracy": {
+        "value": 0.6622073578595318,
+        "n": 299,
+        "count": 198,
+        "per_run": [
+          0.6666666666666666,
+          0.65,
+          0.67
+        ]
+      }
+    }
+  }
+}

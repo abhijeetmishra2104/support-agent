@@ -5,7 +5,9 @@ baseline, and record why in docs/adr/. Only a full run (every case, three runs, 
 infrastructure error) is accepted, because a baseline built from less would make later
 full runs look better or worse than they are; `--allow-partial` overrides that on purpose.
 A run where more than 5% of the conversations errored is refused even then: its metrics
-rest on too few conversations to compare anything with.
+rest on too few conversations to compare anything with. So is a memory-off run (feature
+11): it measures the agent with memory switched off, which is never how it serves
+customers. A run that played an earlier run's case list (`--cases-from`) is partial.
 
 The baseline keeps the headline metrics and one row per conversation, so later runs
 recompute it over exactly the cases they ran; it never keeps transcripts, verdict reasons,
@@ -60,6 +62,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     run = read_json(folder / RUN_FILE)
     summary = read_json(folder / SUMMARY_FILE)
     lines = read_conversations(folder)
+    if run.get("memory_off") or summary.get("memory_off"):
+        # Not even --allow-partial: later runs with memory on would be judged against it.
+        print(
+            "This run played every conversation with memory switched off (--memory-off), "
+            "an ablation and never how the agent serves customers, so no baseline was written."
+        )
+        return 2
     errors = sum(1 for line in lines if line.get("status") != "ok")
     if too_many_errors(errors, len(lines), DEFAULT_ERROR_MARGIN):
         # Not even --allow-partial: the metrics would rest on too few conversations.
@@ -102,6 +111,8 @@ def _partial_reasons(
     reasons: list[str] = []
     if run.get("subset") != "all":
         reasons.append(f"subset {run.get('subset')!r}, not 'all'")
+    if run.get("cases_from"):
+        reasons.append(f"only the cases of {run.get('cases_from')} (--cases-from)")
     if run.get("runs") != FULL_RUNS:
         reasons.append(f"{run.get('runs')} run(s), not {FULL_RUNS}")
     errors = sum(1 for line in lines if line.get("status") != "ok")

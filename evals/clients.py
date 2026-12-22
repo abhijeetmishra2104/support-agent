@@ -33,8 +33,9 @@ END_TIMEOUT_SECONDS: Final = 600.0
 STORE_TIMEOUT_SECONDS: Final = 10.0
 
 # How a conversation learns about the customer's earlier conversations: from the memories
-# extracted when they ended, or from their full transcripts replayed (the comparison mode).
-MemoryMode = Literal["memories", "full_history"]
+# extracted when they ended, from their full transcripts replayed (the comparison mode), or
+# not at all (memory off: the ablation's shorter-prompt-only condition).
+MemoryMode = Literal["memories", "full_history", "off"]
 Extraction = Literal["ok", "failed", "skipped"]
 
 
@@ -52,9 +53,10 @@ class AdminRoutesDisabled(EvalApiError):  # noqa: N818 (the plan fixes the name)
 
 
 class EvalModesDisabled(EvalApiError):  # noqa: N818 (named like AdminRoutesDisabled)
-    """POST /conversations answered 422 to a full-history start: the agent runs without
-    ENABLE_EVAL_MODES. The runner's own full-history body is always well formed, so a 422
-    there means the mode is off, and every later full-history start would fail the same way.
+    """POST /conversations answered 422 to a start in an eval mode (full history or memory
+    off): the agent runs without ENABLE_EVAL_MODES. The runner's own body is always well
+    formed, so a 422 there means the mode is refused, and every later start in that mode
+    would fail the same way.
     """
 
 
@@ -271,7 +273,8 @@ class AgentApi:
         history_ids: Sequence[int] = (),
     ) -> int:
         """Start a conversation. In full-history mode `history_ids` are the customer's
-        earlier conversations the agent replays instead of reading memories.
+        earlier conversations the agent replays instead of reading memories; with memory
+        off the agent neither reads nor saves memories.
 
         The default body is only the customer id, exactly as before feature 06, so the
         request an ordinary case sends is unchanged.
@@ -283,7 +286,7 @@ class AgentApi:
         try:
             response = _request(self._http, "POST", "/conversations", 201, json=body)
         except EvalApiError as error:
-            if memory_mode == "full_history" and error.status_code == 422:
+            if memory_mode != "memories" and error.status_code == 422:
                 raise EvalModesDisabled(
                     "POST /conversations", error.status_code, error.code
                 ) from None

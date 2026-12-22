@@ -123,8 +123,10 @@ async def health() -> HealthOut:
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
     """Start a conversation for a customer the store knows. In full_history mode, the
     named earlier conversations (this customer's own) are replayed instead of the notes;
-    that mode is for the evals and is refused with 422 unless eval modes are on. 429 when
-    this address started too many conversations this minute."""
+    in off mode, memory is switched off (no notes, memory tools, memory policy or
+    extraction). Both modes are for the evals and are refused with 422, before the customer
+    is looked up, unless eval modes are on. 429 when this address started too many
+    conversations this minute."""
     conversation = service.start_conversation(
         body.customer_id, body.memory_mode, body.history_conversation_ids
     )

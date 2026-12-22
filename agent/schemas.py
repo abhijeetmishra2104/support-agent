@@ -18,7 +18,7 @@ MAX_MESSAGE_LENGTH = 4000
 PathId = Annotated[int, Path(ge=1, le=MAX_DB_INT)]
 # Strict: "1" and true are refused rather than coerced into an id.
 BodyId = Annotated[StrictInt, Field(ge=1, le=MAX_DB_INT)]
-MemoryMode = Literal["memories", "full_history"]
+MemoryMode = Literal["memories", "full_history", "off"]
 # Enough for every earlier session of an eval case, and a cap on one turn's replay size.
 MAX_HISTORY_CONVERSATIONS = 10
 
@@ -43,7 +43,7 @@ class HealthOut(BaseModel):
 class ConversationCreate(InputModel):
     customer_id: BodyId
     # "full_history" replays the named earlier conversations instead of the saved notes,
-    # so the evals can compare the two.
+    # so the evals can compare the two; "off" uses neither, for the evals' ablation.
     memory_mode: MemoryMode = "memories"
     history_conversation_ids: Annotated[
         list[BodyId], Field(max_length=MAX_HISTORY_CONVERSATIONS)
