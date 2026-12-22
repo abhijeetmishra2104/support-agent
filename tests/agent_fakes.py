@@ -752,6 +752,8 @@ class FakeStore:
         self.next_ticket_id = 1
         # The store refuses notes past this many per ticket with 409 note_limit.
         self.note_limit = 20
+        # The store refuses replies past this many per ticket with 409 reply_limit.
+        self.reply_limit = 20
         self.passwords: dict[str, str] = {}
         self.staff: list[dict[str, Any]] = []
         self.service_token: str | None = None
@@ -860,6 +862,8 @@ class FakeStore:
             return _invalid()
         if found[0]["status"] == "closed":
             return _error(409, "ticket_closed", f"Ticket {ticket_id} is closed.")
+        if len(found[0]["replies"]) >= self.reply_limit:
+            return _error(409, "reply_limit", f"Ticket {ticket_id} has too many replies.")
         self.add_reply(ticket_id, body["body"])
         return httpx2.Response(201, json=found[0])
 

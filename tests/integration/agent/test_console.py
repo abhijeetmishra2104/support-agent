@@ -127,6 +127,75 @@ def test_replying_to_a_closed_ticket_is_409(
     assert response.json()["code"] == "ticket_closed"
 
 
+# The store caps a ticket's replies at 20 (MAX_REPLIES_PER_TICKET) and answers 409
+# reply_limit past it. The console passes that on as a 409 the person can act on, not as
+# the store being down.
+REPLY_LIMIT = 20
+
+
+def _fill_replies(store: FakeStore, ticket_id: int, count: int = REPLY_LIMIT) -> None:
+    for number in range(count):
+        store.add_reply(ticket_id, f"Still looking into it #{number}")
+
+
+def test_the_reply_that_fills_a_ticket_is_accepted(
+    staff_client: TestClient, fake_store: FakeStore, tickets: tuple[int, int]
+) -> None:
+    _fill_replies(fake_store, tickets[0], REPLY_LIMIT - 1)
+
+    response = _reply(staff_client, tickets[0])
+
+    assert response.is_success, response.text
+    assert len(fake_store.ticket(tickets[0])["replies"]) == REPLY_LIMIT
+
+
+def test_replying_to_a_full_ticket_is_409_reply_limit(
+    staff_client: TestClient, fake_store: FakeStore, tickets: tuple[int, int]
+) -> None:
+    _fill_replies(fake_store, tickets[0])
+
+    response = _reply(staff_client, tickets[0])
+
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "reply_limit"
+    assert isinstance(body["message"], str) and body["message"].strip()
+    assert REPLY not in body["message"]
+
+
+def test_a_reply_to_a_full_ticket_stores_nothing(
+    staff_client: TestClient, fake_store: FakeStore, tickets: tuple[int, int]
+) -> None:
+    _fill_replies(fake_store, tickets[0])
+
+    _reply(staff_client, tickets[0])
+
+    replies = fake_store.ticket(tickets[0])["replies"]
+    assert len(replies) == REPLY_LIMIT
+    assert REPLY not in [r["body"] for r in replies]
+
+
+def test_a_full_ticket_keeps_answering_reply_limit(
+    staff_client: TestClient, fake_store: FakeStore, tickets: tuple[int, int]
+) -> None:
+    _fill_replies(fake_store, tickets[0])
+
+    statuses = [_reply(staff_client, tickets[0]).status_code for _ in range(3)]
+
+    assert statuses == [409, 409, 409]
+
+
+def test_a_full_closed_ticket_still_answers_ticket_closed(
+    staff_client: TestClient, fake_store: FakeStore, tickets: tuple[int, int]
+) -> None:
+    _fill_replies(fake_store, tickets[1])
+
+    response = _reply(staff_client, tickets[1])
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "ticket_closed"
+
+
 def test_replying_to_a_missing_ticket_is_404(staff_client: TestClient) -> None:
     response = _reply(staff_client, 424242)
 

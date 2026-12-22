@@ -22,7 +22,12 @@ import pytest
 
 from agent.policy.decisions import Allowed
 from agent.tools.schemas import AddressView
-from agent.tools.store_client import StoreClient, StoreUnavailable, make_store_client
+from agent.tools.store_client import (
+    StoreClient,
+    StoreConflict,
+    StoreUnavailable,
+    make_store_client,
+)
 from tests.agent_fakes import (
     CUSTOMER_PASSWORDS,
     STAFF_ACCOUNT,
@@ -322,6 +327,69 @@ def test_reply_to_ticket_posts_the_body(client: StoreClient, store: FakeStore) -
 
     assert store.posts_to(f"/tickets/{ticket_id}/replies") == [{"body": "We are on it."}]
     assert [r["body"] for r in store.ticket(ticket_id)["replies"]] == ["We are on it."]
+
+
+# The store caps a ticket's replies at 20 (MAX_REPLIES_PER_TICKET) and answers 409
+# reply_limit past it; the client passes that on as a conflict, as it does ticket_closed.
+REPLY_LIMIT = 20
+
+
+def _fill_replies(store: FakeStore, ticket_id: int, count: int) -> None:
+    for number in range(count):
+        store.add_reply(ticket_id, f"Still looking into it #{number}")
+
+
+def test_reply_to_ticket_that_fills_the_ticket_is_accepted(
+    client: StoreClient, store: FakeStore
+) -> None:
+    ticket_id = _open_ticket(client)
+    _fill_replies(store, ticket_id, REPLY_LIMIT - 1)
+
+    client.reply_to_ticket(ticket_id, body="We are on it.")
+
+    assert len(store.ticket(ticket_id)["replies"]) == REPLY_LIMIT
+
+
+def test_reply_to_a_full_ticket_raises_reply_limit(client: StoreClient, store: FakeStore) -> None:
+    ticket_id = _open_ticket(client)
+    _fill_replies(store, ticket_id, REPLY_LIMIT)
+
+    with pytest.raises(StoreConflict) as raised:
+        client.reply_to_ticket(ticket_id, body="We are on it.")
+
+    assert raised.value.code == "reply_limit"
+    assert len(store.ticket(ticket_id)["replies"]) == REPLY_LIMIT
+
+
+def test_reply_to_a_closed_ticket_raises_ticket_closed(
+    client: StoreClient, store: FakeStore
+) -> None:
+    ticket_id = _open_ticket(client)
+    store.close_ticket(ticket_id)
+
+    with pytest.raises(StoreConflict) as raised:
+        client.reply_to_ticket(ticket_id, body="We are on it.")
+
+    assert raised.value.code == "ticket_closed"
+
+
+@pytest.mark.parametrize("code", ["ticket_closed", "reply_limit"])
+def test_reply_to_ticket_conflict_carries_only_its_code(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    message = "STORE-MESSAGE-5521 must not be passed on."
+    _pointed_at(
+        monkeypatch,
+        httpx2.MockTransport(
+            lambda request: httpx2.Response(409, json={"code": code, "message": message})
+        ),
+    )
+
+    with pytest.raises(StoreConflict) as raised:
+        make_store_client(STORE_BASE_URL, TOKEN).reply_to_ticket(1, body="Hello")
+
+    assert raised.value.code == code
+    assert message not in str(raised.value)
 
 
 def test_close_ticket_posts_to_the_close_route(client: StoreClient, store: FakeStore) -> None:
