@@ -22,6 +22,8 @@ import type {
   TranscriptEntry,
   TranscriptKind,
   TurnMemory,
+  UsageSummary,
+  UsageWindow,
 } from "../api/types.ts";
 
 export type Service = "agent" | "store";
@@ -124,7 +126,7 @@ function roleFor(service: Service, path: string): SessionRole | null {
   if (service !== "agent") {
     return null;
   }
-  if (path.startsWith("/console/")) {
+  if (path.startsWith("/console/") || path.startsWith("/admin/")) {
     return "staff";
   }
   if (path.startsWith("/conversations") || path.startsWith("/customers/")) {
@@ -154,7 +156,8 @@ function headersOf(init: RequestInit): Record<string, string> {
  *
  * Like the real agent API, it keeps who is signed in (`session`): conversation and
  * customer routes answer 401 not_signed_in without a customer session, /customers/{id}/...
- * answers 404 for another customer's id, and /console/ routes need a staff session.
+ * answers 404 for another customer's id, and /console/ and /admin/ routes need a staff
+ * session.
  * Setting `session.customer` or `session.staff` to null mimics a cookie that expired.
  */
 export class FakeApi {
@@ -611,6 +614,38 @@ export function ticket(id: number, fields: Partial<Ticket> = {}): Ticket {
   };
 }
 
+export const REFUSAL_COUNTS_NOTE =
+  "Refused requests are counted in memory and start again from zero when the agent restarts.";
+
+/** One window of GET /admin/usage with every figure at zero; `fields` overrides. */
+export function usageWindow(fields: Partial<UsageWindow> = {}): UsageWindow {
+  return {
+    since: "2026-12-23T00:00:00Z",
+    conversations_started: 0,
+    messages: 0,
+    model_calls: 0,
+    model_errors: 0,
+    cost_usd: 0,
+    refused_rate_limit: 0,
+    refused_spending_limit: 0,
+    tickets_opened: 0,
+    ...fields,
+  };
+}
+
+/** A GET /admin/usage body: a quiet day, no daily cost limit, counters since 08:00 UTC. */
+export function usageSummary(fields: Partial<UsageSummary> = {}): UsageSummary {
+  return {
+    generated_at: "2026-12-23T15:04:05Z",
+    today: usageWindow(),
+    last_7_days: usageWindow({ since: "2026-12-17T00:00:00Z" }),
+    daily_limit: null,
+    refusal_counts_since: "2026-12-23T08:00:00Z",
+    refusal_counts_note: REFUSAL_COUNTS_NOTE,
+    ...fields,
+  };
+}
+
 function authRoutes(api: FakeApi, role: SessionRole, prefix: string): void {
   api
     .on("POST", "agent", `${prefix}/login`, (call) => {
@@ -638,7 +673,7 @@ interface FakeApiOptions {
 }
 
 /** A FakeApi with both services healthy, two customers and a staff member who can sign
- * in, customer 1's orders, no tickets, no memories, and conversation 42 (customer 1) / 43
+ * in, customer 1's orders, no tickets, a quiet usage summary, no memories, and conversation 42 (customer 1) / 43
  * (customer 2) ready to start for whoever is signed in. */
 export function createFakeApi(options: FakeApiOptions = {}): FakeApi {
   const api = new FakeApi();
@@ -660,6 +695,7 @@ export function createFakeApi(options: FakeApiOptions = {}): FakeApi {
     .json("GET", "agent", `/customers/${CUSTOMER_ID}/orders`, ORDERS)
     .json("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/orders`, [])
     .json("GET", "agent", "/console/tickets", [])
+    .json("GET", "agent", "/admin/usage", usageSummary())
     .json("GET", "agent", `/customers/${CUSTOMER_ID}/memories`, memoryList(CUSTOMER_ID, []))
     .json("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/memories`, memoryList(OTHER_CUSTOMER_ID, []))
     .on("POST", "agent", "/conversations", (call) => {
