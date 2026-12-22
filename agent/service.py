@@ -31,6 +31,7 @@ from typing import Any, Literal, cast
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from agent.auth import Account, Role
 from agent.config import AgentSettings, ConfigError
 from agent.conversations import (
     IDLE_BATCH,
@@ -90,6 +91,7 @@ from agent.tools.base import (
     utc_now,
 )
 from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
+from agent.tools.schemas import AccountView
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
 
 logger = logging.getLogger(__name__)
@@ -106,6 +108,11 @@ class CustomerNotFound(Exception):  # noqa: N818 (the plan fixes the name)
 
 class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
     """No memory with that id belongs to the customer: missing, or someone else's."""
+
+
+class InvalidCredentials(Exception):  # noqa: N818 (named like the other service errors)
+    """The email or the password is wrong, or the account has no password: the store does
+    not say which, and neither does the answer."""
 
 
 class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
@@ -245,6 +252,17 @@ class AgentService:
             return create_conversation(
                 session, customer_id, memory_mode=memory_mode, history_conversation_ids=owned
             )
+
+    def sign_in(self, role: Role, email: str, password: str) -> Account:
+        """The account these credentials belong to, checked by the store. Raises
+        InvalidCredentials, the same for a wrong email as for a wrong password, or
+        StoreUnavailable."""
+        store = self.store
+        verify = store.verify_customer if role == "customer" else store.verify_staff
+        account: AccountView | None = verify(email, password)
+        if account is None:
+            raise InvalidCredentials()
+        return Account(id=account.id, name=account.name, role=account.role)
 
     def send_message(
         self, conversation_id: int, text: str, *, customer_id: int

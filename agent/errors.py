@@ -17,7 +17,12 @@ from agent.auth import NOT_SIGNED_IN_MESSAGE, NotSignedIn
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
 from agent.ratelimit import RATE_LIMITED_MESSAGE, RateLimited
-from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
+from agent.service import (
+    CustomerNotFound,
+    EvalModeDisabled,
+    InvalidCredentials,
+    MemoryNotFound,
+)
 from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
 
@@ -36,6 +41,9 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     CustomerNotFound: (404, "customer_not_found", "No customer with that id in the store."),
     # No session cookie, or one that is tampered with, expired or of the other role.
     NotSignedIn: (401, "not_signed_in", NOT_SIGNED_IN_MESSAGE),
+    # One answer for a wrong email, a wrong password and an account without a password,
+    # so it never tells which emails have accounts.
+    InvalidCredentials: (401, "invalid_credentials", "The email or password is not right."),
     ConversationEnded: (
         409,
         "conversation_ended",

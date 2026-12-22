@@ -14,7 +14,8 @@ from agent.ratelimit import FixedWindowLimiter
 from agent.service import AgentService
 
 # The routes with a rate limit. Each has its own counts, so using up one leaves the others.
-LimitedRoute = Literal["start", "message", "end"]
+# "login" is shared by the customer and the staff sign-in and has its own setting.
+LimitedRoute = Literal["start", "message", "end", "login"]
 LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
 
 

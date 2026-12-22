@@ -4,7 +4,15 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import Path
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StrictInt,
+    model_validator,
+)
 
 from agent.loop import Outcome
 from agent.memory import MemoryType
@@ -27,6 +35,18 @@ def _reject_nul(value: str) -> str:
     # The fixed message matters: validation errors are returned, and must not quote input.
     if "\x00" in value:
         raise ValueError("must not contain the NUL character (\\u0000)")
+    return value
+
+
+def _reject_nul_secret(value: SecretStr) -> SecretStr:
+    if "\x00" in value.get_secret_value():
+        raise ValueError("must not contain the NUL character (\\u0000)")
+    return value
+
+
+def _reject_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
     return value
 
 
@@ -202,6 +222,40 @@ class ModelUsageOut(BaseModel):
 class UsageOut(BaseModel):
     conversation_id: int
     models: list[ModelUsageOut]  # sorted by model name, then purpose
+
+
+# The store's own limits, so a request the store would refuse never reaches it. Email is
+# RFC 5321's maximum; passwords are capped so hashing one stays cheap.
+MAX_EMAIL_LENGTH = 320
+MAX_PASSWORD_LENGTH = 128
+
+
+class LoginIn(InputModel):
+    email: Annotated[
+        str, Field(min_length=1, max_length=MAX_EMAIL_LENGTH), AfterValidator(_reject_nul)
+    ]
+    # SecretStr keeps the password out of every repr, log line and traceback; the schema
+    # marks it write-only.
+    password: Annotated[
+        SecretStr,
+        Field(min_length=1, max_length=MAX_PASSWORD_LENGTH),
+        AfterValidator(_reject_nul_secret),
+    ]
+
+
+class AccountOut(BaseModel):
+    """Who is signed in. Never an email, a password or a hash."""
+
+    id: int
+    name: str
+    role: Literal["customer", "staff"]
+
+
+class MeOut(BaseModel):
+    """Who is signed in on this browser, as a customer and as staff; null for neither."""
+
+    customer: AccountOut | None
+    staff: AccountOut | None
 
 
 class ErrorBody(BaseModel):

@@ -34,9 +34,10 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.api_auth import router as auth_router
 from agent.auth import SessionSigner, SessionUser
 from agent.config import AgentSettings, load_settings
-from agent.deps import LIMITED_ROUTES, CustomerDep, ServiceDep, rate_limit
+from agent.deps import LIMITED_ROUTES, CustomerDep, LimitedRoute, ServiceDep, rate_limit
 from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
@@ -274,6 +275,19 @@ def _event_data(event: TurnEvent) -> str:
     return json.dumps(asdict(event))
 
 
+def _rate_limiters(settings: AgentSettings) -> dict[LimitedRoute, FixedWindowLimiter]:
+    """One limiter per limited route; none for a route whose setting is unset. The message
+    setting covers starting, messaging and ending, each with its own counts; sign-in has
+    its own setting."""
+    limiters: dict[LimitedRoute, FixedWindowLimiter] = {}
+    if settings.message_rate_limit_per_minute is not None:
+        for route in LIMITED_ROUTES:
+            limiters[route] = FixedWindowLimiter(settings.message_rate_limit_per_minute)
+    if settings.login_rate_limit_per_minute is not None:
+        limiters["login"] = FixedWindowLimiter(settings.login_rate_limit_per_minute)
+    return limiters
+
+
 def create_app(
     settings: AgentSettings | None = None,
     *,
@@ -314,13 +328,13 @@ def create_app(
     app.state.service = service
     # Read by the session dependencies; the secret stays inside the signer.
     app.state.session_signer = SessionSigner(settings.session_secret)
-    limit = settings.message_rate_limit_per_minute
-    # One limiter per route, all with the same allowance; none when the setting is unset.
-    app.state.rate_limiters = (
-        {} if limit is None else {route: FixedWindowLimiter(limit) for route in LIMITED_ROUTES}
-    )
+    # Secure cookies only when the web UI is served over https: a browser drops a Secure
+    # cookie set over plain http, which would make local sign-in impossible.
+    app.state.secure_cookies = (settings.web_origin or "").startswith("https://")
+    app.state.rate_limiters = _rate_limiters(settings)
     register_error_handlers(app)
     app.include_router(router)
+    app.include_router(auth_router)
     # The last one added runs first: an unknown Host is refused before the body is read.
     # The origin check sits just inside the Host check, so a write from another site's page
     # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
