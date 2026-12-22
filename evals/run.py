@@ -1,6 +1,7 @@
 """`python -m evals.run`: run the eval suite and compare it with the baseline.
 
-    python -m evals.run [--subset {smoke,all,memory}] [--runs N] [--parallel N]
+    python -m evals.run [--subset {smoke,all,memory} | --cases-from RESULTS_DIR]
+                        [--runs N] [--parallel N]
                         [--memory {memories,full-history,both}]
                         [--margin F] [--violation-margin F] [--error-margin F]
                         [--baseline PATH] [--yes]
@@ -59,6 +60,10 @@ comparable, while `full-history` plays nothing; either way the runner names the 
 and exits 3. A refusal during the cases themselves (the agent restarted mid-run) still
 stops the full-history conversations at the first one, instead of playing on and counting
 every one of them as an error.
+
+`--cases-from RESULTS_DIR` (feature 11) plays exactly the cases an earlier run played (the
+`case_ids` of its run.json), in dataset order, so an ablation's new condition covers the
+same cases as the runs it is compared with. `evals.baseline` treats such a run as partial.
 """
 
 import argparse
@@ -78,7 +83,15 @@ from urllib.parse import urlsplit
 from agent.config import ConfigError
 from agent.llm import ModelCallRecord, ModelClient, ModelUnavailable
 from agent.schemas import ModelUsageOut, TranscriptOut
-from evals.cases import FULL_RUNS, Case, MemoryKind, load_cases, select_cases
+from evals.cases import (
+    FULL_RUNS,
+    Case,
+    MemoryKind,
+    Subset,
+    load_cases,
+    select_case_ids,
+    select_cases,
+)
 from evals.checks.handoff import (
     Step,
     post_escalation_signal,
@@ -142,7 +155,7 @@ from evals.metrics import (
 )
 from evals.model_calls import CallLog, make_judge_model
 from evals.report import TOKEN_NOTE, format_failures, format_summary, format_unattributed
-from evals.results import ResultsWriter
+from evals.results import RUN_FILE, ResultsWriter, read_json
 from evals.simulator import (
     Conversation,
     Simulator,
@@ -225,12 +238,20 @@ def _unit_interval(text: str) -> float:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m evals.run", description=__doc__)
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
         "--subset",
         choices=("smoke", "all", "memory"),
         default="all",
         help="smoke: 15 cases run once (a quick check); all: every case, 3 runs (the default); "
         "memory: only the memory cases, run once",
+    )
+    selection.add_argument(
+        "--cases-from",
+        type=Path,
+        default=None,
+        metavar="RESULTS_DIR",
+        help="play exactly the cases of an earlier run (its run.json case_ids), 3 runs",
     )
     parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
@@ -272,6 +293,8 @@ class RunPlan:
     violation_margin: float
     error_margin: float
     memory: MemoryChoice = "memories"
+    # The results folder whose case list this run replays, as given on the command line.
+    cases_from: str | None = None
 
     @property
     def memory_cases(self) -> list[Case]:
@@ -301,8 +324,12 @@ def _sessions(cases: Sequence[Case]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    cases = _selected_cases(args.subset, args.cases_from)
+    if isinstance(cases, str):
+        print(f"Cannot start: {cases}.")
+        return EXIT_NOT_RUN
     plan = RunPlan(
-        cases=select_cases(load_cases(), args.subset),
+        cases=cases,
         runs=args.runs if args.runs is not None else DEFAULT_RUNS[args.subset],
         parallel=args.parallel,
         subset=args.subset,
@@ -310,6 +337,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         violation_margin=args.violation_margin,
         error_margin=args.error_margin,
         memory=args.memory if args.memory is not None else DEFAULT_MEMORY[args.subset],
+        cases_from=str(args.cases_from) if args.cases_from is not None else None,
     )
     settings = load_settings()
     # The key is needed only to run: the estimate is useful without it.
@@ -371,6 +399,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_NOT_RUN
     print(f"Baseline: {baseline_path}" if baseline is not None else "Baseline: none")
     return _run(plan, settings, prices, baseline)
+
+
+def _selected_cases(subset: Subset, cases_from: Path | None) -> list[Case] | str:
+    """The cases to play, or why they cannot be chosen."""
+    cases = load_cases()
+    if cases_from is None:
+        return select_cases(cases, subset)
+    listed = _read_case_ids(cases_from)
+    if isinstance(listed, str):
+        return listed
+    try:
+        return select_case_ids(cases, listed)
+    except ValueError as error:
+        return f"{cases_from / RUN_FILE} lists {error}"
+
+
+def _read_case_ids(results_dir: Path) -> list[str] | str:
+    """The `case_ids` an earlier run's run.json lists, or why they cannot be read."""
+    path = results_dir / RUN_FILE
+    try:
+        listed = read_json(path).get("case_ids")
+    except (OSError, ValueError):
+        # json.JSONDecodeError is a ValueError, as is read_json's "not an object".
+        return f"cannot read {path}"
+    if not isinstance(listed, list) or not all(isinstance(i, str) for i in listed):
+        return f"{path} has no list of case ids (case_ids)"
+    return listed
 
 
 def _missing(*settings: tuple[str, str | None]) -> str:
@@ -1143,6 +1198,7 @@ def _finish(
             "unattributed_changes": len(totals.unattributed),
             "unreconciled_runs": totals.unreconciled_runs,
             "memory_mode": plan.memory,
+            "cases_from": plan.cases_from,
             "token_counts": TOKEN_NOTE,
             "eval_modes_refused": totals.eval_modes_refused,
             # Not in error_count and not in the error margin: the pass is never gated.
@@ -1222,6 +1278,7 @@ def _run_info(
         "violation_margin": plan.violation_margin,
         "error_margin": plan.error_margin,
         "memory_mode": plan.memory,
+        "cases_from": plan.cases_from,
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
         "judge_model": settings.judge_model,
