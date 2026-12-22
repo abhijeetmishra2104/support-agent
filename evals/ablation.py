@@ -15,11 +15,20 @@ verdict is left out of its pass rate; memory cases and the full-history pass are
 read. Every figure also has its value per run. Two conditions differ by no more than
 run-to-run noise when their per-run [min, max] ranges overlap.
 
-The script refuses folders whose agent or judge models differ, whose single-session cases
-differ, or whose memory-off flags do not match their role. `--write PATH` also saves the
-figures as JSON (the README quotes that file), creating its folder when missing. Latency
-and cost are left out: the three runs were made on different hardware at different
-parallelism.
+The script refuses (exit 2, nothing written) folders whose agent or judge models differ,
+whose single-session cases differ, or whose memory-off flags do not match their role
+(memory off for --prompt-only, on for the other two). It also refuses any folder that is
+not a finished run fit to stand for its condition: fewer than two runs or a line without
+its run_index (the noise claim needs per-run values), a line that is not a JSON object, a
+summary.json missing or marking the run as stopped early or refused its eval mode, a
+run.json with no finished_at, or more than the runner's default error margin (0.05) of its
+conversations errored, whatever margin the run itself was made with.
+
+`--write PATH` also saves the figures as JSON (the README quotes that file), creating its
+folder when missing. The file names each results folder by its name only (the run
+timestamp), never by a path that would show where the files sit on someone's machine.
+Latency and cost are left out: the three runs were made on different hardware at
+different parallelism.
 """
 
 import argparse
@@ -28,10 +37,17 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, TypeGuard
 
+from evals.compare import DEFAULT_ERROR_MARGIN, too_many_errors
 from evals.metrics import Metric, Outcome, metrics_from_outcomes
-from evals.results import CONVERSATIONS_FILE, RUN_FILE, read_conversations, read_json
+from evals.results import (
+    CONVERSATIONS_FILE,
+    RUN_FILE,
+    SUMMARY_FILE,
+    read_conversations,
+    read_json,
+)
 
 MEMORY_CATEGORY: Final = "memory"
 # metric key -> the row label in the table.
@@ -42,6 +58,8 @@ METRICS: Final[dict[str, str]] = {
     "policy_violation_rate.handoff": "Violations after a handoff",
     "judge_pass_rate.accuracy": "Accuracy judge",
 }
+# Per-run values need at least two runs to give a range.
+MIN_RUNS: Final = 2
 
 
 class Role(NamedTuple):
@@ -68,10 +86,11 @@ class AblationError(Exception):
 
 @dataclass(frozen=True)
 class Run:
-    """One results folder: its run.json and its conversation lines."""
+    """One results folder: its run.json, its summary.json and its conversation lines."""
 
     folder: Path
     info: Mapping[str, Any]
+    summary: Mapping[str, Any]
     lines: Sequence[Mapping[str, Any]]
 
 
@@ -81,6 +100,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         runs = [load_run(folder) for folder in folders]
         check_comparable(runs)
+        for run in runs:
+            check_finished(run)
+            check_per_run(run)
         case_ids = shared_case_ids(runs)
         conditions = [
             condition(role.name, run, case_ids) for role, run in zip(ROLES, runs, strict=True)
@@ -109,17 +131,20 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def load_run(folder: Path) -> Run:
-    """A results folder's run.json and conversation lines (never the full-history file)."""
+    """A results folder's run.json, summary.json and conversation lines (never the
+    full-history file)."""
     try:
         info = read_json(folder / RUN_FILE)
+        summary = read_json(folder / SUMMARY_FILE)
         lines = read_conversations(folder)
     except (OSError, ValueError) as error:
         raise AblationError(
-            f"{folder} has no readable {RUN_FILE} and {CONVERSATIONS_FILE} ({error})"
+            f"{folder} has no readable {RUN_FILE}, {SUMMARY_FILE} and {CONVERSATIONS_FILE} "
+            f"({error})"
         ) from None
     if not all(isinstance(line, dict) for line in lines):
         raise AblationError(f"{folder / CONVERSATIONS_FILE} has a line that is not an object")
-    return Run(folder=folder, info=info, lines=lines)
+    return Run(folder=folder, info=info, summary=summary, lines=lines)
 
 
 def check_comparable(runs: Sequence[Run]) -> None:
@@ -130,9 +155,55 @@ def check_comparable(runs: Sequence[Run]) -> None:
         if len(used) != 1:
             raise AblationError(f"the runs used different models ({field}: {sorted(used)})")
     for role, run in zip(ROLES, runs, strict=True):
-        if bool(run.info.get("memory_off", False)) != role.memory_off:
+        # `is True`: only the runner's own flag marks a memory-off run.
+        if (run.info.get("memory_off") is True) != role.memory_off:
             expected = "a memory-off run" if role.memory_off else "a run with memory on"
             raise AblationError(f"{role.option} must be {expected}: {run.folder}")
+
+
+def check_finished(run: Run) -> None:
+    """Raises AblationError unless the run finished and the runner could compare it: not
+    stopped early, not refused its eval mode, finished_at recorded, and no more than the
+    runner's default error margin of its conversations errored. The default margin, not the
+    run's own --error-margin: a run allowed more errors does not stand for its condition.
+
+    A summary written before eval modes existed has no eval_modes_refused (or null): fine.
+    """
+    if run.summary.get("stopped_early") is not False:
+        raise AblationError(f"{run.folder} stopped early (stopped_early in {SUMMARY_FILE})")
+    if run.summary.get("eval_modes_refused") not in (None, False):
+        raise AblationError(f"{run.folder} was refused its eval mode ({SUMMARY_FILE})")
+    if not run.info.get("finished_at"):
+        raise AblationError(f"{run.folder} never finished (no finished_at in {RUN_FILE})")
+    errors, conversations = run.summary.get("error_count"), run.summary.get("conversations")
+    if not _is_count(errors) or not _is_count(conversations) or conversations == 0:
+        raise AblationError(f"{run.folder / SUMMARY_FILE} has no error_count of conversations")
+    if too_many_errors(errors, conversations, DEFAULT_ERROR_MARGIN):
+        raise AblationError(
+            f"{run.folder} has {errors} of {conversations} conversations errored, more than "
+            f"{DEFAULT_ERROR_MARGIN:.0%}"
+        )
+
+
+def check_per_run(run: Run) -> None:
+    """Raises AblationError unless the run has per-run values: at least two runs, and every
+    line naming the run it belongs to. A line in no run would count in the overall rate but
+    in no per-run value, so the two would disagree."""
+    runs = run.info.get("runs")
+    if not _is_count(runs) or runs < MIN_RUNS:
+        raise AblationError(f"{run.folder} has fewer than {MIN_RUNS} runs (runs in {RUN_FILE})")
+    for line in run.lines:
+        index = line.get("run_index")
+        if not _is_count(index) or index >= runs:
+            raise AblationError(
+                f"{run.folder / CONVERSATIONS_FILE} has a line without a run_index below {runs} "
+                f"(case {line.get('case_id')})"
+            )
+
+
+def _is_count(value: Any) -> TypeGuard[int]:
+    # bool is an int subclass; True is not a count.
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def shared_case_ids(runs: Sequence[Run]) -> list[str]:
@@ -220,7 +291,7 @@ def condition(name: str, run: Run, case_ids: Sequence[str]) -> dict[str, Any]:
         overall = condition_metrics(lines)
         by_run = [
             condition_metrics(line for line in lines if line.get("run_index") == index)
-            for index in range(int(run.info.get("runs", 0)))
+            for index in range(int(run.info["runs"]))
         ]
     except (KeyError, TypeError, ValueError) as error:
         raise AblationError(f"{run.folder} has a malformed conversation line ({error!r})") from None
