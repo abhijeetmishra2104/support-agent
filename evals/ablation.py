@@ -33,7 +33,6 @@ from typing import Any, Final
 from evals.metrics import Metric, Outcome, metrics_from_outcomes
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, read_conversations, read_json
 
-REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 MEMORY_CATEGORY: Final = "memory"
 # metric key -> the row label in the table.
 METRICS: Final[dict[str, str]] = {
@@ -214,7 +213,8 @@ def condition(name: str, run: Run, case_ids: Sequence[str]) -> dict[str, Any]:
         raise AblationError(f"{run.folder} has a malformed conversation line ({error!r})") from None
     return {
         "name": name,
-        "results_dir": _display_path(run.folder),
+        # The folder's name (the run timestamp) only: a path could name a home folder.
+        "results_dir": run.folder.resolve().name,
         "git_commit": run.info.get("git_commit"),
         "parallel": run.info.get("parallel"),
         "agent_model": run.info.get("agent_model"),
@@ -285,15 +285,6 @@ def noise_lines(conditions: Sequence[Mapping[str, Any]]) -> list[str]:
                 f"{label}: {older['name']} -> {newer['name']}: {change:+.1f} points, {verdict}"
             )
     return lines
-
-
-def _display_path(folder: Path) -> str:
-    """Relative to the repository when inside it, so the file does not name a home folder."""
-    resolved = folder.resolve()
-    try:
-        return str(resolved.relative_to(REPO_ROOT))
-    except ValueError:
-        return str(folder)
 
 
 if __name__ == "__main__":
