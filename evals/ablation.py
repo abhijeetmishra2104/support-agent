@@ -1,6 +1,7 @@
 """`python -m evals.ablation`: which change helped, memory or the shorter prompt (feature 11).
 
-    python -m evals.ablation --before DIR --prompt-only DIR --final DIR [--write PATH]
+    python -m evals.ablation --before DIR --prompt-only DIR --final DIR
+        [--reference DIR] [--write PATH]
 
 Between the before-memory baseline and the final one two things changed at once: memory
 was added and the prompt was cut down. A third run, today's code with memory switched off
@@ -25,8 +26,16 @@ the run as stopped early or refused its eval mode, a run.json with no finished_a
 than the runner's default error margin (0.05) of its conversations errored, whatever margin
 the run itself was made with.
 
+`--reference DIR` adds the final code played on the same hardware as the memory-off run
+(the final condition and the memory-off run were made on different machines). It is held
+to the same checks as the conditions, must be a run with memory on that played every
+shared case, and is measured over the shared cases only (its other cases are left out). It
+is printed as its own one-row table after the three-column table, which it never changes,
+with one noise line per metric comparing "Shorter prompt only" with it.
+
 `--write PATH` also saves the figures as JSON (the README quotes that file), creating its
-folder when missing. The file names each results folder by its name only (the run
+folder when missing; with --reference the JSON gains a top-level "reference" shaped like
+a condition. The file names each results folder by its name only (the run
 timestamp), never by a path that would show where the files sit on someone's machine.
 Latency and cost are left out: the three runs were made on different hardware at
 different parallelism.
@@ -77,6 +86,9 @@ ROLES: Final = (
     Role("--prompt-only", "Shorter prompt only", memory_off=True),
     Role("--final", "Final", memory_off=False),
 )
+# The --reference folder: the final code on the same hardware as the memory-off run.
+REFERENCE: Final = Role("--reference", "Final code, same hardware", memory_off=False)
+PROMPT_ONLY: Final = 1  # the index in ROLES the reference is compared with
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 2
 
@@ -108,14 +120,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         conditions = [
             condition(role.name, run, case_ids) for role, run in zip(ROLES, runs, strict=True)
         ]
+        reference = None
+        if args.reference is not None:
+            reference = reference_condition(load_run(args.reference), runs, case_ids)
     except AblationError as error:
         print(f"Cannot compare: {error}.")
         return EXIT_REFUSED
     print(format_table(conditions))
+    if reference is not None:
+        print()
+        print(format_reference_table(reference))
     print()
-    print("\n".join(noise_lines(conditions)))
+    lines = noise_lines(conditions)
+    if reference is not None:
+        lines += noise_lines([conditions[PROMPT_ONLY], reference])
+    print("\n".join(lines))
     if args.write is not None:
-        data = {"case_ids": case_ids, "conditions": conditions}
+        data: dict[str, Any] = {"case_ids": case_ids, "conditions": conditions}
+        if reference is not None:
+            data["reference"] = reference
         args.write.parent.mkdir(parents=True, exist_ok=True)
         args.write.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {args.write}")
@@ -127,6 +150,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--before", type=Path, required=True, metavar="DIR")
     parser.add_argument("--prompt-only", type=Path, required=True, metavar="DIR")
     parser.add_argument("--final", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--reference", type=Path, default=None, metavar="DIR")
     parser.add_argument("--write", type=Path, default=None, metavar="PATH")
     return parser
 
@@ -181,6 +205,32 @@ def check_comparable(runs: Sequence[Run]) -> None:
         if (run.info.get("memory_off") is True) != role.memory_off:
             expected = "a memory-off run" if role.memory_off else "a run with memory on"
             raise AblationError(f"{role.option} must be {expected}: {run.folder}")
+
+
+def reference_condition(
+    reference: Run, runs: Sequence[Run], case_ids: Sequence[str]
+) -> dict[str, Any]:
+    """The --reference folder as a condition over the shared cases, after the same checks
+    as the conditions: the same models, memory on, finished, per-run values, and every
+    shared case played. `runs` are the three conditions, already checked."""
+    for field in ("agent_model", "judge_model"):
+        if str(reference.info.get(field)) != str(runs[0].info.get(field)):
+            raise AblationError(
+                f"{REFERENCE.option} used a different model ({field}: "
+                f"{reference.info.get(field)}): {reference.folder}"
+            )
+    if reference.info.get("memory_off") is True:
+        raise AblationError(f"{REFERENCE.option} must be a run with memory on: {reference.folder}")
+    check_finished(reference)
+    check_per_run(reference)
+    played = {str(case_id) for case_id in _case_ids(reference)}
+    missing = [case_id for case_id in case_ids if case_id not in played]
+    if missing:
+        raise AblationError(
+            f"{reference.folder} did not play every shared case (missing: "
+            f"{', '.join(missing[:10])})"
+        )
+    return condition(REFERENCE.name, reference, case_ids)
 
 
 def check_finished(run: Run) -> None:
@@ -358,6 +408,20 @@ def format_table(conditions: Sequence[Mapping[str, Any]]) -> str:
         cells = [_cell(c["metrics"][key]) for c in conditions]
         rows.append("| " + " | ".join([label, *cells]) + " |")
     return "\n".join(rows)
+
+
+def format_reference_table(reference: Mapping[str, Any]) -> str:
+    """The reference as a one-row markdown table: one column per metric, each cell as the
+    three-column table shows it."""
+    header = ["Run", *METRICS.values()]
+    cells = [str(reference["name"]), *(_cell(reference["metrics"][key]) for key in METRICS)]
+    return "\n".join(
+        [
+            "| " + " | ".join(header) + " |",
+            "|" + "|".join(["---", *(["---:"] * len(METRICS))]) + "|",
+            "| " + " | ".join(cells) + " |",
+        ]
+    )
 
 
 def _cell(figure: Mapping[str, Any]) -> str:
