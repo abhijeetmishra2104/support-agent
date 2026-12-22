@@ -24,6 +24,9 @@ ESCALATED_CONTEXT = (
 # every request; forget_memory's description says how to forget. It says when it was true:
 # a note saved during the conversation brings the notes section on the next turn instead.
 NO_NOTES_CONTEXT = "No saved notes were found for this customer when this turn started."
+# The policy's memory bullets run from this heading to the next "## " section of system.md.
+_MEMORY_POLICY_START = "\n\nMemory:\n"
+_NEXT_SECTION = "\n\n## "
 
 
 @cache
@@ -38,7 +41,12 @@ def handoff_prompt() -> str:
 
 
 def build_instructions(
-    today: date, *, escalated: bool = False, with_notes: bool = False, memory_tools: bool = True
+    today: date,
+    *,
+    escalated: bool = False,
+    with_notes: bool = False,
+    memory_tools: bool = True,
+    memory_policy: bool = True,
 ) -> str:
     """The prompt plus what changes per conversation or turn. The date lets the model
     reason about "last week" or "30 days" without guessing; the escalated line tells it a
@@ -48,8 +56,13 @@ def build_instructions(
     used: the notes section (for `search_memory` and `forget_memory`) only when the
     customer has notes, one context line without (only `forget_memory` is offered), and
     nothing when neither tool is (memory off, or a full-history conversation).
+
+    `memory_policy=False` also leaves out the policy's "Memory:" bullets. Only the eval
+    mode with memory off asks for that, so its prompt differs from today's in the memory
+    part alone; every other caller gets the prompt unchanged.
     """
-    parts = [system_prompt()]
+    prompt = system_prompt()
+    parts = [prompt if memory_policy else _without_memory_policy(prompt)]
     if memory_tools and with_notes:
         parts.append(_template(_NOTES_SECTION_FILE))
     context = f"Today's date (UTC): {today.isoformat()}"
@@ -59,6 +72,19 @@ def build_instructions(
         context += f"\n{ESCALATED_CONTEXT}"
     parts.append(f"## Context\n\n{context}")
     return "\n\n".join(parts)
+
+
+def _without_memory_policy(prompt: str) -> str:
+    """The prompt without its "Memory:" block, from the blank line before the heading up
+    to the next section. Refused (ValueError) unless the block is there exactly once, so a
+    reworded system.md fails loudly instead of quietly keeping the bullets."""
+    if prompt.count(_MEMORY_POLICY_START) != 1:
+        raise ValueError("the prompt must hold exactly one Memory: block")
+    start = prompt.index(_MEMORY_POLICY_START)
+    end = prompt.find(_NEXT_SECTION, start + len(_MEMORY_POLICY_START))
+    if end == -1:
+        raise ValueError("the Memory: block must be followed by another section")
+    return prompt[:start] + prompt[end:]
 
 
 class PastLine(Protocol):
