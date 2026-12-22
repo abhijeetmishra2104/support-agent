@@ -8,13 +8,14 @@ import { createElement } from "react";
 import { expect, vi } from "vitest";
 import { App } from "../App.tsx";
 import type {
+  Account,
   Conversation,
-  CustomerListItem,
   EndResult,
   HandoffSummary,
   Memory,
   MemoryList,
   OrderSummary,
+  SessionRole,
   Ticket,
   TicketSummary,
   Transcript,
@@ -103,6 +104,35 @@ export interface RecordedCall {
 
 export type Handler = (call: RecordedCall) => Response | Promise<Response>;
 
+/** An account the fake agent API signs in. */
+export interface FakeAccount {
+  role: SessionRole;
+  id: number;
+  name: string;
+  email: string;
+  password: string;
+}
+
+export const NOT_SIGNED_IN = { code: "not_signed_in", message: "Please sign in." } as const;
+export const INVALID_CREDENTIALS = {
+  code: "invalid_credentials",
+  message: "The email or password is not right.",
+} as const;
+
+/** The agent routes a customer session guards, and the ones a staff session guards. */
+function roleFor(service: Service, path: string): SessionRole | null {
+  if (service !== "agent") {
+    return null;
+  }
+  if (path.startsWith("/console/")) {
+    return "staff";
+  }
+  if (path.startsWith("/conversations") || path.startsWith("/customers/")) {
+    return "customer";
+  }
+  return null;
+}
+
 function routeKey(method: string, service: Service, path: string): string {
   return `${method.toUpperCase()} ${service} ${path}`;
 }
@@ -121,12 +151,42 @@ function headersOf(init: RequestInit): Record<string, string> {
  * unrouted request gets a 404 and is recorded in `unmatched`. Setting `down.agent` or
  * `down.store` makes every request to that service reject, as fetch does when nothing
  * listens on the port.
+ *
+ * Like the real agent API, it keeps who is signed in (`session`): conversation and
+ * customer routes answer 401 not_signed_in without a customer session, /customers/{id}/...
+ * answers 404 for another customer's id, and /console/ routes need a staff session.
+ * Setting `session.customer` or `session.staff` to null mimics a cookie that expired.
  */
 export class FakeApi {
   readonly calls: RecordedCall[] = [];
   readonly unmatched: RecordedCall[] = [];
   readonly down: Record<Service, boolean> = { agent: false, store: false };
+  readonly session: Record<SessionRole, Account | null> = { customer: null, staff: null };
+  readonly accounts: FakeAccount[] = [];
   private readonly routes = new Map<string, Handler>();
+
+  /** Signs `account` in on the fake server, as a successful login would. */
+  signInAs(account: FakeAccount): this {
+    this.session[account.role] = { id: account.id, name: account.name };
+    return this;
+  }
+
+  /** The guard the real agent API applies before any handler runs. */
+  private refusal(call: RecordedCall): Response | null {
+    const role = roleFor(call.service, call.path);
+    if (role === null) {
+      return null;
+    }
+    const account = this.session[role];
+    if (account === null) {
+      return errorResponse(401, NOT_SIGNED_IN.code, NOT_SIGNED_IN.message);
+    }
+    const customerId = /^\/customers\/(\d+)\//.exec(call.path)?.[1];
+    if (role === "customer" && customerId !== undefined && Number(customerId) !== account.id) {
+      return errorResponse(404, "customer_not_found", "No customer with that id.");
+    }
+    return null;
+  }
 
   on(method: string, service: Service, path: string, handler: Handler): this {
     this.routes.set(routeKey(method, service, path), handler);
@@ -186,6 +246,10 @@ export class FakeApi {
     }
     if (this.down[service]) {
       return Promise.reject(new TypeError("Failed to fetch"));
+    }
+    const refused = this.refusal(call);
+    if (refused !== null) {
+      return Promise.resolve(refused);
     }
     const handler = this.routes.get(routeKey(method, service, call.path));
     if (handler === undefined) {
@@ -345,10 +409,29 @@ export const OTHER_CUSTOMER_ID = 2;
 export const CONVERSATION_ID = 42;
 export const OTHER_CONVERSATION_ID = 43;
 
-export const CUSTOMERS: CustomerListItem[] = [
-  { id: CUSTOMER_ID, name: "Ada Lovelace" },
-  { id: OTHER_CUSTOMER_ID, name: "Grace Hopper" },
-];
+export const CUSTOMER_ACCOUNT: FakeAccount = {
+  role: "customer",
+  id: CUSTOMER_ID,
+  name: "Ada Lovelace",
+  email: "ada@example.test",
+  password: "ada-test-password",
+};
+
+export const OTHER_CUSTOMER_ACCOUNT: FakeAccount = {
+  role: "customer",
+  id: OTHER_CUSTOMER_ID,
+  name: "Grace Hopper",
+  email: "grace@example.test",
+  password: "grace-test-password",
+};
+
+export const STAFF_ACCOUNT: FakeAccount = {
+  role: "staff",
+  id: 1,
+  name: "Sam Staff",
+  email: "sam@example.test",
+  password: "sam-test-password",
+};
 
 export const ORDERS: OrderSummary[] = [
   {
@@ -528,22 +611,63 @@ export function ticket(id: number, fields: Partial<Ticket> = {}): Ticket {
   };
 }
 
-/** A FakeApi with both services healthy, two customers, customer 1's orders, no tickets,
- * no memories, and conversation 42 (customer 1) / 43 (customer 2) ready to start. */
-export function createFakeApi(): FakeApi {
-  const api = new FakeApi();
+function authRoutes(api: FakeApi, role: SessionRole, prefix: string): void {
   api
+    .on("POST", "agent", `${prefix}/login`, (call) => {
+      const body = call.body as { email?: unknown; password?: unknown } | null;
+      const account = api.accounts.find(
+        (candidate) =>
+          candidate.role === role && candidate.email === body?.email && candidate.password === body.password,
+      );
+      if (account === undefined) {
+        return errorResponse(401, INVALID_CREDENTIALS.code, INVALID_CREDENTIALS.message);
+      }
+      api.signInAs(account);
+      return jsonResponse({ id: account.id, name: account.name, role });
+    })
+    .on("POST", "agent", `${prefix}/logout`, () => {
+      api.session[role] = null;
+      return noContent();
+    });
+}
+
+interface FakeApiOptions {
+  /** Who is signed in when the app loads. Both, by default, so a test of a view starts
+   * inside it; the sign-in tests start with nobody. */
+  signedIn?: { customer?: FakeAccount | null; staff?: FakeAccount | null };
+}
+
+/** A FakeApi with both services healthy, two customers and a staff member who can sign
+ * in, customer 1's orders, no tickets, no memories, and conversation 42 (customer 1) / 43
+ * (customer 2) ready to start for whoever is signed in. */
+export function createFakeApi(options: FakeApiOptions = {}): FakeApi {
+  const api = new FakeApi();
+  api.accounts.push(CUSTOMER_ACCOUNT, OTHER_CUSTOMER_ACCOUNT, STAFF_ACCOUNT);
+  const customer = options.signedIn?.customer === undefined ? CUSTOMER_ACCOUNT : options.signedIn.customer;
+  const staff = options.signedIn?.staff === undefined ? STAFF_ACCOUNT : options.signedIn.staff;
+  if (customer !== null) {
+    api.signInAs(customer);
+  }
+  if (staff !== null) {
+    api.signInAs(staff);
+  }
+  authRoutes(api, "customer", "/auth");
+  authRoutes(api, "staff", "/auth/staff");
+  api
+    .on("GET", "agent", "/auth/me", () => jsonResponse({ customer: api.session.customer, staff: api.session.staff }))
     .json("GET", "agent", "/health", { status: "ok" })
     .json("GET", "store", "/health", { status: "ok" })
-    .json("GET", "store", "/customers", CUSTOMERS)
-    .json("GET", "store", `/customers/${CUSTOMER_ID}/orders`, ORDERS)
-    .json("GET", "store", `/customers/${OTHER_CUSTOMER_ID}/orders`, [])
-    .json("GET", "store", "/tickets", [])
+    .json("GET", "agent", `/customers/${CUSTOMER_ID}/orders`, ORDERS)
+    .json("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/orders`, [])
+    .json("GET", "agent", "/console/tickets", [])
     .json("GET", "agent", `/customers/${CUSTOMER_ID}/memories`, memoryList(CUSTOMER_ID, []))
     .json("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/memories`, memoryList(OTHER_CUSTOMER_ID, []))
     .on("POST", "agent", "/conversations", (call) => {
-      const body = call.body as { customer_id?: unknown } | null;
-      const customerId = typeof body?.customer_id === "number" ? body.customer_id : CUSTOMER_ID;
+      // The customer comes from the session; the real API refuses one in the body.
+      if (call.body !== null && typeof call.body === "object" && "customer_id" in call.body) {
+        return errorResponse(422, "invalid_request", "customer_id is not accepted.");
+      }
+      const customerId = api.session.customer?.id ?? CUSTOMER_ID;
       const id = customerId === OTHER_CUSTOMER_ID ? OTHER_CONVERSATION_ID : CONVERSATION_ID;
       return jsonResponse(conversation(id, customerId), 201);
     })
@@ -622,12 +746,30 @@ export async function startConversation(user: UserEvent): Promise<HTMLTextAreaEl
   return box;
 }
 
-/** Picks `customerId` in the top bar's customer picker, once the store's list has loaded. */
-export async function selectCustomer(user: UserEvent, customerId: number): Promise<void> {
-  const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: /customer/i });
-  await waitFor(() => expect(picker.querySelectorAll("option").length).toBeGreaterThan(1));
-  await user.selectOptions(picker, String(customerId));
-  await waitFor(() => expect(picker.value).toBe(String(customerId)));
+/** Fills in the sign-in form on screen and submits it. */
+export async function signIn(user: UserEvent, account: Pick<FakeAccount, "email" | "password">): Promise<void> {
+  const email = await screen.findByLabelText<HTMLInputElement>(/^email/i);
+  const password = screen.getByLabelText<HTMLInputElement>(/^password/i);
+  await user.clear(email);
+  await user.type(email, account.email);
+  await user.clear(password);
+  await user.type(password, account.password);
+  await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+}
+
+/** Presses Sign out in the top bar and waits for the sign-in page. */
+export async function signOut(user: UserEvent): Promise<void> {
+  await user.click(within(screen.getByRole("banner")).getByRole("button", { name: /sign out/i }));
+  await screen.findByLabelText(/^email/i);
+}
+
+/** Changes the signed-in customer the only way the app allows: sign out, then sign in as
+ * the other customer. Waits until the view behind the sign-in page is back. */
+export async function switchCustomer(user: UserEvent, account: FakeAccount): Promise<void> {
+  await signOut(user);
+  await signIn(user, account);
+  await waitFor(() => expect(screen.queryByLabelText(/^email/i)).toBeNull());
+  await waitFor(() => expect(within(screen.getByRole("banner")).getByText(account.name)).toBeTruthy());
 }
 
 /** Presses one of the top bar's view tabs. */
