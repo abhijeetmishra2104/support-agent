@@ -25,18 +25,26 @@ class StubService:
         self.started: list[int] = []
         self.sent: list[tuple[int, str]] = []
         self.ended: list[int] = []
+        # Feature 12: the customer each send and end was made for, as the CLI passed it.
+        self.owners: list[tuple[str, int | None]] = []
 
     def start_conversation(self, customer_id: int) -> SimpleNamespace:
         self.started.append(customer_id)
         return SimpleNamespace(id=CONVERSATION_ID, customer_id=customer_id)
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int | None = None
+    ) -> Iterator[TurnEvent]:
         self.sent.append((conversation_id, text))
+        self.owners.append(("send_message", customer_id))
         return iter(self.events)
 
-    def end_conversation(self, conversation_id: int) -> SimpleNamespace:
+    def end_conversation(
+        self, conversation_id: int, *, customer_id: int | None = None
+    ) -> SimpleNamespace:
         # Feature 06: ending a conversation extracts memories from it.
         self.ended.append(conversation_id)
+        self.owners.append(("end_conversation", customer_id))
         return SimpleNamespace(
             conversation_id=conversation_id,
             ended_at=datetime(2026, 12, 13, 12, 0, tzinfo=UTC),
@@ -283,7 +291,9 @@ def test_messages_are_sent_before_the_conversation_is_ended(
 class EndedService(StubService):
     """A service whose conversation was ended elsewhere: every message is refused."""
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int | None = None
+    ) -> Iterator[TurnEvent]:
         self.sent.append((conversation_id, text))
         raise ConversationEnded()
 
@@ -310,7 +320,9 @@ def test_a_conversation_ended_elsewhere_stops_the_chat_with_a_message(
 class PausedService(StubService):
     """A service whose day's model cost is over the limit: every message is refused."""
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int | None = None
+    ) -> Iterator[TurnEvent]:
         from agent.spending import DemoPaused
 
         self.sent.append((conversation_id, text))
@@ -333,3 +345,22 @@ def test_a_paused_demo_prints_the_paused_message_without_a_traceback(
     assert PAUSED_MESSAGE in output
     assert "Traceback" not in output
     assert "DemoPaused" not in output
+
+
+# Feature 12: the terminal chat is an operator's tool with no sign-in; it acts as the
+# --customer it was given, and the service's owner check still applies to every call.
+
+
+def test_the_chat_sends_and_ends_as_the_customer_it_was_started_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = StubService([ReplyEvent(text="It shipped.", outcome="answered")])
+    monkeypatch.setattr(agent.cli, "load_settings", lambda: SimpleNamespace())
+    monkeypatch.setattr(agent.cli, "build_service", lambda _settings: service)
+    monkeypatch.setattr("sys.stdin", io.StringIO("Where is my order?\nexit\n"))
+
+    code = main(["--customer", "2"])
+
+    assert code == 0
+    assert service.started == [2]
+    assert service.owners == [("send_message", 2), ("end_conversation", 2)]
