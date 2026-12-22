@@ -7,7 +7,10 @@ can never quietly turn the production checks off. A value under 32 bytes is refu
 everywhere. Neither secret appears in the settings' repr or in an error message.
 """
 
+from collections.abc import Iterator
+
 import pytest
+from sqlalchemy import Engine
 
 from agent.config import (
     DEV_SESSION_SECRET,
@@ -18,6 +21,9 @@ from agent.config import (
     check_secret,
     load_settings,
 )
+from agent.db import make_engine, make_sessionmaker
+from agent.service import AgentService
+from tests.agent_fakes import FAKE_MODEL, ScriptedModel, default_store, store_client
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 AUTH_ENV = (
@@ -340,3 +346,60 @@ def test_the_eval_mode_refusal_never_quotes_a_secret(clean_env: pytest.MonkeyPat
 
     assert STRONG_SECRET not in str(raised.value)
     assert STRONG_TOKEN not in str(raised.value)
+
+
+# Review fix: create_app refuses production settings with eval modes on, like the store's
+# create_app does for admin routes, so settings built in code cannot skip load_settings' check.
+
+
+@pytest.fixture
+def engine() -> Iterator[Engine]:
+    engine = make_engine(UNREACHABLE_DATABASE_URL)
+    yield engine
+    engine.dispose()
+
+
+def _app_settings(*, production: bool, enable_eval_modes: bool) -> AgentSettings:
+    return AgentSettings(
+        database_url=UNREACHABLE_DATABASE_URL,
+        backend_url="http://store.test",
+        agent_model=FAKE_MODEL,
+        openai_api_key="test-key-not-real",
+        embedding_model="fake-embedding-model",
+        production=production,
+        enable_eval_modes=enable_eval_modes,
+        session_secret=STRONG_SECRET,
+        store_service_token=STRONG_TOKEN,
+    )
+
+
+def _service(engine: Engine) -> AgentService:
+    return AgentService(
+        sessions=make_sessionmaker(engine),
+        model=ScriptedModel(),
+        store=store_client(default_store().transport),
+    )
+
+
+def test_create_app_refuses_production_settings_with_eval_modes(engine: Engine) -> None:
+    from agent.api import create_app
+
+    settings = _app_settings(production=True, enable_eval_modes=True)
+
+    with pytest.raises(ConfigError, match="ENABLE_EVAL_MODES"):
+        create_app(settings, service=_service(engine))
+
+
+@pytest.mark.parametrize(
+    ("production", "enable_eval_modes"),
+    [(True, False), (False, True), (False, False)],
+    ids=["production", "development-with-eval-modes", "development"],
+)
+def test_create_app_accepts_eval_modes_only_outside_production(
+    engine: Engine, production: bool, enable_eval_modes: bool
+) -> None:
+    from agent.api import create_app
+
+    settings = _app_settings(production=production, enable_eval_modes=enable_eval_modes)
+
+    assert create_app(settings, service=_service(engine)) is not None
