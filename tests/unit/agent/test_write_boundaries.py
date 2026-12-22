@@ -222,3 +222,82 @@ def test_every_tool_whose_handler_reaches_a_store_write_is_marked_as_a_write() -
 
     assert set(reaching) == {"create_refund", "change_shipping_address"}
     assert all(reaching.values()), reaching
+
+
+# Feature 12: the store accepts only the agent's service token, so the token, the sign-in
+# checks and the console's ticket calls must stay where they belong.
+
+# Store calls only a signed-in person reaches, through the agent's own auth and console
+# routes: the model's tools must never be able to make them.
+STAFF_AND_SIGN_IN_METHODS = (
+    "verify_customer",
+    "verify_staff",
+    "list_tickets",
+    "get_ticket_for_staff",
+    "reply_to_ticket",
+    "close_ticket",
+)
+TOOLS = AGENT / "tools"
+MODEL_REACHABLE = (AGENT / "loop.py", AGENT / "handoff.py")
+# Names that hold a secret or a password; none may be handed to a logging call.
+SECRET_NAMES = frozenset(
+    {"service_token", "store_service_token", "session_secret", "secret", "password", "token"}
+)
+LOG_METHODS = frozenset({"debug", "info", "warning", "error", "exception", "critical", "log"})
+
+
+def _is_model_reachable(path: Path) -> bool:
+    in_tools = path.is_relative_to(TOOLS) and path != REPO_ROOT / STORE_CLIENT
+    return in_tools or path in MODEL_REACHABLE or path.is_relative_to(AGENT / "memory")
+
+
+@pytest.mark.parametrize("method", STAFF_AND_SIGN_IN_METHODS)
+def test_sign_in_and_console_store_calls_are_made_but_never_from_a_tool(method: str) -> None:
+    callers = [p for p in _agent_files() if _method_calls(p, method)]
+
+    assert callers, f"nothing in agent/ calls {method}"
+    assert [str(_relative(p)) for p in callers if _is_model_reachable(p)] == []
+
+
+def test_the_authorization_header_is_set_only_in_the_store_client() -> None:
+    naming = _files_where(
+        [p for p in _agent_files() if any("Bearer" in s for s in _string_constants(p))]
+    )
+
+    assert naming == {STORE_CLIENT}
+
+
+def _logged_names(path: Path) -> set[str]:
+    """Names and attributes passed, at any depth, to a logger or logging call."""
+    found: set[str] = set()
+    for node in ast.walk(_tree(path)):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in LOG_METHODS
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in ("logger", "logging", "log")
+        ):
+            continue
+        for argument in [*node.args, *(k.value for k in node.keywords)]:
+            for inner in ast.walk(argument):
+                if isinstance(inner, ast.Name):
+                    found.add(inner.id)
+                elif isinstance(inner, ast.Attribute):
+                    found.add(inner.attr)
+    return found
+
+
+def test_the_checks_see_the_secret_settings() -> None:
+    config = (AGENT / "config.py").read_text(encoding="utf-8")
+
+    assert "store_service_token" in config
+    assert "session_secret" in config
+
+
+def test_no_secret_or_password_is_ever_passed_to_a_log_call() -> None:
+    logging_secrets = {
+        str(_relative(p)): sorted(_logged_names(p) & SECRET_NAMES) for p in _agent_files()
+    }
+
+    assert {path: names for path, names in logging_secrets.items() if names} == {}
