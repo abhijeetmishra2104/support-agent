@@ -326,7 +326,7 @@ class RunPlan:
     memory: MemoryChoice = "memories"
     # Every conversation started with memory switched off (an ablation, feature 11).
     memory_off: bool = False
-    # The results folder whose case list this run replays, as given on the command line.
+    # The name of the results folder whose case list this run replays (never its path).
     cases_from: str | None = None
 
     @property
@@ -387,7 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         error_margin=args.error_margin,
         memory=_memory_choice(args.memory, args.subset, args.memory_off),
         memory_off=args.memory_off,
-        cases_from=str(args.cases_from) if args.cases_from is not None else None,
+        cases_from=_folder_name(args.cases_from),
     )
     settings = load_settings()
     # The key is needed only to run: the estimate is useful without it.
@@ -478,6 +478,12 @@ def _read_case_ids(results_dir: Path) -> list[str] | str:
     if not listed:
         return f"{path} lists no cases"
     return listed
+
+
+def _folder_name(results_dir: Path | None) -> str | None:
+    """The results folder by its name only (the run timestamp): the path it was given as
+    may name a home folder, and run.json and summary.json are shared."""
+    return None if results_dir is None else results_dir.resolve().name
 
 
 def _memory_choice(given: MemoryChoice | None, subset: str, memory_off: bool) -> MemoryChoice:
