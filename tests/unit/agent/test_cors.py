@@ -2,7 +2,8 @@
 (feature 07).
 
 The origin comes from WEB_ORIGIN. With it unset there is no CORS at all. With it set, one
-exact origin is allowed, without credentials and never as a wildcard. The Host check still
+exact origin is allowed, never as a wildcard. Since feature 12 the session lives in a cookie,
+so that origin is allowed credentials. The Host check still
 runs first, and the body cap's 413 still carries the CORS headers so the browser can read it.
 
 No database is needed: every request here is answered before the database is touched. The
@@ -24,6 +25,7 @@ from agent.db import make_engine, make_sessionmaker
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService
 from tests.agent_fakes import FAKE_MODEL, ScriptedModel, default_store, store_client
+from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
 from tests.unit.web_origin_cases import (
     ACCEPTED_ORIGINS,
@@ -89,7 +91,9 @@ def test_check_web_origin_never_echoes_the_refused_value() -> None:
 class StubService:
     """Answers one message with a reply and nothing else; the only route it serves."""
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int | None = None
+    ) -> Iterator[TurnEvent]:
         return iter([ReplyEvent(text=STUB_REPLY, outcome="answered")])
 
 
@@ -175,6 +179,15 @@ def _padded_customer_body(size: int) -> bytes:
         ("/conversations/1/end", "POST"),
         ("/conversations/1", "GET"),
         ("/customers/1/memories", "GET"),
+        # Feature 12: sign-in, the orders list and the console go through the agent.
+        ("/auth/login", "POST"),
+        ("/auth/logout", "POST"),
+        ("/auth/me", "GET"),
+        ("/auth/staff/login", "POST"),
+        ("/customers/1/orders", "GET"),
+        ("/console/tickets", "GET"),
+        ("/console/tickets/1/replies", "POST"),
+        ("/console/tickets/1/close", "POST"),
     ],
 )
 def test_preflight_from_the_web_origin_is_allowed(
@@ -257,15 +270,26 @@ def test_without_a_web_origin_no_request_gets_cors_headers(
     assert ACAO not in simple.headers
 
 
-def test_credentials_are_never_allowed_and_the_origin_is_never_a_wildcard(
+def test_credentials_are_allowed_for_the_web_origin_never_as_a_wildcard(
     client: TestClient,
 ) -> None:
+    """The session cookie must travel with the web UI's requests (feature 12); a wildcard
+    origin with credentials would hand every site the signed-in customer."""
     preflight = _preflight(client, "/conversations", "POST", headers="content-type")
     simple = client.get("/health", headers={"origin": WEB_ORIGIN})
 
     for response in (preflight, simple):
-        assert ACAC not in response.headers
-        assert response.headers.get(ACAO) != "*"
+        assert response.headers[ACAC] == "true"
+        assert response.headers[ACAO] == WEB_ORIGIN
+
+
+def test_a_foreign_origin_is_never_allowed_credentials(client: TestClient) -> None:
+    preflight = _preflight(client, "/auth/login", "POST", origin=FOREIGN_ORIGIN)
+    simple = client.get("/auth/me", headers={"origin": FOREIGN_ORIGIN})
+
+    # Without the origin echoed back the browser refuses the response, credentials or not.
+    for response in (preflight, simple):
+        assert ACAO not in response.headers
 
 
 def test_a_streamed_reply_carries_the_allow_origin(engine: Engine) -> None:
@@ -273,6 +297,7 @@ def test_a_streamed_reply_carries_the_allow_origin(engine: Engine) -> None:
 
     app = create_app(_settings(WEB_ORIGIN), service=cast(AgentService, StubService()))
     with _client(app) as client:
+        signed_in_as(client, 1)
         response = client.post(
             "/conversations/1/messages", json={"content": "hi"}, headers={"origin": WEB_ORIGIN}
         )
