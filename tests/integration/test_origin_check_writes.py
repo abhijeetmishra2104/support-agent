@@ -16,7 +16,7 @@ from sqlalchemy import Engine
 from agent.tools.store_client import StoreClient
 from backend.config import Settings
 from backend.main import create_app
-from tests.conftest import STORE_TEST_URL
+from tests.conftest import STORE_TEST_SERVICE_TOKEN, STORE_TEST_URL, store_auth_headers
 from tests.integration.factories import FixtureBuilder, count_rows, handoff_summary, load
 
 WEB_ORIGIN = "http://localhost:5173"
@@ -29,9 +29,15 @@ TRANSCRIPT: list[dict[str, Any]] = [
 
 @pytest.fixture
 def store(test_db_url: str) -> Iterator[TestClient]:
-    settings = Settings(database_url=test_db_url, enable_admin_routes=True, web_origin=WEB_ORIGIN)
+    settings = Settings(
+        database_url=test_db_url,
+        enable_admin_routes=True,
+        web_origin=WEB_ORIGIN,
+        service_token=STORE_TEST_SERVICE_TOKEN,
+    )
     app = create_app(settings)
-    with TestClient(app, base_url=STORE_TEST_URL) as client:
+    # The agent's calls carry the service token (feature 12); this client stands in for it.
+    with TestClient(app, base_url=STORE_TEST_URL, headers=store_auth_headers()) as client:
         load(client, FixtureBuilder().customer(1).order(1001, 1).build())
         yield client
     app.state.engine.dispose()

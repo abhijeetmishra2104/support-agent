@@ -19,7 +19,12 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from tests.conftest import STORE_TEST_URL, UNREACHABLE_DATABASE_URL
+from tests.conftest import (
+    STORE_TEST_SERVICE_TOKEN,
+    STORE_TEST_URL,
+    UNREACHABLE_DATABASE_URL,
+    store_auth_headers,
+)
 
 WEB_ORIGIN = "http://localhost:5173"
 FOREIGN_ORIGIN = "http://evil.example"
@@ -43,8 +48,16 @@ def _client(web_origin: str | None, enable_admin_routes: bool = False) -> TestCl
         database_url=UNREACHABLE_DATABASE_URL,
         enable_admin_routes=enable_admin_routes,
         web_origin=web_origin,
+        service_token=STORE_TEST_SERVICE_TOKEN,
     )
-    return TestClient(create_app(settings), base_url=STORE_TEST_URL, raise_server_exceptions=False)
+    # With the service token (feature 12), so a write that gets past the origin check
+    # reaches the route instead of stopping at the token check.
+    return TestClient(
+        create_app(settings),
+        base_url=STORE_TEST_URL,
+        raise_server_exceptions=False,
+        headers=store_auth_headers(),
+    )
 
 
 @pytest.fixture
@@ -146,13 +159,10 @@ def test_a_read_from_a_foreign_origin_is_not_refused(client: TestClient, path: s
 
 
 def test_a_preflight_from_the_web_origin_is_unchanged(client: TestClient) -> None:
+    # The web UI calls the store for /health only since feature 12, with GET.
     response = client.options(
-        "/tickets/1/replies",
-        headers={
-            "origin": WEB_ORIGIN,
-            "access-control-request-method": "POST",
-            "access-control-request-headers": "content-type",
-        },
+        "/health",
+        headers={"origin": WEB_ORIGIN, "access-control-request-method": "GET"},
     )
 
     assert response.status_code == 200
