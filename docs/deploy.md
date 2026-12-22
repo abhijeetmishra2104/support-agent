@@ -89,6 +89,8 @@ To put the demo data back as it was (this deletes everything in the store):
 docker compose -f docker-compose.prod.yml exec backend python -m backend.seed
 ```
 
+A store created before sign-in was added has no passwords: after upgrading, run the command above once, or nobody can sign in. Signed-in browsers keep their session across a reseed, and a session names a customer by id, so after a reseed it acts as whoever now has that id.
+
 The agent's database (conversations, tickets, memories, model calls) is kept separately. To wipe everything, including both databases:
 
 ```sh
@@ -138,13 +140,14 @@ By default every port listens only on `127.0.0.1`, so only the machine itself ca
 
 The sign-in cookie is sent only to the site that set it, so the web page and the agent API must be on the same site: the same host on different ports, or subdomains of one domain as above, both work; two unrelated domains do not. When `WEB_ORIGIN` starts with `https://` the cookie is marked `Secure` and is sent over HTTPS only, so serve the agent API over HTTPS too.
 
-Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
+Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address. The sign-in limit (`LOGIN_RATE_LIMIT_PER_MINUTE`, 10 by default) is shared the same way, so one script can stop every visitor signing in for the rest of the minute: limit sign-in per visitor at the proxy too, then raise it.
 
 ## 8. What this setup does not do
 
 Read these before putting it on the internet:
 
 - **The demo passwords are public.** Customers and staff sign in, and each customer reaches only their own conversations, orders and memories, but the demo accounts' passwords are listed on the sign-in page so that visitors can try it. Anything typed while signed in to a demo account can be read by the next visitor who uses it, so do not enter real personal details. The store's data is fake; reseed it if it gets messed up (step 5).
+- **The staff demo account is public too.** Anyone who signs in with it can read every escalated conversation, post replies that appear in a customer's chat as the support team, and close tickets. Replies and closes are rate limited per address and capped per ticket, but on a public demo treat the console as open to everyone.
 - **A session cannot be cut short.** Sign-in cookies are signed, not stored, so signing out clears the cookie in that browser but a copied cookie stays valid until its 8 hours run out. Changing `SESSION_SECRET` signs everyone out.
 - **No lockout after failed sign-ins.** Sign-in is rate limited per address, which slows guessing from one machine but not from many.
 - The rate limit and the spending guard are kept in the agent's memory and database on one machine. Do not run more than one agent container or worker.

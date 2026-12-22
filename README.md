@@ -153,6 +153,7 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 ## Known limitations
 
 - **The demo passwords are public.** Customers and staff sign in, each customer reaches only their own conversations, orders and memories, and the store's routes accept only the agent's service token. But the demo accounts' passwords are listed below and on the sign-in page, so anything typed into a public demo can be read by the next visitor who signs in as the same customer; it must not hold real personal details.
+- **The staff demo account is public.** On a public demo anyone can open the ticket console, read every escalated conversation and reply as the support team; replies and closes are rate limited and capped per ticket.
 - **Sessions cannot be revoked early.** The sign-in cookie is signed, not stored, so signing out clears it in that browser but a copied cookie stays valid until its 8 hours run out. There is no lockout after failed sign-ins, only a per-address rate limit.
 - **The terminal chat skips sign-in.** `python -m agent.cli --customer <id>` is a local operator tool that talks to the database directly; it is not exposed to the network.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
@@ -196,7 +197,7 @@ Start everything:
 docker compose --env-file .env.ollama up -d --build
 ```
 
-Then open `http://localhost:5173` (use `localhost`, not `127.0.0.1`: the APIs accept exactly that browser origin) and sign in with a demo account. They are public on purpose and exist only in the seeded store data; after an eval run, `curl -X POST http://localhost:8000/admin/reset` brings them back.
+Then open `http://localhost:5173` (use `localhost`, not `127.0.0.1`: the APIs accept exactly that browser origin) and sign in with a demo account. They are public on purpose and exist only in the seeded store data; after an eval run, `curl -X POST http://localhost:8000/admin/reset` brings them back. A store created before sign-in was added needs that reset (or `uv run python -m backend.seed`) once, or nobody can sign in.
 
 | Role | Email | Password |
 |---|---|---|
