@@ -20,7 +20,6 @@ from typing import Any
 import httpx2
 import pytest
 
-import agent.tools.store_client as store_client_module
 from agent.policy.decisions import Allowed
 from agent.tools.schemas import AddressView
 from agent.tools.store_client import StoreClient, StoreUnavailable, make_store_client
@@ -72,7 +71,8 @@ def _pointed_at(monkeypatch: pytest.MonkeyPatch, transport: httpx2.BaseTransport
     def client(*args: Any, **kwargs: Any) -> httpx2.Client:
         return real_client(*args, **{**kwargs, "transport": transport})
 
-    monkeypatch.setattr(store_client_module.httpx2, "Client", client)
+    # The store client module refers to httpx2.Client when it builds its client.
+    monkeypatch.setattr(httpx2, "Client", client)
 
 
 @pytest.fixture

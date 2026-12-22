@@ -10,6 +10,7 @@ session every one of these routes is 401 and reaches neither the model nor the s
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import httpx2
@@ -69,7 +70,7 @@ def graces_conversation(agent_client: TestClient, scripted_model: ScriptedModel)
 # AC4: conversations
 
 
-CONVERSATION_ROUTES = {
+CONVERSATION_ROUTES: dict[str, Callable[[TestClient, int], httpx2.Response]] = {
     "transcript": lambda c, cid: c.get(f"/conversations/{cid}"),
     "message": lambda c, cid: _message(c, cid),
     "streamed-message": lambda c, cid: _message(c, cid, stream=True),
@@ -159,7 +160,7 @@ def test_the_service_refuses_another_customers_conversation(
     method: str,
 ) -> None:
     graces = agent_service.start_conversation(GRACE).id
-    calls = {
+    calls: dict[str, Callable[[], object]] = {
         "send_message": lambda: list(agent_service.send_message(graces, "Hi", customer_id=ADA)),
         "end_conversation": lambda: agent_service.end_conversation(graces, customer_id=ADA),
         "transcript": lambda: agent_service.transcript(graces, customer_id=ADA),
@@ -180,7 +181,7 @@ def graces_memory(agent_migrated_engine: Engine) -> int:
     return seed_memory(agent_migrated_engine, GRACE, "Prefers email over phone calls.")
 
 
-MEMORY_ROUTES = {
+MEMORY_ROUTES: dict[str, Callable[[TestClient, int, int], httpx2.Response]] = {
     "list": lambda c, customer, memory: c.get(f"/customers/{customer}/memories"),
     "delete-all": lambda c, customer, memory: c.delete(f"/customers/{customer}/memories"),
     "delete-one": lambda c, customer, memory: c.delete(f"/customers/{customer}/memories/{memory}"),
