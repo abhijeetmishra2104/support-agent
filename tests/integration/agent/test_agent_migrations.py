@@ -397,10 +397,10 @@ def _insert_memory(connection: Connection, **overrides: object) -> int:
     return memory_id
 
 
-def test_the_head_revision_is_0003(agent_alembic_config: Config) -> None:
+def test_revision_0003_follows_0002(agent_alembic_config: Config) -> None:
+    # Feature 11 moved the head on to 0004 (see below); 0003 still follows 0002.
     scripts = ScriptDirectory.from_config(agent_alembic_config)
 
-    assert scripts.get_heads() == ["0003"]
     revision = scripts.get_revision("0003")
     assert revision is not None
     assert revision.down_revision == "0002"
@@ -616,11 +616,11 @@ def test_model_call_purpose_accepts_memory_and_embedding(
         _insert_model_call(connection, conversation_id, purpose=purpose)
 
 
-def test_downgrading_one_step_removes_the_memory_schema_and_upgrade_restores_it(
+def test_downgrading_to_0002_removes_the_memory_schema_and_upgrade_restores_it(
     agent_migrated_engine: Engine, agent_alembic_config: Config
 ) -> None:
     try:
-        command.downgrade(agent_alembic_config, "-1")
+        command.downgrade(agent_alembic_config, "0002")
         assert "memories" not in _table_names(agent_migrated_engine)
         columns = set(_columns(agent_migrated_engine, "conversations"))
         assert columns.isdisjoint(
@@ -675,3 +675,80 @@ def test_upgrading_marks_conversations_that_already_exist_as_migrated(
         ).one()
     assert ended_at is not None
     assert reason == "migrated"
+
+
+# Feature 11: memory_mode "off", the ablation's eval-only mode
+
+
+def _set_mode(connection: Connection, conversation_id: int, mode: str) -> None:
+    connection.execute(
+        text("UPDATE conversations SET memory_mode = :mode WHERE id = :id"),
+        {"mode": mode, "id": conversation_id},
+    )
+
+
+def _modes(engine: Engine) -> dict[int, str]:
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, memory_mode FROM conversations")).all()
+    return {int(row[0]): str(row[1]) for row in rows}
+
+
+def test_the_head_revision_is_0004_after_0003(agent_alembic_config: Config) -> None:
+    scripts = ScriptDirectory.from_config(agent_alembic_config)
+
+    assert scripts.get_heads() == ["0004"]
+    revision = scripts.get_revision("0004")
+    assert revision is not None
+    assert revision.down_revision == "0003"
+
+
+@pytest.mark.parametrize("mode", ["memories", "full_history", "off"])
+def test_each_memory_mode_is_accepted(agent_migrated_engine: Engine, mode: str) -> None:
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _set_mode(connection, conversation_id, mode)
+
+    assert _modes(agent_migrated_engine) == {conversation_id: mode}
+
+
+@pytest.mark.parametrize("mode", ["other", "OFF", "", "both"])
+def test_database_rejects_an_unknown_memory_mode(agent_migrated_engine: Engine, mode: str) -> None:
+    with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _set_mode(connection, conversation_id, mode)
+
+
+def test_downgrading_to_0003_turns_memory_off_rows_into_full_history(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    with agent_migrated_engine.begin() as connection:
+        off = _insert_conversation(connection)
+        _set_mode(connection, off, "off")
+        memories = _insert_conversation(connection)
+        full_history = _insert_conversation(connection)
+        _set_mode(connection, full_history, "full_history")
+    try:
+        command.downgrade(agent_alembic_config, "0003")
+        modes = _modes(agent_migrated_engine)
+        # Before 0004 the constraint allows only the two older modes.
+        with pytest.raises(IntegrityError), agent_migrated_engine.begin() as connection:
+            _set_mode(connection, memories, "off")
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+    assert modes == {off: "full_history", memories: "memories", full_history: "full_history"}
+
+
+def test_upgrading_from_0003_allows_memory_off_again(
+    agent_migrated_engine: Engine, agent_alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(agent_alembic_config, "0003")
+    finally:
+        command.upgrade(agent_alembic_config, "head")
+
+    with agent_migrated_engine.begin() as connection:
+        conversation_id = _insert_conversation(connection)
+        _set_mode(connection, conversation_id, "off")
+
+    assert _modes(agent_migrated_engine) == {conversation_id: "off"}
