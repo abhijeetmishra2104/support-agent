@@ -37,7 +37,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from agent.api_auth import router as auth_router
 from agent.api_console import router as console_router
 from agent.auth import SessionSigner, SessionUser
-from agent.config import AgentSettings, load_settings
+from agent.config import AgentSettings, load_settings, refuse_eval_modes_in_production
 from agent.deps import (
     LIMITED_ROUTES,
     CustomerDep,
@@ -313,13 +313,18 @@ def create_app(
 ) -> FastAPI:
     """Build the app. Without an injected service, it builds the real one from settings and
     raises ConfigError when a model name (agent or embedding) or the API key is missing, so
-    the server never starts half-configured.
+    the server never starts half-configured. Production settings with the eval modes on are
+    refused with ConfigError, injected service or not.
 
     `allowed_hosts` replaces the Host check's list; None means the defaults plus the
     settings' ALLOWED_HOSTS."""
     configure_logging()
     # Read even with an injected service, because the CORS origin comes from settings too.
     settings = settings or load_settings()
+    # load_settings already checks this; settings built in code must not skip it.
+    refuse_eval_modes_in_production(
+        enabled=settings.enable_eval_modes, production=settings.production
+    )
     sweeper: IdleSweeper | None = None
     if service is None:
         service = build_service(settings)

@@ -160,9 +160,15 @@ def check_eval_modes(value: str | None, *, production: bool) -> bool:
     the evals need. Production compose already sets them off; this holds if it ever does not.
     """
     enabled = value == "true"
+    refuse_eval_modes_in_production(enabled=enabled, production=production)
+    return enabled
+
+
+def refuse_eval_modes_in_production(*, enabled: bool, production: bool) -> None:
+    """Raise ConfigError when the eval modes are on in production. Shared by load_settings
+    and the app factory, so settings built in code cannot skip the check."""
     if enabled and production:
         raise ConfigError("ENABLE_EVAL_MODES must not be true in production.")
-    return enabled
 
 
 def check_secret(name: str, value: str | None, *, production: bool, dev_value: str) -> str:
