@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import type { View } from "../hooks/useHashView.ts";
 
 const LABELS: Record<View, string> = {
@@ -7,17 +6,26 @@ const LABELS: Record<View, string> = {
   memory: "Memory",
 };
 
+/** Who is signed in for the open view, and how to sign them out. */
+export interface SignedInAs {
+  name: string;
+  /** Shown after the name, so a staff member can tell the two sessions apart. */
+  roleLabel: string | null;
+  signingOut: boolean;
+  onSignOut: () => void;
+}
+
 interface TopBarProps {
   views: readonly View[];
   current: View;
   onSelect: (view: View) => void;
-  /** The customer picker and anything else that sits beside the tabs. */
-  children?: ReactNode;
+  /** Null while nobody is signed in for the open view. */
+  signedIn: SignedInAs | null;
 }
 
-/** App title, view tabs and the customer picker. The tabs are buttons that change the
+/** App title, view tabs and the signed-in account. The tabs are buttons that change the
  * hash, with aria-current marking the open view. */
-export function TopBar({ views, current, onSelect, children }: TopBarProps) {
+export function TopBar({ views, current, onSelect, signedIn }: TopBarProps) {
   return (
     <header className="top-bar">
       <p className="app-title">Support agent demo</p>
@@ -37,7 +45,17 @@ export function TopBar({ views, current, onSelect, children }: TopBarProps) {
           ))}
         </ul>
       </nav>
-      {children !== undefined && <div className="top-bar-extra">{children}</div>}
+      {signedIn !== null && (
+        <div className="top-bar-extra signed-in">
+          <p className="signed-in-as">
+            Signed in as <strong className="text">{signedIn.name}</strong>
+            {signedIn.roleLabel !== null && <> ({signedIn.roleLabel})</>}
+          </p>
+          <button type="button" onClick={signedIn.onSignOut} disabled={signedIn.signingOut}>
+            {signedIn.signingOut ? "Signing out…" : "Sign out"}
+          </button>
+        </div>
+      )}
     </header>
   );
 }
