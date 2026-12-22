@@ -117,6 +117,8 @@ def load_run(folder: Path) -> Run:
         raise AblationError(
             f"{folder} has no readable {RUN_FILE} and {CONVERSATIONS_FILE} ({error})"
         ) from None
+    if not all(isinstance(line, dict) for line in lines):
+        raise AblationError(f"{folder / CONVERSATIONS_FILE} has a line that is not an object")
     return Run(folder=folder, info=info, lines=lines)
 
 
