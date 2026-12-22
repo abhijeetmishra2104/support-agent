@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Request
 
+from agent.auth import SessionUser, current_customer, current_staff
 from agent.ratelimit import FixedWindowLimiter
 from agent.service import AgentService
 
@@ -47,3 +48,8 @@ def rate_limit(route: LimitedRoute) -> Callable[[Request], None]:
 
 
 ServiceDep = Annotated[AgentService, Depends(_service)]
+# The signed-in customer, or 401 not_signed_in. Every route that acts for a customer takes
+# its customer from here, never from the path or the body.
+CustomerDep = Annotated[SessionUser, Depends(current_customer)]
+# The signed-in staff member, or 401 not_signed_in: the console's routes.
+StaffDep = Annotated[SessionUser, Depends(current_staff)]

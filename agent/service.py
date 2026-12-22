@@ -246,18 +246,18 @@ class AgentService:
                 session, customer_id, memory_mode=memory_mode, history_conversation_ids=owned
             )
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int
+    ) -> Iterator[TurnEvent]:
         """Check the conversation now, then return the turn's events to be run lazily.
 
-        Not a generator itself, so a missing or ended conversation raises here, before a
-        streamed response has started and can no longer become a 404 or 409. So does a day
-        over the spending limit (DemoPaused), before anything is saved or any model or store
-        call is made.
+        Not a generator itself, so a missing, someone else's or ended conversation raises
+        here, before a streamed response has started and can no longer become a 404 or 409.
+        So does a day over the spending limit (DemoPaused), before anything is saved or any
+        model or store call is made.
         """
         with self.sessions() as session:
-            conversation = get_conversation(session, conversation_id)
-            if conversation is None:
-                raise ConversationNotFound()
+            conversation = _owned(session, conversation_id, customer_id)
         if conversation.ended_at is not None:
             raise ConversationEnded()
         if self.spending is not None:
@@ -318,15 +318,18 @@ class AgentService:
                 with self.sessions.begin() as session:
                     cut_off_conversation(session, memory.conversation_id)
 
-    def end_conversation(self, conversation_id: int) -> EndResult:
+    def end_conversation(self, conversation_id: int, *, customer_id: int) -> EndResult:
         """End the conversation at the customer's request and extract memories from it,
         once.
 
         Ending again reports the first end and extracts nothing. A failed extraction is
         reported as "failed"; the conversation stays ended either way. While the demo is
         paused for the spending limit it still ends, with extraction "skipped".
-        Raises ConversationNotFound.
+        Raises ConversationNotFound, also when it is not `customer_id`'s, before anything
+        changes.
         """
+        with self.sessions() as session:
+            _owned(session, conversation_id, customer_id)
         result = self._end(conversation_id, "requested", IDLE_MINUTES)
         assert result is not None  # only an idle end can find the conversation still open
         return result
@@ -486,16 +489,15 @@ class AgentService:
         Raises MemoryUnavailable."""
         return forget_memories(self._require_memories(), self.sessions, customer_id, None)
 
-    def transcript(self, conversation_id: int) -> TranscriptOut:
+    def transcript(self, conversation_id: int, *, customer_id: int) -> TranscriptOut:
         """The conversation with human replies merged in by time, agent steps first on a tie.
 
         If the store cannot be read, the agent's own steps are still returned, marked as
-        possibly missing human replies.
+        possibly missing human replies. Raises ConversationNotFound, also when it is not
+        `customer_id`'s.
         """
         with self.sessions() as session:
-            conversation = get_conversation(session, conversation_id)
-            if conversation is None:
-                raise ConversationNotFound()
+            conversation = _owned(session, conversation_id, customer_id)
             messages = list_transcript(session, conversation_id)
         handoff = self._handoff(conversation)
         handoff.sync()
@@ -513,11 +515,11 @@ class AgentService:
             messages=list(heapq.merge(messages, replies, key=lambda entry: entry.created_at)),
         )
 
-    def usage(self, conversation_id: int) -> UsageOut:
-        """Tokens, attempts and latency per model, for cost reports. No message content."""
+    def usage(self, conversation_id: int, *, customer_id: int) -> UsageOut:
+        """Tokens, attempts and latency per model, for cost reports. No message content.
+        Raises ConversationNotFound, also when it is not `customer_id`'s."""
         with self.sessions() as session:
-            if get_conversation(session, conversation_id) is None:
-                raise ConversationNotFound()
+            _owned(session, conversation_id, customer_id)
             return UsageOut(
                 conversation_id=conversation_id,
                 models=usage_by_model(session, conversation_id),
@@ -673,6 +675,16 @@ class AgentService:
             sleep=self.sleep,
             clock=self.clock,
         )
+
+
+def _owned(session: Session, conversation_id: int, customer_id: int) -> Conversation:
+    """The conversation, if it is `customer_id`'s. Another customer's raises
+    ConversationNotFound exactly as a missing one does, so the answer does not reveal that
+    it exists."""
+    conversation = get_conversation(session, conversation_id)
+    if conversation is None or conversation.customer_id != customer_id:
+        raise ConversationNotFound()
+    return conversation
 
 
 def forget_memories(

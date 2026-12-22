@@ -8,10 +8,15 @@ answers on the event loop even when every worker thread is busy with a turn.
 Guards run before any route: a Host check (a web page on another site cannot reach the
 API through DNS rebinding), a refusal of writes from any page but the web UI's origin, and
 a cap on the request body size. When WEB_ORIGIN is set, CORS lets that one origin (the web
-UI) call the API from a browser. Starting a conversation, sending a message and ending a
-conversation each have a per-address rate limit of their own, because each can cost a store
-or model call. The service pauses messages, and the memory extraction at an end, once the
-day's model cost is over the limit.
+UI) call the API from a browser, with its session cookie. Starting a conversation, sending
+a message and ending a conversation each have a per-address rate limit of their own, because
+each can cost a store or model call. The service pauses messages, and the memory extraction
+at an end, once the day's model cost is over the limit.
+
+Every route that acts for a customer takes the customer from the signed session cookie,
+never from the path or the body, and answers 401 not_signed_in without one. A conversation,
+memory or customer path of anyone else's is 404, exactly like a missing one, so the answer
+never reveals what exists. Signing in lives in api_auth.py.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -29,8 +34,9 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.auth import SessionSigner, SessionUser
 from agent.config import AgentSettings, load_settings
-from agent.deps import LIMITED_ROUTES, ServiceDep, rate_limit
+from agent.deps import LIMITED_ROUTES, CustomerDep, ServiceDep, rate_limit
 from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
@@ -56,7 +62,7 @@ from agent.schemas import (
     TurnOut,
     UsageOut,
 )
-from agent.service import AgentService, build_service
+from agent.service import AgentService, CustomerNotFound, build_service
 
 logger = logging.getLogger(__name__)
 
@@ -83,18 +89,20 @@ async def health() -> HealthOut:
 @router.post(
     "/conversations",
     status_code=201,
-    responses=_errors(404, 422, 429, 503),
+    responses=_errors(401, 404, 422, 429, 503),
     dependencies=[Depends(rate_limit("start"))],
 )
-def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
-    """Start a conversation for a customer the store knows. In full_history mode, the
+def start_conversation(
+    body: ConversationCreate, customer: CustomerDep, service: ServiceDep
+) -> ConversationOut:
+    """Start a conversation for the signed-in customer. In full_history mode, the
     named earlier conversations (this customer's own) are replayed instead of the notes;
     in off mode, memory is switched off (no notes, memory tools, memory policy or
     extraction). Both modes are for the evals and are refused with 422, before the customer
     is looked up, unless eval modes are on. 429 when this address started too many
     conversations this minute."""
     conversation = service.start_conversation(
-        body.customer_id, body.memory_mode, body.history_conversation_ids
+        customer.id, body.memory_mode, body.history_conversation_ids
     )
     return ConversationOut.model_validate(conversation)
 
@@ -108,18 +116,23 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
             "description": "The turn as server-sent events, or whole with stream=false.",
             "content": {"text/event-stream": {}},
         },
-        **_errors(404, 409, 422, 429, 503),
+        **_errors(401, 404, 409, 422, 429, 503),
     },
     dependencies=[Depends(rate_limit("message"))],
 )
 def send_message(
-    conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
+    conversation_id: PathId,
+    body: MessageIn,
+    customer: CustomerDep,
+    service: ServiceDep,
+    stream: bool = True,
 ) -> TurnOut | EventSourceResponse:
     """Send the customer's message and get the agent's reply. 429 when this address sent too
     many messages this minute; 503 when the demo is paused for today's spending limit."""
-    # Raises ConversationNotFound, ConversationEnded or DemoPaused here, before any
-    # streaming starts, so it is a JSON 404, 409 or 503.
-    events = service.send_message(conversation_id, body.content)
+    # The session was checked by the dependency, and the service raises
+    # ConversationNotFound, ConversationEnded or DemoPaused here, all before any streaming
+    # starts, so each is a JSON 401, 404, 409 or 503.
+    events = service.send_message(conversation_id, body.content, customer_id=customer.id)
     if stream:
         return EventSourceResponse(sse_stream(events), headers=SSE_HEADERS)
     return collect_turn(events)
@@ -127,35 +140,49 @@ def send_message(
 
 @router.post(
     "/conversations/{conversation_id}/end",
-    responses=_errors(404, 422, 429),
+    responses=_errors(401, 404, 422, 429),
     dependencies=[Depends(rate_limit("end"))],
 )
-def end_conversation(conversation_id: PathId, service: ServiceDep) -> EndOut:
+def end_conversation(conversation_id: PathId, customer: CustomerDep, service: ServiceDep) -> EndOut:
     """End the conversation and save memories from it. Ending again changes nothing and
     reports the first end. While the demo is paused for today's spending limit it still
     ends, with extraction "skipped". 429 when this address ended too many conversations
     this minute."""
-    return EndOut.model_validate(service.end_conversation(conversation_id), from_attributes=True)
+    result = service.end_conversation(conversation_id, customer_id=customer.id)
+    return EndOut.model_validate(result, from_attributes=True)
 
 
-@router.get("/conversations/{conversation_id}", responses=_errors(404, 422))
-def get_transcript(conversation_id: PathId, service: ServiceDep) -> TranscriptOut:
+@router.get("/conversations/{conversation_id}", responses=_errors(401, 404, 422))
+def get_transcript(
+    conversation_id: PathId, customer: CustomerDep, service: ServiceDep
+) -> TranscriptOut:
     """The conversation's messages, tool calls and tool results, oldest first."""
-    return service.transcript(conversation_id)
+    return service.transcript(conversation_id, customer_id=customer.id)
 
 
-@router.get("/conversations/{conversation_id}/usage", responses=_errors(404, 422))
-def get_usage(conversation_id: PathId, service: ServiceDep) -> UsageOut:
+@router.get("/conversations/{conversation_id}/usage", responses=_errors(401, 404, 422))
+def get_usage(conversation_id: PathId, customer: CustomerDep, service: ServiceDep) -> UsageOut:
     """Model calls per model: attempts, tokens and latency. Read-only, no message content."""
-    return service.usage(conversation_id)
+    return service.usage(conversation_id, customer_id=customer.id)
+
+
+# Customer routes. The path keeps the customer id, so the web UI's URLs stay as they were,
+# but it must be the signed-in customer's own.
+
+
+def _require_own(customer_id: int, customer: SessionUser) -> None:
+    """Another customer's id answers exactly as a missing customer's does."""
+    if customer_id != customer.id:
+        raise CustomerNotFound()
 
 
 # Memory routes. They never call the store: memories live in the agent database only.
 
 
-@router.get("/customers/{customer_id}/memories", responses=_errors(422, 503))
-def list_memories(customer_id: PathId, service: ServiceDep) -> MemoryListOut:
-    """The customer's active memories, newest first."""
+@router.get("/customers/{customer_id}/memories", responses=_errors(401, 404, 422, 503))
+def list_memories(customer_id: PathId, customer: CustomerDep, service: ServiceDep) -> MemoryListOut:
+    """The signed-in customer's active memories, newest first."""
+    _require_own(customer_id, customer)
     memories = service.list_memories(customer_id)
     return MemoryListOut(
         customer_id=customer_id,
@@ -167,17 +194,23 @@ def list_memories(customer_id: PathId, service: ServiceDep) -> MemoryListOut:
     "/customers/{customer_id}/memories/{memory_id}",
     status_code=204,
     response_class=Response,
-    responses=_errors(404, 422, 503),
+    responses=_errors(401, 404, 422, 503),
 )
-def delete_memory(customer_id: PathId, memory_id: PathId, service: ServiceDep) -> None:
+def delete_memory(
+    customer_id: PathId, memory_id: PathId, customer: CustomerDep, service: ServiceDep
+) -> None:
     """Delete one memory for good, with the older versions it replaced. 404 when it is not
     this customer's."""
+    _require_own(customer_id, customer)
     service.delete_memory(customer_id, memory_id)
 
 
-@router.delete("/customers/{customer_id}/memories", responses=_errors(422, 503))
-def delete_memories(customer_id: PathId, service: ServiceDep) -> MemoriesDeletedOut:
+@router.delete("/customers/{customer_id}/memories", responses=_errors(401, 404, 422, 503))
+def delete_memories(
+    customer_id: PathId, customer: CustomerDep, service: ServiceDep
+) -> MemoriesDeletedOut:
     """Delete all the customer's memories for good, superseded ones included."""
+    _require_own(customer_id, customer)
     return MemoriesDeletedOut(customer_id=customer_id, deleted=service.delete_memories(customer_id))
 
 
@@ -279,6 +312,8 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.service = service
+    # Read by the session dependencies; the secret stays inside the signer.
+    app.state.session_signer = SessionSigner(settings.session_secret)
     limit = settings.message_rate_limit_per_minute
     # One limiter per route, all with the same allowance; none when the setting is unset.
     app.state.rate_limiters = (

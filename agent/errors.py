@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agent.auth import NOT_SIGNED_IN_MESSAGE, NotSignedIn
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
 from agent.ratelimit import RATE_LIMITED_MESSAGE, RateLimited
@@ -31,7 +32,10 @@ UNREADABLE_BODY_MESSAGE = "The request body could not be read. Send one JSON obj
 # which one it sent.
 _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     ConversationNotFound: (404, "conversation_not_found", "No conversation with that id."),
+    # Also for another customer's path, so the answer does not reveal that it exists.
     CustomerNotFound: (404, "customer_not_found", "No customer with that id in the store."),
+    # No session cookie, or one that is tampered with, expired or of the other role.
+    NotSignedIn: (401, "not_signed_in", NOT_SIGNED_IN_MESSAGE),
     ConversationEnded: (
         409,
         "conversation_ended",

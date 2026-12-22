@@ -41,7 +41,8 @@ class HealthOut(BaseModel):
 
 
 class ConversationCreate(InputModel):
-    customer_id: BodyId
+    # No customer_id: the customer comes from the session cookie, and a body naming one is
+    # refused (extra fields are forbidden) rather than quietly ignored.
     # "full_history" replays the named earlier conversations instead of the saved notes,
     # so the evals can compare the two; "off" uses neither, for the evals' ablation.
     memory_mode: MemoryMode = "memories"
