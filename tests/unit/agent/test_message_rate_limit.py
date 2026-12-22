@@ -28,6 +28,7 @@ from agent.conversations import ConversationNotFound
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound
 from tests.agent_fakes import FAKE_MODEL
+from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 LOCAL = "http://localhost"
@@ -47,7 +48,7 @@ class SpyService:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(self, conversation_id: int, text: str, **_: Any) -> Iterator[TurnEvent]:
         self.calls.append(("send_message", conversation_id))
         if conversation_id != KNOWN_CONVERSATION:
             raise ConversationNotFound()
@@ -57,11 +58,11 @@ class SpyService:
         self.calls.append(("start_conversation", customer_id))
         raise CustomerNotFound()
 
-    def transcript(self, conversation_id: int) -> Any:
+    def transcript(self, conversation_id: int, **_: Any) -> Any:
         self.calls.append(("transcript", conversation_id))
         raise ConversationNotFound()
 
-    def usage(self, conversation_id: int) -> Any:
+    def usage(self, conversation_id: int, **_: Any) -> Any:
         self.calls.append(("usage", conversation_id))
         raise ConversationNotFound()
 
@@ -87,8 +88,9 @@ def _client(
 
     app = create_app(_settings(limit, web_origin), service=cast(AgentService, spy))
     # Server errors become 500 responses, so a request that slips past the limit fails the
-    # assertion on its status instead of raising inside the test.
-    return TestClient(app, base_url=LOCAL, raise_server_exceptions=False)
+    # assertion on its status instead of raising inside the test. Signed in (feature 12), so
+    # the session check never decides a status here.
+    return signed_in_as(TestClient(app, base_url=LOCAL, raise_server_exceptions=False), 1)
 
 
 @pytest.fixture
@@ -298,9 +300,7 @@ def test_using_up_the_message_limit_leaves_starting_a_conversation_allowed(
     # Starting has its own allowance (LIMIT a minute), separate from the message route's.
     _use_up_the_limit(client)
 
-    statuses = {
-        client.post("/conversations", json={"customer_id": 1}).status_code for _ in range(LIMIT)
-    }
+    statuses = {client.post("/conversations", json={}).status_code for _ in range(LIMIT)}
 
     assert statuses == {404}
     assert sum(1 for name, _ in spy.calls if name == "start_conversation") == LIMIT
@@ -323,12 +323,20 @@ def test_an_app_built_from_the_environment_reads_the_limit(
     monkeypatch.delenv("WEB_ORIGIN", raising=False)
     monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("DAILY_COST_LIMIT_USD", raising=False)
+    for name in (
+        "ENVIRONMENT",
+        "SESSION_SECRET",
+        "STORE_SERVICE_TOKEN",
+        "LOGIN_RATE_LIMIT_PER_MINUTE",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     with TestClient(
         create_app(service=cast(AgentService, spy)),
         base_url=LOCAL,
         raise_server_exceptions=False,
     ) as client:
+        signed_in_as(client, 1)
         statuses = [_send(client).status_code for _ in range(3)]
 
     assert statuses == [200, 200, 429]
