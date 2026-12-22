@@ -1,11 +1,13 @@
 """The console's write routes are rate limited per client address (feature 12, review fix A3).
 
 The staff demo account is public, so anyone could sign in to the console and post replies or
-close tickets in a loop. `POST /console/tickets/{id}/replies` and `POST .../close` count
-against the same per-address allowance as messages and new conversations
-(MESSAGE_RATE_LIMIT_PER_MINUTE; unset means no limit). Past it they answer 429
-`rate_limited` with a Retry-After and never reach the store. The limit is checked before the
-staff session, so a flood without a session is throttled too.
+close tickets in a loop. `POST /console/tickets/{id}/replies` and `POST .../close` share
+one per-address allowance of their own, sized by MESSAGE_RATE_LIMIT_PER_MINUTE (unset means
+no limit), like starting, sending and ending conversations each keep their own counts under
+that setting: console writes never use up the allowance for new conversations, nor the other
+way round. Past it they answer 429 `rate_limited` with a Retry-After and never reach the
+store. The limit is checked before the staff session, so a flood without a session is
+throttled too.
 """
 
 from __future__ import annotations
@@ -101,14 +103,32 @@ def test_replies_and_closes_share_one_allowance(
     _assert_rate_limited(_close(staff_client, ticket))
 
 
-def test_console_writes_count_against_the_message_allowance(
-    staff_client: TestClient, ticket: int
+def test_starting_conversations_does_not_use_up_the_console_allowance(
+    staff_client: TestClient, fake_store: FakeStore, ticket: int
 ) -> None:
     client = signed_in_as(staff_client, 1)
     for _ in range(LIMIT):
         assert client.post("/conversations", json={}).status_code == 201
+    _assert_rate_limited(client.post("/conversations", json={}))
 
-    _assert_rate_limited(_reply(client, ticket))
+    for _ in range(LIMIT):
+        response = _reply(client, ticket)
+        assert response.is_success, response.text
+
+    assert len(fake_store.ticket(ticket)["replies"]) == LIMIT
+
+
+def test_console_writes_do_not_use_up_the_start_allowance(
+    staff_client: TestClient, ticket: int
+) -> None:
+    for _ in range(LIMIT):
+        assert _reply(staff_client, ticket).is_success
+    _assert_rate_limited(_close(staff_client, ticket))
+
+    client = signed_in_as(staff_client, 1)
+    for _ in range(LIMIT):
+        response = client.post("/conversations", json={})
+        assert response.status_code == 201, response.text
 
 
 def test_the_limit_is_checked_before_the_staff_session(
