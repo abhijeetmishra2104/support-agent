@@ -91,7 +91,7 @@ from agent.tools.base import (
     utc_now,
 )
 from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
-from agent.tools.schemas import AccountView
+from agent.tools.schemas import AccountView, OrderSummaryView
 from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
 
 logger = logging.getLogger(__name__)
@@ -263,6 +263,10 @@ class AgentService:
         if account is None:
             raise InvalidCredentials()
         return Account(id=account.id, name=account.name, role=account.role)
+
+    def list_orders(self, customer_id: int) -> list[OrderSummaryView]:
+        """The customer's orders, as the store lists them. Raises StoreUnavailable."""
+        return self.store.list_orders(customer_id)
 
     def send_message(
         self, conversation_id: int, text: str, *, customer_id: int

@@ -64,6 +64,7 @@ from agent.schemas import (
     UsageOut,
 )
 from agent.service import AgentService, CustomerNotFound, build_service
+from agent.tools.schemas import OrderSummaryView
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,16 @@ def _require_own(customer_id: int, customer: SessionUser) -> None:
     """Another customer's id answers exactly as a missing customer's does."""
     if customer_id != customer.id:
         raise CustomerNotFound()
+
+
+@router.get("/customers/{customer_id}/orders", responses=_errors(401, 404, 422, 503))
+def list_orders(
+    customer_id: PathId, customer: CustomerDep, service: ServiceDep
+) -> list[OrderSummaryView]:
+    """The signed-in customer's orders, newest first, as the store lists them. The web UI
+    reads them here rather than from the store, which accepts only the agent."""
+    _require_own(customer_id, customer)
+    return service.list_orders(customer_id)
 
 
 # Memory routes. They never call the store: memories live in the agent database only.
