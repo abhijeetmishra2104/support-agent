@@ -17,8 +17,9 @@ run-to-run noise when their per-run [min, max] ranges overlap.
 
 The script refuses folders whose agent or judge models differ, whose single-session cases
 differ, or whose memory-off flags do not match their role. `--write PATH` also saves the
-figures as JSON (the README quotes that file). Latency and cost are left out: the three
-runs were made on different hardware at different parallelism.
+figures as JSON (the README quotes that file), creating its folder when missing. Latency
+and cost are left out: the three runs were made on different hardware at different
+parallelism.
 """
 
 import argparse
@@ -83,6 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("\n".join(noise_lines(conditions)))
     if args.write is not None:
         data = {"case_ids": case_ids, "conditions": conditions}
+        args.write.parent.mkdir(parents=True, exist_ok=True)
         args.write.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote {args.write}")
     return EXIT_OK
