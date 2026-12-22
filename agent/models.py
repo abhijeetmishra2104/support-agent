@@ -54,9 +54,9 @@ MODEL_CALL_STATUSES = ("ok", "error")
 MODEL_CALL_PURPOSES = ("turn", "handoff", "memory", "embedding")
 # Why a conversation ended. "migrated" marks conversations that existed before endings did.
 CONVERSATION_END_REASONS = ("requested", "idle", "migrated")
-# What a conversation gets from the past: saved memories, or the full earlier transcripts
-# (the eval comparison).
-MEMORY_MODES = ("memories", "full_history")
+# What a conversation gets from the past: saved memories, the full earlier transcripts (the
+# eval comparison), or nothing at all (memory off, the eval ablation).
+MEMORY_MODES = ("memories", "full_history", "off")
 
 
 class Base(DeclarativeBase):
