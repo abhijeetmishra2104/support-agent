@@ -361,7 +361,9 @@ def create_app(
             allow_origins=[settings.web_origin],
             allow_methods=list(CORS_METHODS),
             allow_headers=["Content-Type"],
-            allow_credentials=False,
+            # The session cookie must travel with the web UI's requests. Safe only because
+            # the origin is one exact value, never a wildcard or a list read from requests.
+            allow_credentials=True,
             max_age=600,
         )
     app.add_middleware(OriginCheck, web_origin=settings.web_origin)
