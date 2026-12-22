@@ -878,6 +878,30 @@ def test_a_conversation_line_that_is_not_an_object_is_refused(
     assert _refused(tmp_path, folders, capsys) == 2
 
 
+@pytest.mark.parametrize("condition", ORDER)
+@pytest.mark.parametrize(
+    "change",
+    [{"case_id": ["x"]}, {"verdicts": [1]}],
+    ids=["case-id-a-list", "verdicts-a-list"],
+)
+def test_a_conversation_line_with_a_field_of_the_wrong_type_is_refused_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str, change: dict[str, Any]
+) -> None:
+    # A JSON object whose fields have the wrong shape is refused like any unfit folder,
+    # with the script's message, not a Python traceback.
+    folders = _three(tmp_path)
+    _rewrite_lines(folders[condition], lambda i, line: {**line, **change} if i == 0 else line)
+    out = tmp_path / "out" / "memory-prompt.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    code, output = _run(_argv(folders, "--write", str(out)), capsys)
+
+    assert code == 2, output
+    assert "Cannot compare" in output
+    assert "Traceback" not in output
+    assert not out.exists()
+
+
 # Each folder must be a finished run the runner could compare
 
 
