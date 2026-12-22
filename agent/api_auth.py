@@ -9,8 +9,6 @@ guessing passwords costs the same whichever form is used.
 Signing out clears only that role's cookie and always answers 204, signed in or not.
 """
 
-from typing import Any
-
 from fastapi import APIRouter, Depends, Request, Response
 
 from agent.auth import (
@@ -21,14 +19,10 @@ from agent.auth import (
     set_session_cookie,
     signed_in,
 )
-from agent.deps import ServiceDep, rate_limit
-from agent.schemas import AccountOut, ErrorBody, LoginIn, MeOut
+from agent.deps import ServiceDep, error_responses, rate_limit
+from agent.schemas import AccountOut, LoginIn, MeOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-
-
-def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    return {status: {"model": ErrorBody} for status in statuses}
 
 
 def _secure(request: Request) -> bool:
@@ -61,7 +55,7 @@ def _account(user: SessionUser | None) -> AccountOut | None:
 
 @router.post(
     "/login",
-    responses=_errors(401, 422, 429, 503),
+    responses=error_responses(401, 422, 429, 503),
     dependencies=[Depends(rate_limit("login"))],
 )
 def login(body: LoginIn, request: Request, response: Response, service: ServiceDep) -> AccountOut:
@@ -79,7 +73,7 @@ def logout(request: Request) -> Response:
 
 @router.post(
     "/staff/login",
-    responses=_errors(401, 422, 429, 503),
+    responses=error_responses(401, 422, 429, 503),
     dependencies=[Depends(rate_limit("login"))],
 )
 def staff_login(

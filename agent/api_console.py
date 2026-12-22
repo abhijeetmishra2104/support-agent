@@ -11,17 +11,13 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query
 
-from agent.deps import ServiceDep, StaffDep
-from agent.schemas import ConsoleReplyIn, ErrorBody, PathId
+from agent.deps import ServiceDep, StaffDep, error_responses
+from agent.schemas import ConsoleReplyIn, PathId
 
 router = APIRouter(prefix="/console", tags=["console"])
 
 
-def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    return {status: {"model": ErrorBody} for status in statuses}
-
-
-@router.get("/tickets", responses=_errors(401, 422, 503))
+@router.get("/tickets", responses=error_responses(401, 422, 503))
 def list_tickets(
     _: StaffDep,
     service: ServiceDep,
@@ -31,14 +27,16 @@ def list_tickets(
     return service.staff_tickets(status)
 
 
-@router.get("/tickets/{ticket_id}", responses=_errors(401, 404, 422, 503))
+@router.get("/tickets/{ticket_id}", responses=error_responses(401, 404, 422, 503))
 def get_ticket(ticket_id: PathId, _: StaffDep, service: ServiceDep) -> dict[str, Any]:
     """One ticket with its handoff summary, transcript, replies and notes."""
     return service.staff_ticket(ticket_id)
 
 
 @router.post(
-    "/tickets/{ticket_id}/replies", status_code=201, responses=_errors(401, 404, 409, 422, 503)
+    "/tickets/{ticket_id}/replies",
+    status_code=201,
+    responses=error_responses(401, 404, 409, 422, 503),
 )
 def reply_to_ticket(
     ticket_id: PathId, body: ConsoleReplyIn, _: StaffDep, service: ServiceDep
@@ -48,7 +46,7 @@ def reply_to_ticket(
     return service.reply_to_ticket(ticket_id, body.body)
 
 
-@router.post("/tickets/{ticket_id}/close", responses=_errors(401, 404, 422, 503))
+@router.post("/tickets/{ticket_id}/close", responses=error_responses(401, 404, 422, 503))
 def close_ticket(ticket_id: PathId, _: StaffDep, service: ServiceDep) -> dict[str, Any]:
     """Close the ticket, handing the conversation back to the agent. Closing a closed one
     changes nothing."""

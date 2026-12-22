@@ -1,5 +1,5 @@
 """Dependencies shared by the agent API's routes: the service, the rate limits and who is
-signed in.
+signed in, and the helper that documents their error responses.
 
 Kept apart from the routes so the conversation, sign-in and console routers, each in its own
 module, use the same ones. A route lists its rate limit in `dependencies=`, which FastAPI
@@ -8,18 +8,25 @@ refuses it.
 """
 
 from collections.abc import Callable
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, Request
 
 from agent.auth import SessionUser, current_customer, current_staff
 from agent.ratelimit import FixedWindowLimiter
+from agent.schemas import ErrorBody
 from agent.service import AgentService
 
 # The routes with a rate limit. Each has its own counts, so using up one leaves the others.
 # "login" is shared by the customer and the staff sign-in and has its own setting.
 LimitedRoute = Literal["start", "message", "end", "login"]
 LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
+
+
+def error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
+    """A route's `responses=`: each status documented with the {"code", "message"} body
+    the error handlers answer with."""
+    return {status: {"model": ErrorBody} for status in statuses}
 
 
 def _service(request: Request) -> AgentService:

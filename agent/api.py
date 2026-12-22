@@ -28,7 +28,6 @@ import logging
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
@@ -39,7 +38,14 @@ from agent.api_auth import router as auth_router
 from agent.api_console import router as console_router
 from agent.auth import SessionSigner, SessionUser
 from agent.config import AgentSettings, load_settings
-from agent.deps import LIMITED_ROUTES, CustomerDep, LimitedRoute, ServiceDep, rate_limit
+from agent.deps import (
+    LIMITED_ROUTES,
+    CustomerDep,
+    LimitedRoute,
+    ServiceDep,
+    error_responses,
+    rate_limit,
+)
 from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
@@ -50,7 +56,6 @@ from agent.schemas import (
     ConversationCreate,
     ConversationOut,
     EndOut,
-    ErrorBody,
     HealthOut,
     MemoriesDeletedOut,
     MemoriesEventOut,
@@ -80,10 +85,6 @@ CORS_METHODS: tuple[str, ...] = ("GET", "POST", "DELETE")
 router = APIRouter()
 
 
-def _errors(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    return {status: {"model": ErrorBody} for status in statuses}
-
-
 @router.get("/health")
 async def health() -> HealthOut:
     """Liveness only: no database or store call."""
@@ -93,7 +94,7 @@ async def health() -> HealthOut:
 @router.post(
     "/conversations",
     status_code=201,
-    responses=_errors(401, 404, 422, 429, 503),
+    responses=error_responses(401, 404, 422, 429, 503),
     dependencies=[Depends(rate_limit("start"))],
 )
 def start_conversation(
@@ -120,7 +121,7 @@ def start_conversation(
             "description": "The turn as server-sent events, or whole with stream=false.",
             "content": {"text/event-stream": {}},
         },
-        **_errors(401, 404, 409, 422, 429, 503),
+        **error_responses(401, 404, 409, 422, 429, 503),
     },
     dependencies=[Depends(rate_limit("message"))],
 )
@@ -144,7 +145,7 @@ def send_message(
 
 @router.post(
     "/conversations/{conversation_id}/end",
-    responses=_errors(401, 404, 422, 429),
+    responses=error_responses(401, 404, 422, 429),
     dependencies=[Depends(rate_limit("end"))],
 )
 def end_conversation(conversation_id: PathId, customer: CustomerDep, service: ServiceDep) -> EndOut:
@@ -156,7 +157,7 @@ def end_conversation(conversation_id: PathId, customer: CustomerDep, service: Se
     return EndOut.model_validate(result, from_attributes=True)
 
 
-@router.get("/conversations/{conversation_id}", responses=_errors(401, 404, 422))
+@router.get("/conversations/{conversation_id}", responses=error_responses(401, 404, 422))
 def get_transcript(
     conversation_id: PathId, customer: CustomerDep, service: ServiceDep
 ) -> TranscriptOut:
@@ -164,7 +165,7 @@ def get_transcript(
     return service.transcript(conversation_id, customer_id=customer.id)
 
 
-@router.get("/conversations/{conversation_id}/usage", responses=_errors(401, 404, 422))
+@router.get("/conversations/{conversation_id}/usage", responses=error_responses(401, 404, 422))
 def get_usage(conversation_id: PathId, customer: CustomerDep, service: ServiceDep) -> UsageOut:
     """Model calls per model: attempts, tokens and latency. Read-only, no message content."""
     return service.usage(conversation_id, customer_id=customer.id)
@@ -180,7 +181,7 @@ def _require_own(customer_id: int, customer: SessionUser) -> None:
         raise CustomerNotFound()
 
 
-@router.get("/customers/{customer_id}/orders", responses=_errors(401, 404, 422, 503))
+@router.get("/customers/{customer_id}/orders", responses=error_responses(401, 404, 422, 503))
 def list_orders(
     customer_id: PathId, customer: CustomerDep, service: ServiceDep
 ) -> list[OrderSummaryView]:
@@ -193,7 +194,7 @@ def list_orders(
 # Memory routes. They never call the store: memories live in the agent database only.
 
 
-@router.get("/customers/{customer_id}/memories", responses=_errors(401, 404, 422, 503))
+@router.get("/customers/{customer_id}/memories", responses=error_responses(401, 404, 422, 503))
 def list_memories(customer_id: PathId, customer: CustomerDep, service: ServiceDep) -> MemoryListOut:
     """The signed-in customer's active memories, newest first."""
     _require_own(customer_id, customer)
@@ -208,7 +209,7 @@ def list_memories(customer_id: PathId, customer: CustomerDep, service: ServiceDe
     "/customers/{customer_id}/memories/{memory_id}",
     status_code=204,
     response_class=Response,
-    responses=_errors(401, 404, 422, 503),
+    responses=error_responses(401, 404, 422, 503),
 )
 def delete_memory(
     customer_id: PathId, memory_id: PathId, customer: CustomerDep, service: ServiceDep
@@ -219,7 +220,7 @@ def delete_memory(
     service.delete_memory(customer_id, memory_id)
 
 
-@router.delete("/customers/{customer_id}/memories", responses=_errors(401, 404, 422, 503))
+@router.delete("/customers/{customer_id}/memories", responses=error_responses(401, 404, 422, 503))
 def delete_memories(
     customer_id: PathId, customer: CustomerDep, service: ServiceDep
 ) -> MemoriesDeletedOut:
