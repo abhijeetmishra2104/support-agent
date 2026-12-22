@@ -83,7 +83,9 @@ def _protected_routes(client: TestClient) -> list[tuple[str, str]]:
     for route in client.app.routes:  # type: ignore[attr-defined]
         if not isinstance(route, APIRoute) or _is_open(route.path):
             continue
-        routes.extend((method, route.path) for method in sorted(route.methods) if method != "HEAD")
+        routes.extend(
+            (method, route.path) for method in sorted(route.methods or ()) if method != "HEAD"
+        )
     return routes
 
 
