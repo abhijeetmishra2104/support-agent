@@ -107,6 +107,12 @@ def test_store_client_exposes_no_generic_write_method() -> None:
         "create_ticket",
         "add_ticket_note",
         "get_ticket",
+        "verify_customer",
+        "verify_staff",
+        "list_tickets",
+        "get_ticket_for_staff",
+        "reply_to_ticket",
+        "close_ticket",
     }
 
 
