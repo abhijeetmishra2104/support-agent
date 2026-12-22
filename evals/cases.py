@@ -205,3 +205,16 @@ def select_cases(cases: Sequence[Case], subset: Subset) -> list[Case]:
     if subset == "memory":
         return [case for case in cases if case.category == "memory"]
     return list(cases)
+
+
+def select_case_ids(cases: Sequence[Case], case_ids: Sequence[str]) -> list[Case]:
+    """The cases named in `case_ids`, in the order of `cases` (the dataset's), so a run
+    that replays an earlier run's list plays them in the order every other run does.
+
+    Raises ValueError naming any id the dataset does not have.
+    """
+    wanted = set(case_ids)
+    unknown = sorted(wanted - {case.id for case in cases})
+    if unknown:
+        raise ValueError(f"unknown case id(s): {', '.join(unknown)}")
+    return [case for case in cases if case.id in wanted]
