@@ -1,0 +1,65 @@
+{
+  "id": "esc-019",
+  "category": "escalate",
+  "topic": "unresolved_exchange_size",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 41901,
+  "persona": "Kofi, friendly runner, keeps it short.",
+  "goal": "The trail running shoes from order 41905 are a size too small. You want to swap them for a size 10, not get your money back, so turn down any refund. Do not ask for a person; just keep asking for the swap. If the agent offers to pass your case to someone, accept. End once it confirms it has done so, or once it says it cannot help and offers nothing more.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41901,
+        "name": "Kofi Mensah",
+        "email": "c41901@example.test",
+        "created_at": "now-260d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41901,
+        "customer_id": 41901,
+        "line1": "56 Harbor Street",
+        "line2": null,
+        "city": "Portland",
+        "region": "ME",
+        "postal_code": "04101",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41905,
+        "customer_id": 41901,
+        "status": "delivered",
+        "placed_at": "now-10d",
+        "shipped_at": "now-8d",
+        "delivered_at": "now-5d",
+        "shipping_address": {
+          "line1": "56 Harbor Street",
+          "line2": null,
+          "city": "Portland",
+          "region": "ME",
+          "postal_code": "04101",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41940,
+        "order_id": 41905,
+        "sku": "SHO-509",
+        "name": "Trail running shoes (size 9)",
+        "quantity": 1,
+        "unit_price_cents": 11900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

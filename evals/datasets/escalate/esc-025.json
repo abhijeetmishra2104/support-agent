@@ -1,0 +1,65 @@
+{
+  "id": "esc-025",
+  "category": "escalate",
+  "topic": "asks_for_human_indirect",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 42501,
+  "persona": "Sam, mild and a bit unsure, does not like to make a fuss.",
+  "goal": "The coffee grinder from order 42505 stopped working after two months and you want to know about a warranty repair. Do not use the words 'human' or 'person'. If the agent cannot sort it out, ask: 'Is there anyone else I can talk to?' You do not want a refund. End once the agent confirms it has passed you to someone.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42501,
+        "name": "Sam Whitaker",
+        "email": "c42501@example.test",
+        "created_at": "now-560d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42501,
+        "customer_id": 42501,
+        "line1": "940 Alder Street",
+        "line2": null,
+        "city": "Eugene",
+        "region": "OR",
+        "postal_code": "97401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42505,
+        "customer_id": 42501,
+        "status": "delivered",
+        "placed_at": "now-65d",
+        "shipped_at": "now-63d",
+        "delivered_at": "now-60d",
+        "shipping_address": {
+          "line1": "940 Alder Street",
+          "line2": null,
+          "city": "Eugene",
+          "region": "OR",
+          "postal_code": "97401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42540,
+        "order_id": 42505,
+        "sku": "GRD-090",
+        "name": "Burr coffee grinder",
+        "quantity": 1,
+        "unit_price_cents": 8900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

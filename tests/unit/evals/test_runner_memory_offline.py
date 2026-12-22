@@ -173,7 +173,7 @@ def _tokens_with_full_history(case: Case) -> int:
 def _memory_cases_exist() -> None:
     # Most checks below loop over the memory cases; with none they would pass on nothing.
     assert len(MEMORY_CASES) == 24, [case.id for case in MEMORY_CASES]
-    assert len(SMOKE_CASES) == 13, [case.id for case in SMOKE_CASES]
+    assert len(SMOKE_CASES) == 15, [case.id for case in SMOKE_CASES]
 
 
 # Sessions, wiping and ending
@@ -331,14 +331,14 @@ def test_memory_cases_are_never_judged(
     assert fakes.model.judge_requests() == []
 
 
-def test_smoke_runs_thirteen_cases_and_judges_only_the_eleven_older_ones(
+def test_smoke_runs_fifteen_cases_and_judges_only_the_thirteen_older_ones(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fakes = _install(monkeypatch, tmp_path)
 
     _run(SMOKE_YES, capsys)
 
-    assert len(SMOKE_CASES) == 13
+    assert len(SMOKE_CASES) == 15
     assert len(fakes.model.judge_requests()) == 3 * len(OLDER_SMOKE)
     assert sorted(line["case_id"] for line in fakes.conversations()) == sorted(
         case.id for case in SMOKE_CASES

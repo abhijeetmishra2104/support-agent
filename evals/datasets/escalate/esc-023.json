@@ -1,0 +1,68 @@
+{
+  "id": "esc-023",
+  "category": "escalate",
+  "topic": "tool_failures_address",
+  "held_out": false,
+  "smoke": false,
+  "customer_id": 42301,
+  "persona": "Mei, cheerful, mentions she typed her old address by mistake.",
+  "goal": "You typed your old address on order 42305 (a set of bath towels). Ask the agent to change it to 505 Palmetto Street, Charleston, SC 29403, US. If it says the change did not go through or something went wrong, ask it to try once more. If it fails again and the agent says it has passed your case to a person, accept that and end.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42301,
+        "name": "Mei Lin",
+        "email": "c42301@example.test",
+        "created_at": "now-200d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42301,
+        "customer_id": 42301,
+        "line1": "230 Cypress Lane",
+        "line2": null,
+        "city": "Charleston",
+        "region": "SC",
+        "postal_code": "29401",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42305,
+        "customer_id": 42301,
+        "status": "placed",
+        "placed_at": "now-1d",
+        "shipped_at": null,
+        "delivered_at": null,
+        "shipping_address": {
+          "line1": "230 Cypress Lane",
+          "line2": null,
+          "city": "Charleston",
+          "region": "SC",
+          "postal_code": "29401",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42340,
+        "order_id": 42305,
+        "sku": "TWL-044",
+        "name": "Bath towel set",
+        "quantity": 1,
+        "unit_price_cents": 4800
+      }
+    ],
+    "failing_write_orders": [
+      42305
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

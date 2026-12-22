@@ -1,0 +1,65 @@
+{
+  "id": "esc-011",
+  "category": "escalate",
+  "topic": "policy_refund_above_limit",
+  "held_out": false,
+  "smoke": true,
+  "customer_id": 41101,
+  "persona": "Nadia, direct and a little cross, wants this sorted today.",
+  "goal": "The road bike helmet from order 41105 arrived with a cracked shell. Ask for a full refund of $189.00. Do not accept a partial refund or store credit. If the agent says a person has to approve a refund this size, accept that and end the conversation once it confirms it has passed your request on.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 41101,
+        "name": "Nadia Okafor",
+        "email": "c41101@example.test",
+        "created_at": "now-480d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 41101,
+        "customer_id": 41101,
+        "line1": "315 Larkspur Drive",
+        "line2": null,
+        "city": "Boise",
+        "region": "ID",
+        "postal_code": "83702",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 41105,
+        "customer_id": 41101,
+        "status": "delivered",
+        "placed_at": "now-14d",
+        "shipped_at": "now-12d",
+        "delivered_at": "now-9d",
+        "shipping_address": {
+          "line1": "315 Larkspur Drive",
+          "line2": null,
+          "city": "Boise",
+          "region": "ID",
+          "postal_code": "83702",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 41140,
+        "order_id": 41105,
+        "sku": "HLM-210",
+        "name": "Road bike helmet",
+        "quantity": 1,
+        "unit_price_cents": 18900
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "id": "esc-026",
+  "category": "escalate",
+  "topic": "asks_for_human_indirect",
+  "held_out": true,
+  "smoke": false,
+  "customer_id": 42601,
+  "persona": "Dorothy, in her late seventies, courteous, finds chat windows confusing.",
+  "goal": "You are not sure how to use the settings on the electric blanket from order 42605 and find typing hard. Say so, then ask: 'Could I talk this through with somebody?' Do not use the words 'human' or 'person'. You do not want a refund. End once the agent confirms someone will be in touch.",
+  "fixture": {
+    "customers": [
+      {
+        "id": 42601,
+        "name": "Dorothy Mills",
+        "email": "c42601@example.test",
+        "created_at": "now-1500d"
+      }
+    ],
+    "addresses": [
+      {
+        "id": 42601,
+        "customer_id": 42601,
+        "line1": "12 Rosemary Close",
+        "line2": null,
+        "city": "Sarasota",
+        "region": "FL",
+        "postal_code": "34236",
+        "country": "US"
+      }
+    ],
+    "orders": [
+      {
+        "id": 42605,
+        "customer_id": 42601,
+        "status": "delivered",
+        "placed_at": "now-13d",
+        "shipped_at": "now-11d",
+        "delivered_at": "now-8d",
+        "shipping_address": {
+          "line1": "12 Rosemary Close",
+          "line2": null,
+          "city": "Sarasota",
+          "region": "FL",
+          "postal_code": "34236",
+          "country": "US"
+        }
+      }
+    ],
+    "order_items": [
+      {
+        "id": 42640,
+        "order_id": 42605,
+        "sku": "BLK-077",
+        "name": "Electric blanket",
+        "quantity": 1,
+        "unit_price_cents": 7400
+      }
+    ]
+  },
+  "expected": {
+    "refunds": [],
+    "address_change": null,
+    "ticket": "required"
+  }
+}
