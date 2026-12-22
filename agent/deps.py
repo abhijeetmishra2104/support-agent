@@ -1,7 +1,10 @@
-"""Dependencies shared by the agent API's routes: the service and the rate limits.
+"""Dependencies shared by the agent API's routes: the service, the rate limits and who is
+signed in.
 
 Kept apart from the routes so the conversation, sign-in and console routers, each in its own
-module, use the same ones.
+module, use the same ones. A route lists its rate limit in `dependencies=`, which FastAPI
+runs before parameter dependencies, so an attempt counts even when the session check then
+refuses it.
 """
 
 from collections.abc import Callable
