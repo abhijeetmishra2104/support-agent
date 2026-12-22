@@ -2,10 +2,10 @@
 
 A session is a stateless token, `v1.<payload>.<mac>`. The payload is the base64url (no
 padding) of the UTF-8 bytes of a compact JSON object {"v": 1, "role", "sub", "name", "exp"};
-the MAC is the base64url HMAC-SHA256 of the payload segment, keyed with SESSION_SECRET. Nothing is stored on the
-server, so a restart keeps everyone signed in, and nothing but the secret can make a token
-the agent accepts. The price is that a session cannot be revoked before it expires: signing
-out clears the cookie in that browser only.
+the MAC is the base64url HMAC-SHA256 of the payload segment, keyed with SESSION_SECRET.
+Nothing is stored on the server, so a restart keeps everyone signed in, and nothing but the
+secret can make a token the agent accepts. The price is that a session cannot be revoked
+before it expires: signing out clears the cookie in that browser only.
 
 Two cookies, one per role, so a customer and a staff member can be signed in side by side
 and a token is only ever read under its own role's name. The MAC is checked before the
