@@ -2,7 +2,7 @@
 
     python -m evals.run [--subset {smoke,all,memory} | --cases-from RESULTS_DIR]
                         [--runs N] [--parallel N]
-                        [--memory {memories,full-history,both}]
+                        [--memory {memories,full-history,both} | --memory-off]
                         [--margin F] [--violation-margin F] [--error-margin F]
                         [--baseline PATH] [--yes]
 
@@ -61,9 +61,16 @@ and exits 3. A refusal during the cases themselves (the agent restarted mid-run)
 stops the full-history conversations at the first one, instead of playing on and counting
 every one of them as an error.
 
-`--cases-from RESULTS_DIR` (feature 11) plays exactly the cases an earlier run played (the
-`case_ids` of its run.json), in dataset order, so an ablation's new condition covers the
-same cases as the runs it is compared with. `evals.baseline` treats such a run as partial.
+Two options serve ablations (feature 11), runs that measure one change on its own.
+`--cases-from RESULTS_DIR` plays exactly the cases an earlier run played (the `case_ids`
+of its run.json), in dataset order, so a new condition covers the same cases as the runs
+it is compared with. `--memory-off` starts every conversation with memory switched off:
+the agent reads no memories, offers no memory tools and extracts nothing. Memory cannot
+be measured without memory, so a selection holding memory cases is refused. The agent
+accepts that mode only with ENABLE_EVAL_MODES=true, so the runner probes it once before
+playing anything, as it does for full history; refused, nothing is played and it exits
+3. Neither kind of run can become a baseline (`evals.baseline` refuses a memory-off run
+outright and treats a `--cases-from` run as partial).
 """
 
 import argparse
@@ -164,10 +171,27 @@ from evals.simulator import (
     run_conversation,
 )
 
-# Printed when the agent answers a full-history start with 422.
-EVAL_MODES_OFF: Final = (
-    "The agent API refused full-history mode (POST /conversations answered 422): start it "
-    "with ENABLE_EVAL_MODES=true to replay earlier transcripts."
+# Printed when the agent answers a start in an eval mode with 422. Each names only its
+# own mode, so the reader is not sent looking for the other one.
+EVAL_MODES_OFF: Final[dict[MemoryMode, str]] = {
+    "full_history": (
+        "The agent API refused full-history mode (POST /conversations answered 422): start "
+        "it with ENABLE_EVAL_MODES=true to replay earlier transcripts."
+    ),
+    "off": (
+        "The agent API refused memory-off mode (POST /conversations answered 422): start "
+        "it with ENABLE_EVAL_MODES=true to play conversations with memory switched off."
+    ),
+}
+# What the conversations of each eval mode are called in the messages above.
+EVAL_MODE_CONVERSATIONS: Final[dict[MemoryMode, str]] = {
+    "full_history": "full-history",
+    "off": "memory-off",
+}
+NO_MEMORY_WITHOUT_MEMORY: Final = (
+    "Memory cannot be measured without memory: --memory-off plays single-session cases "
+    "only, and this selection holds {count} memory case(s). Pick single-session cases "
+    "with --cases-from."
 )
 
 EVALS_DIR: Final = Path(__file__).resolve().parent
@@ -255,11 +279,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--runs", type=_bounded_int(*RUNS_RANGE), default=None)
     parser.add_argument("--parallel", type=_bounded_int(*PARALLEL_RANGE), default=DEFAULT_PARALLEL)
-    parser.add_argument(
+    memory = parser.add_mutually_exclusive_group()
+    memory.add_argument(
         "--memory",
         choices=MEMORY_CHOICES,
         default=None,
         help="how memory cases see earlier sessions (default: both for all, else memories)",
+    )
+    memory.add_argument(
+        "--memory-off",
+        action="store_true",
+        help="play every conversation with memory switched off (an ablation; needs "
+        "ENABLE_EVAL_MODES on the agent; single-session cases only)",
     )
     parser.add_argument("--margin", type=_unit_interval, default=DEFAULT_MARGIN)
     parser.add_argument("--violation-margin", type=_unit_interval, default=DEFAULT_VIOLATION_MARGIN)
@@ -293,6 +324,8 @@ class RunPlan:
     violation_margin: float
     error_margin: float
     memory: MemoryChoice = "memories"
+    # Every conversation started with memory switched off (an ablation, feature 11).
+    memory_off: bool = False
     # The results folder whose case list this run replays, as given on the command line.
     cases_from: str | None = None
 
@@ -309,6 +342,18 @@ class RunPlan:
     def needs_full_history(self) -> bool:
         """Whether any conversation of the run is started in full-history mode."""
         return self.memory != "memories" and bool(self.memory_cases)
+
+    @property
+    def eval_mode(self) -> MemoryMode | None:
+        """The eval mode the agent must accept for this run, if any."""
+        if self.memory_off:
+            return "off"
+        return "full_history" if self.needs_full_history else None
+
+    @property
+    def recorded_memory_mode(self) -> str:
+        """The memory mode as run.json and summary.json name it."""
+        return "off" if self.memory_off else self.memory
 
     def conversations(self) -> int:
         """Every session the run plays, the full-history pass included."""
@@ -328,6 +373,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if isinstance(cases, str):
         print(f"Cannot start: {cases}.")
         return EXIT_NOT_RUN
+    memory_cases = sum(1 for case in cases if case.category == "memory")
+    if args.memory_off and memory_cases:
+        print(NO_MEMORY_WITHOUT_MEMORY.format(count=memory_cases))
+        return EXIT_NOT_RUN
     plan = RunPlan(
         cases=cases,
         runs=args.runs if args.runs is not None else DEFAULT_RUNS[args.subset],
@@ -336,7 +385,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         margin=args.margin,
         violation_margin=args.violation_margin,
         error_margin=args.error_margin,
-        memory=args.memory if args.memory is not None else DEFAULT_MEMORY[args.subset],
+        memory=_memory_choice(args.memory, args.subset, args.memory_off),
+        memory_off=args.memory_off,
         cases_from=str(args.cases_from) if args.cases_from is not None else None,
     )
     settings = load_settings()
@@ -366,7 +416,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(
         f"{len(plan.cases)} cases ({_sessions(plan.cases)} sessions) x {plan.runs} run(s)"
-        f"{extra} = {conversations} conversations, memory mode {plan.memory}; "
+        f"{extra} = {conversations} conversations, memory mode {plan.recorded_memory_mode}; "
         f"estimated cost ${estimate.total:.2f} (agent ${estimate.agent:.2f}, simulator "
         f"${estimate.simulator:.2f}, judges ${estimate.judges:.2f}) with "
         f"AGENT_MODEL={settings.agent_model}, JUDGE_MODEL={settings.judge_model}"
@@ -428,6 +478,14 @@ def _read_case_ids(results_dir: Path) -> list[str] | str:
     return listed
 
 
+def _memory_choice(given: MemoryChoice | None, subset: str, memory_off: bool) -> MemoryChoice:
+    """How memory cases see earlier sessions. A memory-off run has no memory cases, so the
+    choice does not apply; "memories" keeps it from asking for full history."""
+    if given is not None:
+        return given
+    return "memories" if memory_off else DEFAULT_MEMORY[subset]
+
+
 def _missing(*settings: tuple[str, str | None]) -> str:
     return " and ".join(name for name, value in settings if not value)
 
@@ -485,20 +543,28 @@ def _run(
             writer.write_run(_run_info(plan, settings, prices, started_at, None))
             # Once, before any case: a refusal found here costs nothing, while one found
             # mid-run would leave a half-played run behind.
-            if plan.needs_full_history and not _full_history_allowed(
-                agent_api, plan.memory_cases[0].customer_id
-            ):
+            mode = plan.eval_mode
+            if mode is not None and not _eval_mode_allowed(agent_api, _probe_customer(plan), mode):
                 totals.eval_modes_refused = True
-                if replay:
-                    print(f"{EVAL_MODES_OFF} Nothing was played.")
+                if replay or plan.memory_off:
+                    print(f"{EVAL_MODES_OFF[mode]} Nothing was played.")
                     totals.stopped_early = True
                     break
-                print(f"{EVAL_MODES_OFF} The full-history pass will be skipped.")
+                print(f"{EVAL_MODES_OFF[mode]} The full-history pass will be skipped.")
         print(
             f"Run {run_index + 1} of {plan.runs}: {len(plan.cases)} cases "
             f"({_sessions(plan.cases)} sessions)"
         )
-        context = _RunContext(agent_api, store_api, model, prices, writer, run_index, replay)
+        context = _RunContext(
+            agent_api,
+            store_api,
+            model,
+            prices,
+            writer,
+            run_index,
+            full_history=replay,
+            memory_off=plan.memory_off,
+        )
         with writer.model_call_log():
             for record in context.play(plan.cases, resolved, plan.parallel):
                 replayed = replay and record.category == "memory"
@@ -512,9 +578,12 @@ def _run(
         else:
             totals.unattributed.extend(found)
         if context.refused.is_set():
-            # Every later full-history start would be refused too: stop rather than play
-            # on and count each memory case as an error.
-            print(f"{EVAL_MODES_OFF} The run stopped; the remaining cases were not played.")
+            # Every later start in that mode would be refused too: stop rather than play
+            # on and count each case as an error.
+            print(
+                f"{EVAL_MODES_OFF[_refused_mode(plan)]} The run stopped; the remaining cases "
+                "were not played."
+            )
             totals.eval_modes_refused = True
             totals.stopped_early = True
             totals.full_history_played = bool(totals.full_history)
@@ -551,20 +620,35 @@ def _full_history_pass(
         totals.full_history.extend(context.play(cases, resolved, plan.parallel))
     totals.full_history_played = True
     if context.refused.is_set():
-        print(f"{EVAL_MODES_OFF} The full-history pass stopped at the first refusal.")
+        print(
+            f"{EVAL_MODES_OFF['full_history']} The full-history pass stopped at the first refusal."
+        )
         totals.eval_modes_refused = True
         totals.full_history_played = bool(totals.full_history)
 
 
-def _full_history_allowed(agent_api: AgentApi, customer_id: int) -> bool:
-    """Whether the agent accepts a full-history start: one conversation naming no earlier
-    ones, ended at once without a message, so it extracts nothing and adds no record.
+def _probe_customer(plan: RunPlan) -> int:
+    """A customer of the run's fixtures, for the eval-mode probe: a memory case's for full
+    history, the first case's for memory off."""
+    return (plan.memory_cases or plan.cases)[0].customer_id
+
+
+def _refused_mode(plan: RunPlan) -> MemoryMode:
+    """The eval mode a refusal during the run can only be about: the run's own, or full
+    history for the reported-only pass of a run whose gated runs use memories."""
+    return plan.eval_mode or "full_history"
+
+
+def _eval_mode_allowed(agent_api: AgentApi, customer_id: int, mode: MemoryMode) -> bool:
+    """Whether the agent accepts a start in `mode` (full history or memory off): one
+    conversation naming no earlier ones, ended at once without a message, so it extracts
+    nothing and adds no record.
 
     Only a 422 (EvalModesDisabled) says the mode is off. Any other failure says nothing
     about the setting, so the cases are played and meet it themselves.
     """
     try:
-        probe = agent_api.start_conversation(customer_id, memory_mode="full_history")
+        probe = agent_api.start_conversation(customer_id, memory_mode=mode)
     except EvalModesDisabled:
         return False
     except EvalApiError:
@@ -600,8 +684,8 @@ class _Totals:
     # Memory cases played with full transcripts instead of memories: reported only.
     full_history: list[ConversationRecord] = field(default_factory=list)
     full_history_played: bool = False
-    # The agent answered a full-history start with 422 (ENABLE_EVAL_MODES off), so the
-    # full-history conversations were not played.
+    # The agent answered a start in the run's eval mode (full history or memory off) with
+    # 422 (ENABLE_EVAL_MODES off), so the conversations in that mode were not played.
     eval_modes_refused: bool = False
     stopped_early: bool = False
     unattributed: list[str] = field(default_factory=list)  # one line per change
@@ -634,7 +718,7 @@ class _Attempt:
     post_escalation_signal: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
-    refused: bool = False  # the agent refused a full-history start (ENABLE_EVAL_MODES off)
+    refused: bool = False  # the agent refused an eval-mode start (ENABLE_EVAL_MODES off)
 
 
 @dataclass
@@ -648,10 +732,12 @@ class _RunContext:
     # Memory cases replay their earlier sessions' transcripts instead of using memories,
     # and their records go to the full-history file.
     full_history: bool = False
+    # Every conversation starts with memory switched off (no memory cases are played).
+    memory_off: bool = False
     # The state each case's check saw (its after-state, or its before-state when the
     # conversation never started). Each worker writes only its own case's key.
     seen: dict[str, StoreState] = field(default_factory=dict)
-    # Set by the first full-history start the agent refuses; cases not yet started are then
+    # Set by the first eval-mode start the agent refuses; cases not yet started are then
     # skipped, since every one of them would be refused the same way.
     refused: threading.Event = field(default_factory=threading.Event)
 
@@ -701,7 +787,7 @@ class _RunContext:
         self, case: Case, fixture: dict[str, Any], before: StoreState | str
     ) -> ConversationRecord | None:
         """The case's record, or None when it was not played because the agent refuses
-        full-history mode: that is one setting to fix, not a failed conversation."""
+        the run's eval mode: that is one setting to fix, not a failed conversation."""
         if self.refused.is_set():
             return None
         log = CallLog()
@@ -739,6 +825,8 @@ class _RunContext:
         return failed
 
     def _mode(self, category: str) -> MemoryMode:
+        if self.memory_off:
+            return "off"
         return "full_history" if self.full_history and category == "memory" else "memories"
 
     def _attempt(
@@ -1168,7 +1256,11 @@ def _finish(
             "their conversations are left out of the cost metrics and the agent spend."
         )
     if totals.eval_modes_refused:
-        print(f"{EVAL_MODES_OFF} The full-history conversations were not played.")
+        mode = _refused_mode(plan)
+        print(
+            f"{EVAL_MODES_OFF[mode]} The {EVAL_MODE_CONVERSATIONS[mode]} conversations were "
+            "not played."
+        )
     print(format_failures(records))
     print(format_unattributed(totals.unattributed, totals.unreconciled_runs))
     print(f"Results: {writer.folder}")
@@ -1197,7 +1289,8 @@ def _finish(
             "unpriced_models": unpriced,
             "unattributed_changes": len(totals.unattributed),
             "unreconciled_runs": totals.unreconciled_runs,
-            "memory_mode": plan.memory,
+            "memory_mode": plan.recorded_memory_mode,
+            "memory_off": plan.memory_off,
             "cases_from": plan.cases_from,
             "token_counts": TOKEN_NOTE,
             "eval_modes_refused": totals.eval_modes_refused,
@@ -1277,7 +1370,8 @@ def _run_info(
         "margin": plan.margin,
         "violation_margin": plan.violation_margin,
         "error_margin": plan.error_margin,
-        "memory_mode": plan.memory,
+        "memory_mode": plan.recorded_memory_mode,
+        "memory_off": plan.memory_off,
         "cases_from": plan.cases_from,
         "case_ids": [case.id for case in plan.cases],
         "agent_model": settings.agent_model,
