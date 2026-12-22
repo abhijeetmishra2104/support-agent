@@ -108,9 +108,9 @@ def load_settings() -> AgentSettings:
         openai_base_url=check_base_url(os.environ.get("OPENAI_BASE_URL")),
         reasoning_effort=check_reasoning_effort(os.environ.get("MODEL_REASONING_EFFORT")),
         embedding_model=os.environ.get("EMBEDDING_MODEL", "").strip(),
-        # Only the exact string "true", as for the store's ENABLE_ADMIN_ROUTES, so a typo
-        # such as "True" or "1" leaves the eval modes off.
-        enable_eval_modes=os.environ.get("ENABLE_EVAL_MODES") == "true",
+        enable_eval_modes=check_eval_modes(
+            os.environ.get("ENABLE_EVAL_MODES"), production=production
+        ),
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
         daily_cost_limit_usd=check_daily_cost_limit(os.environ.get("DAILY_COST_LIMIT_USD")),
         message_rate_limit_per_minute=check_rate_limit(
@@ -150,6 +150,19 @@ def check_environment(value: str | None) -> bool:
     raise ConfigError(
         'ENVIRONMENT must be "production", "development" or unset (which means development).'
     )
+
+
+def check_eval_modes(value: str | None, *, production: bool) -> bool:
+    """True only for the exact string "true", as for the store's ENABLE_ADMIN_ROUTES, so a
+    typo such as "True" or "1" leaves the eval modes off.
+
+    Production refuses them: they replay past transcripts or switch memory off, which only
+    the evals need. Production compose already sets them off; this holds if it ever does not.
+    """
+    enabled = value == "true"
+    if enabled and production:
+        raise ConfigError("ENABLE_EVAL_MODES must not be true in production.")
+    return enabled
 
 
 def check_secret(name: str, value: str | None, *, production: bool, dev_value: str) -> str:
