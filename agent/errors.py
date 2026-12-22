@@ -48,7 +48,7 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     EvalModeDisabled: (
         422,
         "invalid_input",
-        "memory_mode: full_history is not available on this server; use memories.",
+        "memory_mode: this mode is not available on this server; use memories.",
     ),
     StoreUnavailable: (
         503,

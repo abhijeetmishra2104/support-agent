@@ -13,7 +13,8 @@ and their ids stored (a recall that fails is tried again on the next turn); ever
 sends those that still exist as a marked block ahead of the conversation, and offers
 search_memory whenever the customer has notes as the turn starts. Ending a conversation
 (on request or after 30 idle minutes) extracts new notes from it, unless the day's model
-cost is over the spending limit. This is the only module
+cost is over the spending limit. A memory-off conversation (an eval-only mode) does none
+of this, and its instructions leave out the policy's memory bullets. This is the only module
 that calls the memory system; a few others import plain types from it (a transcript line,
 a note type, the unavailable error), and the policy, the tools and the loop never import
 it at all.
@@ -108,7 +109,8 @@ class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
 
 
 class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
-    """A conversation asked for an eval-only mode (full history) while eval modes are off."""
+    """A conversation asked for an eval-only mode (full history or memory off) while eval
+    modes are off."""
 
 
 @dataclass(frozen=True)
@@ -203,8 +205,9 @@ class AgentService:
     now: Callable[[], datetime] = field(default=utc_now)
     # None turns memory off: no notes are recalled, searched or extracted.
     memories: Memories | None = None
-    # Full-history conversations replay past transcripts to the model. They exist only to
-    # compare against memory in the evals, so they are refused unless this is on.
+    # Full-history conversations replay past transcripts to the model, and memory-off ones
+    # use no memory at all. They exist only for comparisons in the evals, so they are
+    # refused unless this is on.
     enable_eval_modes: bool = False
     # None turns the daily spending limit off. Its day is the UTC day of `now`.
     spending: SpendingGuard | None = None
@@ -218,14 +221,15 @@ class AgentService:
         """Start a conversation for a customer the store knows.
 
         In full-history mode, `history_conversation_ids` names the earlier conversations to
-        replay; each must be this customer's, or nothing is started.
+        replay; each must be this customer's, or nothing is started. With memory off, nothing
+        from the past is used: no notes, no memory tools, no memory policy, no extraction.
 
-        Raises EvalModeDisabled for full history while eval modes are off, CustomerNotFound,
-        ConversationNotFound for a history id that is not this customer's, or
-        StoreUnavailable when the store cannot say.
+        Raises EvalModeDisabled for any mode but memories while eval modes are off,
+        CustomerNotFound, ConversationNotFound for a history id that is not this customer's,
+        or StoreUnavailable when the store cannot say.
         """
         # First, so a refused mode reveals nothing about which customers or ids exist.
-        if memory_mode == "full_history" and not self.enable_eval_modes:
+        if memory_mode != "memories" and not self.enable_eval_modes:
             raise EvalModeDisabled()
         try:
             self.store.get_customer(customer_id)
@@ -285,6 +289,7 @@ class AgentService:
                 escalated=handoff.is_escalated(),
                 with_notes=context.offer == "notes",
                 memory_tools=context.offer != "none",
+                memory_policy=conversation.memory_mode != "off",
             ),
             history=history,
             recent_history=recent_history,
@@ -543,7 +548,9 @@ class AgentService:
         """
         if conversation.memory_mode == "full_history":
             return TurnContext(self._history_items(conversation), [], "none")
-        if self.memories is None:
+        # Before any memory call, so a memory-off turn never recalls or chooses notes and its
+        # context_memory_ids stay NULL.
+        if conversation.memory_mode == "off" or self.memories is None:
             return TurnContext([], [], "none")
         has_notes = self._has_notes(self.memories, conversation)
         chosen_ids = conversation.context_memory_ids
@@ -643,8 +650,8 @@ class AgentService:
         return [history_block(past)] if past else []
 
     def _session_memory(self, conversation: Conversation) -> SessionMemory | None:
-        # A full-history conversation is the "no memory" side of the comparison, so its
-        # memory tools report memory as unavailable (NO_MEMORY), as when memory is off.
+        # A full-history or memory-off conversation is a "no memory" side of a comparison,
+        # so a memory tool called anyway reports memory as unavailable (NO_MEMORY).
         if self.memories is None or conversation.memory_mode != "memories":
             return None
         return SessionMemory(
