@@ -737,7 +737,7 @@ def build_service(settings: AgentSettings) -> AgentService:
     return AgentService(
         sessions=sessions,
         model=model,
-        store=make_store_client(settings.backend_url),
+        store=make_store_client(settings.backend_url, settings.store_service_token),
         memories=Memories(
             sessions=sessions,
             model=model,
