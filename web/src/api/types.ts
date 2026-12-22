@@ -1,6 +1,6 @@
-// Shapes of the two APIs the browser calls, mirroring the Pydantic models in
-// agent/schemas.py, agent/loop.py, agent/tools/base.py and backend/schemas/. Datetimes
-// arrive as ISO 8601 strings.
+// Shapes of the agent API the browser calls, mirroring the Pydantic models in
+// agent/schemas.py, agent/loop.py, agent/tools/base.py and, for the store data the agent
+// passes through, backend/schemas/. Datetimes arrive as ISO 8601 strings.
 
 /** The body of every non-2xx response from either service. */
 export interface ErrorBody {
@@ -10,6 +10,23 @@ export interface ErrorBody {
 
 export interface Health {
   status: "ok";
+}
+
+// Agent API: sign-in
+
+/** Which session a cookie holds: a customer's (Chat, Memory) or a staff member's (Console). */
+export type SessionRole = "customer" | "staff";
+
+/** A signed-in account (agent AccountOut). */
+export interface Account {
+  id: number;
+  name: string;
+}
+
+/** GET /auth/me: who each session cookie belongs to, or null when there is none. */
+export interface Me {
+  customer: Account | null;
+  staff: Account | null;
 }
 
 // Agent API
@@ -157,17 +174,11 @@ export interface ToolOutput {
   policy_allowed_cents?: number;
 }
 
-// Store API
-
-/** GET /customers: only what the picker needs. */
-export interface CustomerListItem {
-  id: number;
-  name: string;
-}
+// Store data, passed through by the agent API
 
 export type OrderStatus = "placed" | "shipped" | "delivered" | "cancelled";
 
-/** GET /customers/{id}/orders: newest first. */
+/** Agent GET /customers/{id}/orders (the store's order list): newest first. */
 export interface OrderSummary {
   id: number;
   customer_id: number;
@@ -181,7 +192,7 @@ export interface OrderSummary {
 
 export type TicketStatus = "open" | "closed";
 
-/** GET /tickets: newest first. */
+/** Agent GET /console/tickets (the store's ticket list, unchanged): newest first. */
 export interface TicketSummary {
   id: number;
   customer_id: number;
@@ -252,7 +263,7 @@ export interface TicketTranscriptEntry {
   count?: number;
 }
 
-/** GET /tickets/{id}, and the result of reply and close. Replies oldest first. */
+/** Agent GET /console/tickets/{id}, and the result of reply and close. Replies oldest first. */
 export interface Ticket extends TicketSummary {
   summary: string;
   transcript: TicketTranscriptEntry[];
