@@ -270,9 +270,11 @@ class AgentService:
         """The account these credentials belong to, checked by the store. Raises
         InvalidCredentials, the same for a wrong email as for a wrong password, or
         StoreUnavailable."""
-        store = self.store
-        verify = store.verify_customer if role == "customer" else store.verify_staff
-        account: AccountView | None = verify(email, password)
+        account: AccountView | None
+        if role == "customer":
+            account = self.store.verify_customer(email, password)
+        else:
+            account = self.store.verify_staff(email, password)
         if account is None:
             raise InvalidCredentials()
         return Account(id=account.id, name=account.name, role=account.role)
