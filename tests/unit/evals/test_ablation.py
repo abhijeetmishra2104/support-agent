@@ -18,6 +18,18 @@ script refuses folders whose models differ or whose single-session cases differ.
 
 The synthetic folders below are built so every metric has a different triple of values,
 and so each rule above changes a number if it is broken.
+
+A folder is refused (exit 2, nothing written) unless it is a finished run fit to stand for
+its condition: memory off for --prompt-only and on for the other two; at least two runs,
+every line naming its run_index (the noise claim needs per-run values); every line a JSON
+object; summary.json not marking the run as stopped early or refused its eval mode, and
+run.json naming when it finished; and no more than 0.05 of its conversations errored, the
+runner's default error margin. The error share is the runner's own count in summary.json
+(`error_count` of `conversations`): the synthetic folders keep only a sample of a run's
+lines, as the summary of a 300-conversation run would describe them.
+
+The written JSON names each folder by its name only (the run timestamp), never by a path
+that would show where the files sit on someone's machine.
 """
 
 from __future__ import annotations
@@ -164,29 +176,45 @@ def _folder(
     root: Path,
     name: str,
     table: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    runs: int = 3,
+    summary_fields: Mapping[str, Any] | None = None,
     **run_fields: Any,
 ) -> Path:
-    """A finished results folder with one line per (case, run) of `table`."""
+    """A finished results folder with one line per (case, run) of `table`, and the
+    run.json and summary.json the runner writes for a finished 300-conversation run."""
     folder = root / name
     folder.mkdir(parents=True)
     lines = [
         _line(case_id, run_index, outcome)
-        for run_index in range(3)
+        for run_index in range(runs)
         for case_id, outcomes in table.items()
         for outcome in [outcomes[run_index]]
     ]
     run_info = {
         "subset": "all",
-        "runs": 3,
+        "runs": runs,
         "parallel": 1,
+        "error_margin": 0.05,
         "agent_model": AGENT_MODEL,
         "judge_model": JUDGE_MODEL,
         "git_commit": "0000000",
         "case_ids": list(table),
+        "started_at": "2026-12-12T18:37:49.403217+00:00",
+        "finished_at": "2026-12-12T23:57:15.949529+00:00",
         **run_fields,
     }
+    summary = {
+        "metrics": {},
+        "comparable": True,
+        "error_count": sum(1 for line in lines if line["status"] != "ok"),
+        "conversations": 100 * runs,
+        "stopped_early": False,
+        "eval_modes_refused": False,
+        **(summary_fields or {}),
+    }
     (folder / "run.json").write_text(json.dumps(run_info), encoding="utf-8")
-    (folder / "summary.json").write_text(json.dumps({"metrics": {}}), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
     (folder / "conversations.jsonl").write_text(
         "".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8"
     )
@@ -567,3 +595,397 @@ def test_the_real_runs_give_the_published_figures(
         ACCURACY: 68.1,
     }
     assert conditions["before"]["git_commit"] == "3161611"
+
+
+# Writing
+
+
+def test_write_creates_a_missing_parent_folder(
+    tmp_path: Path, folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "not-yet" / "ablations" / "memory-prompt.json"
+
+    code, output = _run(_argv(folders, "--write", str(out)), capsys)
+
+    assert code == 0, output
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert sorted(data["case_ids"]) == sorted(SHARED)
+
+
+def test_the_written_results_dir_is_only_the_folder_name_given_an_absolute_path(
+    tmp_path: Path, folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert all(folder.is_absolute() for folder in folders.values())
+
+    data = _written(tmp_path, folders, capsys)
+
+    assert [c["results_dir"] for c in data["conditions"]] == [folders[key].name for key in ORDER]
+
+
+def test_the_written_file_names_no_path_of_the_folders(
+    tmp_path: Path, folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out" / "memory-prompt.json"
+    out.parent.mkdir(parents=True)
+
+    code, output = _run(_argv(folders, "--write", str(out)), capsys)
+
+    assert code == 0, output
+    text = out.read_text(encoding="utf-8")
+    assert str(tmp_path) not in text
+    assert str(Path.home()) not in text
+
+
+# The noise lines
+
+NAMES = {"before": "Before memory", "prompt_only": "Shorter prompt only", "final": "Final"}
+NOISE = re.compile(r"([+-][0-9]+\.[0-9]) points\b.*\b(within|beyond) run-to-run noise")
+
+
+def _noise_condition(
+    key: str, figures: Mapping[str, tuple[float | None, Sequence[float | None]]]
+) -> dict[str, Any]:
+    """A written condition with `figures` (metric -> (value, per_run)); other metrics get
+    no data, so they add no lines."""
+    return {
+        "name": NAMES[key],
+        "results_dir": key,
+        "metrics": {
+            metric: {
+                "value": figures.get(metric, (None, []))[0],
+                "n": 100,
+                "count": None,
+                "per_run": figures.get(metric, (None, [None, None, None]))[1],
+            }
+            for metric in METRICS
+        },
+    }
+
+
+def _noise_conditions(
+    before: tuple[float | None, Sequence[float | None]],
+    prompt_only: tuple[float | None, Sequence[float | None]],
+    final: tuple[float | None, Sequence[float | None]],
+    metric: str = RESOLUTION,
+) -> list[dict[str, Any]]:
+    return [
+        _noise_condition("before", {metric: before}),
+        _noise_condition("prompt_only", {metric: prompt_only}),
+        _noise_condition("final", {metric: final}),
+    ]
+
+
+def _pair(line: str) -> tuple[str, str]:
+    """The (older, newer) condition keys a noise line compares, by where their names are."""
+    named = sorted((line.index(name), key) for key, name in NAMES.items() if name in line)
+    assert len(named) == 2, line
+    return named[0][1], named[1][1]
+
+
+def _change_and_verdict(line: str) -> tuple[str, str]:
+    match = NOISE.search(line)
+    assert match, line
+    return match.group(1), match.group(2)
+
+
+# before: 47.5% (46-49), prompt only: 44.2% (43-47), final: 56.67% (55-58).
+RESOLUTION_FIGURES = (
+    (0.475, [0.46, 0.475, 0.49]),
+    (0.442, [0.43, 0.44, 0.47]),
+    (0.5667, [0.55, 0.57, 0.58]),
+)
+
+
+def test_noise_lines_compare_each_pair_older_first_in_table_order() -> None:
+    lines = ablation.noise_lines(_noise_conditions(*RESOLUTION_FIGURES))
+
+    assert [_pair(line) for line in lines] == [
+        ("before", "prompt_only"),
+        ("before", "final"),
+        ("prompt_only", "final"),
+    ]
+
+
+def test_noise_lines_name_the_metric() -> None:
+    lines = ablation.noise_lines(_noise_conditions(*RESOLUTION_FIGURES))
+
+    assert all(ablation.METRICS[RESOLUTION] in line for line in lines)
+
+
+def test_noise_lines_give_newer_minus_older_in_signed_points_to_one_decimal() -> None:
+    lines = ablation.noise_lines(_noise_conditions(*RESOLUTION_FIGURES))
+
+    assert [_change_and_verdict(line)[0] for line in lines] == ["-3.3", "+9.2", "+12.5"]
+
+
+def test_noise_lines_follow_within_noise() -> None:
+    lines = ablation.noise_lines(_noise_conditions(*RESOLUTION_FIGURES))
+
+    assert [_change_and_verdict(line)[1] for line in lines] == ["within", "beyond", "beyond"]
+
+
+def test_noise_lines_count_touching_ranges_as_within_noise() -> None:
+    lines = ablation.noise_lines(
+        _noise_conditions(
+            (0.25, [0.2, 0.25, 0.3]), (0.35, [0.3, 0.35, 0.4]), (0.35, [0.3, 0.35, 0.4])
+        )
+    )
+
+    assert [_change_and_verdict(line) for line in lines] == [
+        ("+10.0", "within"),
+        ("+10.0", "within"),
+        ("+0.0", "within"),
+    ]
+
+
+def test_noise_lines_skip_a_pair_where_either_value_is_missing() -> None:
+    before, _, final = RESOLUTION_FIGURES
+
+    lines = ablation.noise_lines(_noise_conditions(before, (None, [None, None, None]), final))
+
+    assert [_pair(line) for line in lines] == [("before", "final")]
+    assert [_change_and_verdict(line) for line in lines] == [("+9.2", "beyond")]
+
+
+def test_noise_lines_go_metric_by_metric_in_table_order() -> None:
+    figures = {
+        RESOLUTION: (0.5, [0.5, 0.5, 0.5]),
+        ACCURACY: (0.6, [0.6, 0.6, 0.6]),
+    }
+    conditions = [_noise_condition(key, figures) for key in ORDER]
+
+    lines = ablation.noise_lines(conditions)
+
+    labels = [ablation.METRICS[RESOLUTION]] * 3 + [ablation.METRICS[ACCURACY]] * 3
+    assert len(lines) == 6
+    assert all(label in line for label, line in zip(labels, lines, strict=True))
+
+
+def test_the_printed_output_has_a_noise_line_per_pair_and_metric(
+    folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, output = _run(_argv(folders), capsys)
+
+    assert code == 0, output
+    assert len([line for line in output.splitlines() if NOISE.search(line)]) == 3 * len(METRICS)
+
+
+# Each folder must fit its role
+
+
+def _edit_json(path: Path, **fields: Any) -> None:
+    """Sets `fields` in a JSON file; a value of `...` removes the key."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in fields.items():
+        if value is ...:
+            data.pop(key, None)
+        else:
+            data[key] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_run_with_memory_on_as_the_prompt_only_condition_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = _three(tmp_path)
+    _edit_json(folders["prompt_only"] / "run.json", memory_off=False)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+def test_a_run_not_marked_memory_off_as_the_prompt_only_condition_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = _three(tmp_path)
+    _edit_json(folders["prompt_only"] / "run.json", memory_off=...)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+@pytest.mark.parametrize("condition", ["before", "final"])
+def test_a_memory_off_run_as_a_memory_condition_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str
+) -> None:
+    folders = _three(tmp_path, **{condition: {"memory_off": True}})
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+# Each folder must hold per-run values
+
+
+@pytest.mark.parametrize("condition", ORDER)
+def test_a_folder_with_a_single_run_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str
+) -> None:
+    folders = _three(tmp_path)
+    tables = {"before": BEFORE, "prompt_only": PROMPT_ONLY, "final": FINAL}
+    single = folders[condition]
+    run_info = json.loads((single / "run.json").read_text(encoding="utf-8"))
+    shutil.rmtree(single)
+    _folder(
+        single.parent,
+        single.name,
+        tables[condition],
+        runs=1,
+        **{k: v for k, v in run_info.items() if k not in {"runs", "case_ids"}},
+    )
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+def _rewrite_lines(folder: Path, change: Any) -> None:
+    path = folder / "conversations.jsonl"
+    lines = [json.loads(text) for text in path.read_text(encoding="utf-8").splitlines()]
+    path.write_text(
+        "".join(json.dumps(change(i, line)) + "\n" for i, line in enumerate(lines)),
+        encoding="utf-8",
+    )
+
+
+def _without_run_index(line: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in line.items() if key != "run_index"}
+
+
+def test_a_folder_whose_lines_have_no_run_index_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = _three(tmp_path)
+    _rewrite_lines(folders["before"], lambda _, line: _without_run_index(line))
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+def test_a_folder_with_one_line_without_a_run_index_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Counted overall but in no run, it would make the per-run values disagree with the
+    # rate they are shown beside.
+    folders = _three(tmp_path)
+    _rewrite_lines(folders["final"], lambda i, line: _without_run_index(line) if i == 0 else line)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+@pytest.mark.parametrize("line", ["[1, 2]", "7", '"ord-001"', "null"])
+def test_a_conversation_line_that_is_not_an_object_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], line: str
+) -> None:
+    folders = _three(tmp_path)
+    with (folders["prompt_only"] / "conversations.jsonl").open("a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+# Each folder must be a finished run the runner could compare
+
+
+def test_a_folder_without_its_summary_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = _three(tmp_path)
+    (folders["before"] / "summary.json").unlink()
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+@pytest.mark.parametrize("condition", ORDER)
+@pytest.mark.parametrize("flag", ["stopped_early", "eval_modes_refused"])
+def test_a_run_that_stopped_early_or_was_refused_its_mode_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str, flag: str
+) -> None:
+    folders = _three(tmp_path)
+    _edit_json(folders[condition] / "summary.json", **{flag: True})
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+def test_a_summary_from_before_eval_modes_existed_is_accepted(
+    tmp_path: Path, folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The before-memory run predates the flag: it writes null or leaves it out.
+    _edit_json(folders["before"] / "summary.json", eval_modes_refused=None)
+    _edit_json(folders["final"] / "summary.json", eval_modes_refused=...)
+
+    code, output = _run(_argv(folders), capsys)
+
+    assert code == 0, output
+
+
+@pytest.mark.parametrize("condition", ORDER)
+@pytest.mark.parametrize("finished_at", [None, ...], ids=["null", "absent"])
+def test_a_run_that_never_finished_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str, finished_at: Any
+) -> None:
+    folders = _three(tmp_path)
+    _edit_json(folders[condition] / "run.json", finished_at=finished_at)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+@pytest.mark.parametrize("condition", ORDER)
+def test_a_run_with_more_than_five_percent_errored_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], condition: str
+) -> None:
+    folders = _three(tmp_path)
+    _edit_json(folders[condition] / "summary.json", error_count=16, conversations=300)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+def test_a_run_with_exactly_five_percent_errored_is_accepted(
+    tmp_path: Path, folders: dict[str, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key in ORDER:
+        _edit_json(folders[key] / "summary.json", error_count=15, conversations=300)
+
+    code, output = _run(_argv(folders), capsys)
+
+    assert code == 0, output
+
+
+def test_a_run_made_with_a_wider_error_margin_is_still_refused_above_five_percent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folders = _three(tmp_path, final={"error_margin": 0.5})
+    _edit_json(folders["final"] / "summary.json", error_count=30, conversations=300)
+
+    assert _refused(tmp_path, folders, capsys) == 2
+
+
+@pytest.mark.parametrize("folder", [REAL_BEFORE, REAL_FINAL], ids=["before", "final"])
+def test_the_real_runs_are_finished_and_within_the_error_margin(folder: Path) -> None:
+    if not (folder / "summary.json").is_file():
+        pytest.skip("the results folder is not on this machine")
+    summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    run_info = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+
+    # What the refusals above read, so the published runs pass them.
+    assert summary["error_count"] / summary["conversations"] <= 0.05
+    assert not summary["stopped_early"]
+    assert not summary.get("eval_modes_refused")
+    assert run_info["finished_at"]
+    assert run_info["runs"] >= 2
+
+
+@pytest.mark.skipif(
+    not (REAL_BEFORE / "conversations.jsonl").is_file()
+    or not (REAL_FINAL / "conversations.jsonl").is_file(),
+    reason="the before-memory and final results folders are not on this machine",
+)
+def test_the_real_runs_are_named_by_their_timestamp_only(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stand_in = tmp_path / "prompt-only" / "20261223T090000Z"
+    shutil.copytree(REAL_BEFORE, stand_in)
+    _edit_json(stand_in / "run.json", memory_off=True, cases_from=REAL_BEFORE.name)
+    folders = {"before": REAL_BEFORE.resolve(), "prompt_only": stand_in, "final": REAL_FINAL}
+
+    data = _written(tmp_path, folders, capsys)
+
+    assert [c["results_dir"] for c in data["conditions"]] == [
+        "20261212T183749Z",
+        "20261223T090000Z",
+        "20261214T111055Z",
+    ]
