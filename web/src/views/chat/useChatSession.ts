@@ -32,9 +32,16 @@ export type EndState =
   | { phase: "done"; result: EndResult }
   | { phase: "failed"; message: string };
 
-interface SessionState {
-  /** The customer this state belongs to. State for another customer is never shown. */
+/** What a customer was writing when the server ended their session. */
+interface KeptDraft {
   customerId: number;
+  text: string;
+}
+
+interface SessionState {
+  /** The signed-in customer this state belongs to, or null while nobody is. State for
+   * another customer is never shown. */
+  customerId: number | null;
   conversation: Conversation | null;
   starting: boolean;
   transcript: Transcript | null;
@@ -56,9 +63,12 @@ interface SessionState {
   draft: string;
   /** Counts finished turns, so the orders panel knows to reload. */
   turnsFinished: number;
+  /** Only while nobody is signed in: the draft to give back if the same customer signs in
+   * again after their session expired. Held in memory, never stored in the browser. */
+  keptDraft: KeptDraft | null;
 }
 
-function initialState(customerId: number): SessionState {
+function initialState(customerId: number | null): SessionState {
   return {
     customerId,
     conversation: null,
@@ -74,10 +84,37 @@ function initialState(customerId: number): SessionState {
     end: { phase: "idle" },
     draft: "",
     turnsFinished: 0,
+    keptDraft: null,
   };
 }
 
+/** The text that was not sent: the composer's, or the message refused mid-send. */
+function unsentText(state: SessionState): string {
+  if (state.draft.trim() !== "") {
+    return state.draft;
+  }
+  return state.pending?.text ?? "";
+}
+
+/**
+ * The state after the signed-in customer changes. Signing out discards the conversation;
+ * an expired session (`keepDraft`) also keeps the unsent text, which comes back only if the
+ * same customer signs in next. Anyone else starts empty, and the kept text is gone for good.
+ */
+function stateFor(previous: SessionState, customerId: number | null, keepDraft: boolean): SessionState {
+  if (customerId === null) {
+    const text = unsentText(previous);
+    const keptDraft =
+      keepDraft && previous.customerId !== null && text !== "" ? { customerId: previous.customerId, text } : null;
+    return { ...initialState(null), keptDraft };
+  }
+  const kept = previous.keptDraft;
+  return { ...initialState(customerId), draft: kept !== null && kept.customerId === customerId ? kept.text : "" };
+}
+
 export interface ChatSession extends SessionState {
+  /** True while a draft is kept for the customer whose session expired. */
+  draftKept: boolean;
   start: () => Promise<void>;
   /** Sends the draft. If the agent refuses it before streaming (unreachable, conversation
    * ended, invalid), nothing was saved, so the text goes back into the composer. */
@@ -144,23 +181,24 @@ function applyEvent(state: SessionState, event: TurnStreamEvent, turnIndex: numb
 }
 
 /**
- * The chat with the agent for the selected customer. It lives in App rather than in the Chat
- * view, so the thread survives a visit to the Console (where a person may answer the
- * ticket) and keeps polling for that answer meanwhile.
+ * The chat with the agent for the signed-in customer (null while nobody is). It lives in
+ * App rather than in the Chat view, so the thread survives a visit to the Console (where a
+ * person may answer the ticket) and keeps polling for that answer meanwhile.
  *
- * When the customer changes, the stored state is discarded and the in-flight request is
- * aborted in the same commit, so coming back to a customer is a fresh start and nothing is
- * left streaming. A response that still arrives is dropped by the `signal.aborted` checks.
+ * When the customer changes (sign-out, expiry, sign-in), the stored state is discarded and
+ * the in-flight request is aborted in the same commit, so coming back to a customer is a
+ * fresh start and nothing is left streaming. A response that still arrives is dropped by the
+ * `signal.aborted` checks. Only the draft can outlive the change: see stateFor.
  */
-export function useChatSession(customerId: number): ChatSession {
+export function useChatSession(customerId: number | null, keepDraft: boolean): ChatSession {
   const [stored, setStored] = useState<SessionState>(() => initialState(customerId));
   // Reset while rendering rather than in an effect: React re-renders before committing, so
   // the reset lands in the same commit as the effect cleanup below that aborts the
   // controller. Merely hiding the old state would bring it back on returning to the customer.
-  if (stored.customerId !== customerId) {
-    setStored(initialState(customerId));
+  const state = stored.customerId === customerId ? stored : stateFor(stored, customerId, keepDraft);
+  if (state !== stored) {
+    setStored(state);
   }
-  const state = stored.customerId === customerId ? stored : initialState(customerId);
   // One controller per conversation: replaced by New conversation, aborted when the
   // customer changes or the app unmounts.
   const controllerRef = useRef<AbortController | null>(null);
@@ -173,23 +211,27 @@ export function useChatSession(customerId: number): ChatSession {
     };
   }, [customerId]);
 
-  // Every update starts from this customer's state, so a leftover from the previous
-  // customer is never carried forward.
+  // An update only ever changes this customer's state. One that lands after the customer
+  // changed (between the commit and the abort in the effect cleanup) is dropped, so it can
+  // neither bring the old customer's state back nor wipe a kept draft.
   const update = useCallback(
     (change: (previous: SessionState) => SessionState): void => {
-      setStored((previous) => change(previous.customerId === customerId ? previous : initialState(customerId)));
+      setStored((previous) => (previous.customerId === customerId ? change(previous) : previous));
     },
     [customerId],
   );
 
   const start = useCallback(async (): Promise<void> => {
+    if (customerId === null) {
+      return;
+    }
     controllerRef.current?.abort();
     const controller = new AbortController();
     controllerRef.current = controller;
     const signal = controller.signal;
     update((previous) => ({ ...initialState(customerId), draft: previous.draft, starting: true }));
     try {
-      const conversation = await agentApi.startConversation(customerId);
+      const conversation = await agentApi.startConversation();
       if (!signal.aborted) {
         update((previous) => ({ ...previous, conversation, starting: false }));
       }
@@ -346,5 +388,5 @@ export function useChatSession(customerId: number): ChatSession {
     };
   }, [conversationId, escalated, update]);
 
-  return { ...state, start, sendDraft, setDraft, finish };
+  return { ...state, draftKept: state.keptDraft !== null, start, sendDraft, setDraft, finish };
 }
