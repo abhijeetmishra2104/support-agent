@@ -356,6 +356,26 @@ def test_sign_in_when_the_store_refuses_the_agents_token_is_503_not_401(
     assert response.headers.get_list("set-cookie") == []
 
 
+def _busy_store(request: httpx2.Request) -> httpx2.Response:
+    # Review fix B4: the store answers 503 `busy` when no password-check slot frees up.
+    return httpx2.Response(
+        503, json={"code": "busy", "message": "The store is busy. Try again in a moment."}
+    )
+
+
+@pytest.mark.parametrize("staff", [False, True], ids=["customer", "staff"])
+def test_sign_in_while_the_store_is_busy_is_503(
+    agent_client_factory: AgentClientFactory, staff: bool
+) -> None:
+    client = agent_client_factory(httpx2.MockTransport(_busy_store))
+
+    response = _login(client, STAFF if staff else ADA, staff=staff)
+
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "store_unavailable"
+    assert response.headers.get_list("set-cookie") == []
+
+
 # Sign out
 
 

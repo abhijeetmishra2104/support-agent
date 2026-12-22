@@ -387,3 +387,89 @@ def test_the_issue_time_comes_from_the_injected_clock() -> None:
 
     payload = json.loads(_unb64(token.split(".")[1]))
     assert payload["exp"] == later + SESSION_TTL_SECONDS
+
+
+# Review fix A2: every name the store allows (up to 200 characters) fits in the cookie.
+# The payload is compact UTF-8 JSON, so a character costs its UTF-8 bytes (at most 4),
+# not a six- or twelve-byte \u escape.
+LONGEST_NAME = 200
+
+
+@pytest.mark.parametrize(
+    "character",
+    ["\U0001f600", "\U00010348", "é", "中", "A"],
+    ids=["emoji-4-bytes", "gothic-4-bytes", "latin-2-bytes", "cjk-3-bytes", "ascii"],
+)
+def test_the_longest_name_fits_the_cookie_and_round_trips(character: str) -> None:
+    name = character * LONGEST_NAME
+    signer = _signer(Clock(T0))
+
+    token = signer.issue(Account(id=2_147_483_647, name=name, role="customer"))
+    user = _read(signer, token)
+
+    assert len(token) <= MAX_COOKIE_LENGTH
+    assert user is not None
+    assert (user.id, user.name) == (2_147_483_647, name)
+
+
+def test_a_long_staff_name_of_four_byte_characters_round_trips() -> None:
+    name = "\U0001f600" * LONGEST_NAME
+    signer = _signer(Clock(T0))
+
+    token = signer.issue(Account(id=7, name=name, role="staff"))
+    user = _read(signer, token)
+
+    assert len(token) <= MAX_COOKIE_LENGTH
+    assert user is not None
+    assert (user.role, user.name) == ("staff", name)
+
+
+def test_an_issued_payload_is_a_utf8_json_object_with_exactly_the_fields() -> None:
+    name = "Zoë \U0001f600 中"
+    token = _signer(Clock(T0)).issue(Account(id=3, name=name, role="customer"))
+
+    payload = json.loads(_unb64(token.split(".")[1]).decode("utf-8"))
+
+    assert payload == _payload(sub=3, name=name)
+
+
+def test_a_utf8_payload_built_in_the_documented_format_is_accepted() -> None:
+    name = "\U0001f600" * LONGEST_NAME
+    raw = json.dumps(_payload(name=name), ensure_ascii=False, separators=(",", ":")).encode()
+
+    user = _read(_signer(Clock(T0)), _forge(raw))
+
+    assert user is not None
+    assert user.name == name
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # A JSON object whose name holds a byte that is not UTF-8.
+        b'{"v":1,"role":"customer","sub":1,"name":"Ada \xff","exp":%d}'
+        % (T0 + SESSION_TTL_SECONDS),
+        # A truncated four-byte character.
+        b'{"v":1,"role":"customer","sub":1,"name":"\xf0\x9f\x98","exp":%d}'
+        % (T0 + SESSION_TTL_SECONDS),
+        # Latin-1 rather than UTF-8.
+        json.dumps(_payload(name="Zoë"), ensure_ascii=False).encode("latin-1"),
+    ],
+    ids=["invalid-byte", "truncated-character", "latin-1"],
+)
+def test_a_payload_that_is_not_utf8_is_refused_even_with_a_valid_mac(raw: bytes) -> None:
+    assert _read(_signer(Clock(T0)), _forge(raw)) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {**_payload(), "admin": True},
+        {**_payload(), "email": "ada@example.com"},
+    ],
+    ids=["extra-admin", "extra-email"],
+)
+def test_a_payload_with_an_extra_field_is_refused_even_with_a_valid_mac(
+    payload: dict[str, Any],
+) -> None:
+    assert _read(_signer(Clock(T0)), _forge(payload)) is None

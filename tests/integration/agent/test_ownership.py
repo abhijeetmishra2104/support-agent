@@ -22,6 +22,7 @@ from agent.conversations import ConversationNotFound
 from agent.service import AgentService
 from tests.agent_fakes import FakeStore, ScriptedModel, text_reply
 from tests.agent_sessions import signed_in_as, signed_in_as_staff, signed_out
+from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     conversation_end_state,
     memory_rows,
@@ -288,6 +289,39 @@ def test_orders_with_the_store_down_are_503(
 
     assert response.status_code == 503
     assert response.json()["code"] == "store_unavailable"
+
+
+# Review fix A1: a session for a customer the store no longer has (removed, or the store
+# reloaded since sign-in) lists orders as a missing customer, not as a server error.
+GONE_CUSTOMER = 77
+
+
+def test_orders_of_a_customer_the_store_no_longer_has_are_404(
+    agent_client_factory: AgentClientFactory, fake_store: FakeStore
+) -> None:
+    client = signed_in_as(
+        agent_client_factory(fake_store.transport, raise_server_exceptions=False), GONE_CUSTOMER
+    )
+
+    response = client.get(f"/customers/{GONE_CUSTOMER}/orders")
+
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "customer_not_found"
+    assert f"/customers/{GONE_CUSTOMER}/orders" in fake_store.requests
+
+
+def test_a_missing_customers_orders_look_like_another_customers(
+    agent_client_factory: AgentClientFactory, fake_store: FakeStore
+) -> None:
+    client = signed_in_as(
+        agent_client_factory(fake_store.transport, raise_server_exceptions=False), GONE_CUSTOMER
+    )
+
+    gone = client.get(f"/customers/{GONE_CUSTOMER}/orders")
+    foreign = client.get(f"/customers/{ADA}/orders")
+
+    assert gone.status_code == foreign.status_code == 404
+    assert gone.content == foreign.content
 
 
 # No session, or only a staff session: 401 everywhere a customer is needed

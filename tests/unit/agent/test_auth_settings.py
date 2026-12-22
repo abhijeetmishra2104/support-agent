@@ -293,3 +293,50 @@ def test_the_secrets_from_the_environment_are_not_in_the_repr(
 
     assert STRONG_SECRET not in text
     assert STRONG_TOKEN not in text
+
+
+# Review fix A4: production never runs the eval-only modes (full-history and memory-off
+# conversations), even if ENABLE_EVAL_MODES is set by mistake.
+
+
+def test_production_with_eval_modes_on_refuses_to_start(clean_env: pytest.MonkeyPatch) -> None:
+    _production(clean_env).setenv("ENABLE_EVAL_MODES", "true")
+
+    with pytest.raises(ConfigError, match="ENABLE_EVAL_MODES"):
+        load_settings()
+
+
+@pytest.mark.parametrize("value", [None, "", "false", "TRUE", "1"], ids=repr)
+def test_production_with_eval_modes_off_starts(
+    clean_env: pytest.MonkeyPatch, value: str | None
+) -> None:
+    env = _production(clean_env)
+    if value is not None:
+        env.setenv("ENABLE_EVAL_MODES", value)
+
+    settings = load_settings()
+
+    assert (settings.production, settings.enable_eval_modes) == (True, False)
+
+
+@pytest.mark.parametrize("environment", [None, "development"], ids=["unset", "development"])
+def test_development_still_allows_eval_modes(
+    clean_env: pytest.MonkeyPatch, environment: str | None
+) -> None:
+    if environment is not None:
+        clean_env.setenv("ENVIRONMENT", environment)
+    clean_env.setenv("ENABLE_EVAL_MODES", "true")
+
+    settings = load_settings()
+
+    assert (settings.production, settings.enable_eval_modes) == (False, True)
+
+
+def test_the_eval_mode_refusal_never_quotes_a_secret(clean_env: pytest.MonkeyPatch) -> None:
+    _production(clean_env).setenv("ENABLE_EVAL_MODES", "true")
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert STRONG_SECRET not in str(raised.value)
+    assert STRONG_TOKEN not in str(raised.value)
