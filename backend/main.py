@@ -12,7 +12,7 @@ from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
 from backend.faults import WriteFaults
 from backend.origin import OriginCheck
-from backend.routes import admin, customers, health, orders, tickets
+from backend.routes import admin, auth, customers, health, orders, tickets
 
 # Host names the store answers to, any port: local use and the compose service name the
 # agent calls it by.
@@ -46,7 +46,7 @@ def create_app(
     # Orders whose writes WriteFaults fails; set by /admin/load, cleared by /admin/reset.
     app.state.failing_write_orders = frozenset()
     register_error_handlers(app)
-    for router in (health.router, customers.router, orders.router, tickets.router):
+    for router in (health.router, customers.router, orders.router, tickets.router, auth.router):
         app.include_router(router)
     # Not registering the admin router (rather than guarding it) means a disabled route
     # is indistinguishable from one that never existed: 404 for every method, and absent

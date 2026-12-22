@@ -29,8 +29,8 @@ from backend.schemas.common import (
     Locality,
     NoNul,
     OptionalLine,
+    PasswordText,
     PostalCode,
-    reject_nul,
 )
 from backend.schemas.orders import OrderStatus
 from backend.schemas.refunds import RefundApprover, RefundReason
@@ -77,24 +77,12 @@ def check_utc_year_range(value: datetime) -> datetime:
 FixtureTime = Annotated[AwareDatetime, AfterValidator(check_utc_year_range)]
 
 
-def check_password_text(value: SecretStr) -> SecretStr:
-    """Refuse what Argon2 cannot hash: NUL (refused like every other text field) and a lone
-    UTF-16 surrogate, which has no UTF-8 form and would fail as a 500 while hashing."""
-    text = value.get_secret_value()
-    reject_nul(text)
-    try:
-        text.encode()
-    except UnicodeEncodeError:
-        raise ValueError("must be valid Unicode text") from None
-    return value
-
-
 # A SecretStr, so a fixture's repr, string, JSON dump and validation errors never show it;
 # OpenAPI documents it as writeOnly with format "password". Only the hash is stored.
 FixturePassword = Annotated[
     SecretStr,
     Field(min_length=MIN_FIXTURE_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH),
-    AfterValidator(check_password_text),
+    PasswordText,
 ]
 FixtureEmail = Annotated[str, Field(min_length=1, max_length=320), NoNul]
 

@@ -48,6 +48,10 @@ class Conflict(StoreError):  # noqa: N818
     status_code = 409
 
 
+class Unauthorized(StoreError):  # noqa: N818
+    status_code = 401
+
+
 def error_response(
     status_code: int, code: str, message: str, headers: dict[str, str] | None = None
 ) -> JSONResponse:
