@@ -36,6 +36,7 @@ TOKEN_REQUIRED = {
 }
 OPEN_PATHS = frozenset({"/health", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
 VALID_REFUND = {"amount_cents": 500, "reason": "Arrived damaged", "approved_by": "agent"}
+UNSHIPPED_ORDER = 1002
 VALID_TICKET = {"customer_id": 1, "order_id": 1001, "reason": "refund_above_limit", "summary": "S"}
 
 # Every store route a caller other than the agent could misuse: the sweep below must find
@@ -104,7 +105,15 @@ def _assert_token_required(response: Any) -> None:
 
 @pytest.fixture
 def seeded(client: TestClient) -> TestClient:
-    load(client, FixtureBuilder().customer(1).order(1001, 1).ticket(1, 1, order_id=1001).build())
+    # 1001 is delivered (refundable); 1002 is placed, so its address can still change.
+    fixtures = (
+        FixtureBuilder()
+        .customer(1)
+        .order(1001, 1)
+        .order(UNSHIPPED_ORDER, 1, status="placed")
+        .ticket(1, 1, order_id=1001)
+    )
+    load(client, fixtures.build())
     return client
 
 
@@ -225,13 +234,14 @@ def test_a_refund_without_the_token_writes_nothing(
 def test_an_address_change_without_the_token_writes_nothing(
     seeded: TestClient, anonymous_client: TestClient
 ) -> None:
-    before = seeded.get("/orders/1001").json()["shipping_address"]
+    order_path = f"/orders/{UNSHIPPED_ORDER}"
+    before = seeded.get(order_path).json()["shipping_address"]
     new_address = address_fields(line1="99 Attacker Road")
 
-    response = anonymous_client.patch("/orders/1001/shipping-address", json=new_address)
+    response = anonymous_client.patch(f"{order_path}/shipping-address", json=new_address)
 
     _assert_token_required(response)
-    assert seeded.get("/orders/1001").json()["shipping_address"] == before
+    assert seeded.get(order_path).json()["shipping_address"] == before
 
 
 def test_a_ticket_without_the_token_is_not_opened(
@@ -259,7 +269,11 @@ def test_the_same_writes_with_the_token_succeed(seeded: TestClient) -> None:
     assert seeded.post("/orders/1001/refunds", json=VALID_REFUND).status_code == 201
     assert seeded.post("/tickets", json=VALID_TICKET).status_code == 201
     address = address_fields(line1="2 New Street")
-    assert seeded.patch("/orders/1001/shipping-address", json=address).status_code == 200
+    changed = seeded.patch(f"/orders/{UNSHIPPED_ORDER}/shipping-address", json=address)
+    assert changed.status_code == 200, changed.text
+    assert seeded.get(f"/orders/{UNSHIPPED_ORDER}").json()["shipping_address"]["line1"] == (
+        "2 New Street"
+    )
 
 
 # What stays open
