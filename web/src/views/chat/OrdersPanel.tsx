@@ -10,7 +10,7 @@ interface OrdersPanelProps {
   orders: PollResult<OrderSummary[]>;
 }
 
-/** The selected customer's orders as the store holds them, so the person trying the demo
+/** The signed-in customer's orders as the store holds them, so the person trying the demo
  * can check what the agent says against the truth. */
 export function OrdersPanel({ orders }: OrdersPanelProps) {
   const headingId = useId();

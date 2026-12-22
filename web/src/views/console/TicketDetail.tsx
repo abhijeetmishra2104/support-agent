@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ApiError, errorMessage, storeApi } from "../../api/client.ts";
+import { ApiError, errorMessage, agentApi } from "../../api/client.ts";
 import type { Ticket } from "../../api/types.ts";
 import { ErrorMessage, Loading } from "../../components/Status.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
@@ -55,7 +55,7 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
   // Polling stops once the ticket is closed, here or already when opened: closing is final,
   // so there is nothing left to wait for. The component is keyed by ticket, so this resets.
   const [closed, setClosed] = useState(false);
-  const polled = usePolling(() => storeApi.getTicket(ticketId), closed ? null : TICKET_POLL_MS, String(ticketId));
+  const polled = usePolling(() => agentApi.getTicket(ticketId), closed ? null : TICKET_POLL_MS, String(ticketId));
   const [draft, setDraft] = useState("");
   const [action, setAction] = useState<"reply" | "close" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -99,7 +99,7 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
     if (body === "" || action !== null) {
       return;
     }
-    if (await run("reply", () => storeApi.replyToTicket(ticketId, body))) {
+    if (await run("reply", () => agentApi.replyToTicket(ticketId, body))) {
       setDraft("");
     }
   }
@@ -146,7 +146,7 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
                   <button
                     type="button"
                     disabled={action !== null}
-                    onClick={() => void run("close", () => storeApi.closeTicket(ticketId))}
+                    onClick={() => void run("close", () => agentApi.closeTicket(ticketId))}
                   >
                     {action === "close" ? "Closing…" : "Close ticket"}
                   </button>
