@@ -475,6 +475,8 @@ def _read_case_ids(results_dir: Path) -> list[str] | str:
         return f"cannot read {path}"
     if not isinstance(listed, list) or not all(isinstance(i, str) for i in listed):
         return f"{path} has no list of case ids (case_ids)"
+    if not listed:
+        return f"{path} lists no cases"
     return listed
 
 
