@@ -18,8 +18,10 @@ from agent.schemas import ErrorBody
 from agent.service import AgentService
 
 # The routes with a rate limit. Each has its own counts, so using up one leaves the others.
-# "login" is shared by the customer and the staff sign-in and has its own setting.
-LimitedRoute = Literal["start", "message", "end", "login"]
+# "login" is shared by the customer and the staff sign-in and has its own setting. "console"
+# is the console's replies and closes, which share the "start" counts (see the app's
+# _rate_limiters).
+LimitedRoute = Literal["start", "message", "end", "login", "console"]
 LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
 
 

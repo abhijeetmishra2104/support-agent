@@ -291,12 +291,16 @@ def _event_data(event: TurnEvent) -> str:
 
 def _rate_limiters(settings: AgentSettings) -> dict[LimitedRoute, FixedWindowLimiter]:
     """One limiter per limited route; none for a route whose setting is unset. The message
-    setting covers starting, messaging and ending, each with its own counts; sign-in has
-    its own setting."""
+    setting covers starting, messaging and ending, each with its own counts, and the
+    console's writes; sign-in has its own setting."""
     limiters: dict[LimitedRoute, FixedWindowLimiter] = {}
     if settings.message_rate_limit_per_minute is not None:
         for route in LIMITED_ROUTES:
             limiters[route] = FixedWindowLimiter(settings.message_rate_limit_per_minute)
+        # The staff demo account is public, so anyone can post replies or close tickets.
+        # Those writes share the new-conversation counts rather than having their own: one
+        # address cannot flood the store with tickets and with replies on separate budgets.
+        limiters["console"] = limiters["start"]
     if settings.login_rate_limit_per_minute is not None:
         limiters["login"] = FixedWindowLimiter(settings.login_rate_limit_per_minute)
     return limiters

@@ -5,13 +5,18 @@ token, never a cookie. Every route here needs a staff session (a customer sessio
 customer's token under the staff cookie's name, is 401) and is checked before any store
 call. The store's ticket JSON is passed through unchanged, so the console sees exactly what
 the store holds.
+
+Replying and closing are rate limited per address, counted before the staff session is
+checked: the staff demo account is public, so a signed-in flood is possible, and one
+without a session is throttled the same way. There is no limit when
+MESSAGE_RATE_LIMIT_PER_MINUTE is unset.
 """
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
-from agent.deps import ServiceDep, StaffDep, error_responses
+from agent.deps import ServiceDep, StaffDep, error_responses, rate_limit
 from agent.schemas import ConsoleReplyIn, PathId
 
 router = APIRouter(prefix="/console", tags=["console"])
@@ -36,7 +41,8 @@ def get_ticket(ticket_id: PathId, _: StaffDep, service: ServiceDep) -> dict[str,
 @router.post(
     "/tickets/{ticket_id}/replies",
     status_code=201,
-    responses=error_responses(401, 404, 409, 422, 503),
+    responses=error_responses(401, 404, 409, 422, 429, 503),
+    dependencies=[Depends(rate_limit("console"))],
 )
 def reply_to_ticket(
     ticket_id: PathId, body: ConsoleReplyIn, _: StaffDep, service: ServiceDep
@@ -46,7 +52,11 @@ def reply_to_ticket(
     return service.reply_to_ticket(ticket_id, body.body)
 
 
-@router.post("/tickets/{ticket_id}/close", responses=error_responses(401, 404, 422, 503))
+@router.post(
+    "/tickets/{ticket_id}/close",
+    responses=error_responses(401, 404, 422, 429, 503),
+    dependencies=[Depends(rate_limit("console"))],
+)
 def close_ticket(ticket_id: PathId, _: StaffDep, service: ServiceDep) -> dict[str, Any]:
     """Close the ticket, handing the conversation back to the agent. Closing a closed one
     changes nothing."""
