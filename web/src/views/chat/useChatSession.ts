@@ -32,6 +32,12 @@ export type EndState =
   | { phase: "done"; result: EndResult }
   | { phase: "failed"; message: string };
 
+/** A conversation's request controller and the customer it was made for. */
+interface OwnedController {
+  customerId: number;
+  controller: AbortController;
+}
+
 /** What a customer was writing when the server ended their session. */
 interface KeptDraft {
   customerId: number;
@@ -201,15 +207,27 @@ export function useChatSession(customerId: number | null, keepDraft: boolean): C
   }
   // One controller per conversation: replaced by New conversation, aborted when the
   // customer changes or the app unmounts.
-  const controllerRef = useRef<AbortController | null>(null);
+  const controllerRef = useRef<OwnedController | null>(null);
 
   useEffect(() => {
     const ref = controllerRef;
     return () => {
-      ref.current?.abort();
-      ref.current = null;
+      // Only this customer's controller. React runs this cleanup after the next commit, and
+      // a click can land in between: right after sign-in, New conversation can make the new
+      // customer's controller before the cleanup from before sign-in (customer null) runs.
+      if (ref.current?.customerId === customerId) {
+        ref.current.controller.abort();
+        ref.current = null;
+      }
     };
   }, [customerId]);
+
+  /** The signal of the signed-in customer's conversation, if one was started. */
+  const currentSignal = useCallback(
+    (): AbortSignal | undefined =>
+      controllerRef.current?.customerId === customerId ? controllerRef.current.controller.signal : undefined,
+    [customerId],
+  );
 
   // An update only ever changes this customer's state. One that lands after the customer
   // changed (between the commit and the abort in the effect cleanup) is dropped, so it can
@@ -225,9 +243,9 @@ export function useChatSession(customerId: number | null, keepDraft: boolean): C
     if (customerId === null) {
       return;
     }
-    controllerRef.current?.abort();
+    controllerRef.current?.controller.abort();
     const controller = new AbortController();
-    controllerRef.current = controller;
+    controllerRef.current = { customerId, controller };
     const signal = controller.signal;
     update((previous) => ({ ...initialState(customerId), draft: previous.draft, starting: true }));
     try {
@@ -266,7 +284,7 @@ export function useChatSession(customerId: number | null, keepDraft: boolean): C
   const { conversation, transcript, draft, unconfirmed } = state;
 
   const sendDraft = useCallback(async (): Promise<void> => {
-    const signal = controllerRef.current?.signal;
+    const signal = currentSignal();
     const text = draft.trim();
     if (conversation === null || signal === undefined || text === "") {
       return;
@@ -323,12 +341,12 @@ export function useChatSession(customerId: number | null, keepDraft: boolean): C
     if (!signal.aborted) {
       update((previous) => ({ ...previous, streaming: false, turnsFinished: previous.turnsFinished + 1 }));
     }
-  }, [conversation, transcript, draft, unconfirmed, update, loadTranscript]);
+  }, [conversation, transcript, draft, unconfirmed, update, loadTranscript, currentSignal]);
 
   const setDraft = useCallback((next: string) => update((previous) => ({ ...previous, draft: next })), [update]);
 
   const finish = useCallback(async (): Promise<void> => {
-    const signal = controllerRef.current?.signal;
+    const signal = currentSignal();
     if (conversation === null || signal === undefined) {
       return;
     }
@@ -343,7 +361,7 @@ export function useChatSession(customerId: number | null, keepDraft: boolean): C
         update((previous) => ({ ...previous, end: { phase: "failed", message: errorMessage(error) } }));
       }
     }
-  }, [conversation, update]);
+  }, [conversation, update, currentSignal]);
 
   // While a ticket is open, re-read the transcript for human replies and for the ticket
   // closing. Polling stops when the conversation is open again or the customer changes.
