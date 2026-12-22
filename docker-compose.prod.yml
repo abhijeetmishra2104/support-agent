@@ -7,6 +7,9 @@
 # - sending messages, starting and ending conversations are rate limited per address, and
 #   the agent pauses past a daily spending limit
 # - the ports can be published on another address (BIND_ADDRESS) to serve other machines
+# - both services run in production mode: the session secret and the store's service token
+#   must be set in .env (at least 32 bytes each, never the development values), and sign-in
+#   is rate limited per address
 # See docs/deploy.md for every variable.
 name: support-agent-prod
 
@@ -48,6 +51,9 @@ services:
       ENABLE_ADMIN_ROUTES: "false"
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      # Hard-coded for the same reason: production refuses the development secrets.
+      ENVIRONMENT: "production"
+      STORE_SERVICE_TOKEN: ${STORE_SERVICE_TOKEN:?Set STORE_SERVICE_TOKEN in .env}
     networks:
       - default
       - data
@@ -91,6 +97,11 @@ services:
       DAILY_COST_LIMIT_USD: ${DAILY_COST_LIMIT_USD:-1.00}
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ENVIRONMENT: "production"
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      STORE_SERVICE_TOKEN: ${STORE_SERVICE_TOKEN:?Set STORE_SERVICE_TOKEN in .env}
+      # Sign-in attempts per client address per minute, customer and staff together.
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-10}
     # Lets AGENT_OPENAI_BASE_URL point at a model server on the host (Ollama) on Linux too;
     # Docker Desktop provides host.docker.internal on its own.
     extra_hosts:
