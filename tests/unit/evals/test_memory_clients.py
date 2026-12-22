@@ -73,7 +73,6 @@ def test_full_history_start_sends_the_mode_and_the_earlier_conversations() -> No
 
     assert conversation_id == 42
     assert recorder.last_json() == {
-        "customer_id": 60101,
         "memory_mode": "full_history",
         "history_conversation_ids": [3, 5],
     }
@@ -85,7 +84,7 @@ def test_a_memories_mode_start_sends_no_earlier_conversations() -> None:
     _agent(recorder).start_conversation(60101, memory_mode="memories")
 
     body = recorder.last_json()
-    assert body["customer_id"] == 60101
+    assert "customer_id" not in body  # feature 12: the session names the customer
     assert body.get("memory_mode", "memories") == "memories"
     assert body.get("history_conversation_ids", []) == []
 
