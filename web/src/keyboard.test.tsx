@@ -5,6 +5,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   CONVERSATION_ID,
+  CUSTOMER_ACCOUNT,
   CUSTOMER_ID,
   type FakeApi,
   assistantEntry,
@@ -43,13 +44,25 @@ function navButton(name: string): HTMLElement {
 const is = (target: () => Element) => (el: Element) => el === target();
 
 describe("keyboard use", () => {
-  it("reaches the tabs and the customer picker with Tab", async () => {
+  it("reaches the tabs and Sign out with Tab", async () => {
     const { user } = renderApp("#/chat");
-    await screen.findByRole("option", { name: /Grace Hopper/ });
+    const signOut = await within(screen.getByRole("banner")).findByRole("button", { name: /sign out/i });
     for (const name of ["Chat", "Console", "Memory"]) {
       await tabUntil(user, is(() => navButton(name)), `the ${name} tab`);
     }
-    await tabUntil(user, is(() => screen.getByRole("combobox", { name: /customer/i })), "the customer picker");
+    await tabUntil(user, is(() => signOut), "Sign out");
+  });
+
+  it("signs in from the keyboard alone", async () => {
+    api = createFakeApi({ signedIn: { customer: null, staff: null } });
+    const { user } = renderApp("#/chat");
+    const email = await screen.findByLabelText(/^email/i);
+    await tabUntil(user, is(() => email), "the email field");
+    await user.keyboard(CUSTOMER_ACCOUNT.email);
+    await tabUntil(user, is(() => screen.getByLabelText(/^password/i)), "the password field");
+    await user.keyboard(`${CUSTOMER_ACCOUNT.password}{Enter}`);
+    const heading = await screen.findByRole("heading", { level: 1, name: "Chat" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 
   it("switches view with Enter on a tab and moves focus to the view heading", async () => {
@@ -116,12 +129,12 @@ describe("keyboard use", () => {
   it("answers and closes a ticket from the keyboard", async () => {
     const reason = "Keyboard ticket";
     const body = ticket(7, { reason });
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason })]);
-    api.on("GET", "store", "/tickets/7", () => jsonResponse(body));
-    api.on("POST", "store", "/tickets/7/replies", () =>
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason })]);
+    api.on("GET", "agent", "/console/tickets/7", () => jsonResponse(body));
+    api.on("POST", "agent", "/console/tickets/7/replies", () =>
       jsonResponse({ ...body, replies: [{ id: 1, body: "Approved.", created_at: body.created_at }] }, 201),
     );
-    api.json("POST", "store", "/tickets/7/close", { ...body, status: "closed" });
+    api.json("POST", "agent", "/console/tickets/7/close", { ...body, status: "closed" });
     const { user } = renderApp("#/console");
     await screen.findAllByText(reason);
 
@@ -138,12 +151,12 @@ describe("keyboard use", () => {
     await tabUntil(user, is(() => screen.getByRole("button", { name: /send reply/i })), "Send reply");
     await user.keyboard("{Enter}");
     await waitFor(() =>
-      expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({ body: "Approved." }),
+      expect(api.callsTo("POST", "agent", "/console/tickets/7/replies")[0]?.body).toEqual({ body: "Approved." }),
     );
 
     await tabUntil(user, is(() => screen.getByRole("button", { name: /close ticket/i })), "Close ticket");
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/close")).toHaveLength(1));
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/console/tickets/7/close")).toHaveLength(1));
   });
 
   it("deletes all memories from the keyboard after confirming", async () => {
@@ -173,13 +186,20 @@ describe("accessible names", () => {
     const { user } = renderApp("#/chat");
     await startConversation(user);
     expect(screen.getByRole("textbox", { name: /message/i })).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
+    expectEveryControlLabelled();
+  });
+
+  it.each(["#/chat", "#/console"])("names every control on the sign-in page for %s", async (hash) => {
+    createFakeApi({ signedIn: { customer: null, staff: null } });
+    renderApp(hash);
+    await screen.findByLabelText(/^email/i);
+    expect(screen.getByLabelText(/^password/i)).toBeTruthy();
     expectEveryControlLabelled();
   });
 
   it("names every control in the Console with a ticket open", async () => {
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: "Named controls" })]);
-    api.json("GET", "store", "/tickets/7", ticket(7, { reason: "Named controls" }));
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: "Named controls" })]);
+    api.json("GET", "agent", "/console/tickets/7", ticket(7, { reason: "Named controls" }));
     const { user } = renderApp("#/console");
     const [item] = await screen.findAllByText("Named controls");
     if (item === undefined) {

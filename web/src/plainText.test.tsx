@@ -20,6 +20,7 @@ import {
   memoryList,
   renderApp,
   sendMessage,
+  signIn,
   sseEvent,
   sseResponse,
   startConversation,
@@ -156,19 +157,23 @@ describe("other views show text as plain text", () => {
     expectNoInjectedElements();
   });
 
-  it("shows a customer's name in the picker as text", async () => {
-    api.json("GET", "store", "/customers", [{ id: CUSTOMER_ID, name: XSS }]);
+  it("shows the signed-in name in the top bar as text", async () => {
+    api.json("GET", "agent", "/auth/me", { customer: { id: CUSTOMER_ID, name: XSS }, staff: null });
     renderApp("#/chat");
-    await waitFor(() => {
-      const picker = screen.getByRole("combobox", { name: /customer/i });
-      expect(picker.textContent).toContain(XSS);
-    });
+    await waitFor(() => expect(screen.getByRole("banner").textContent).toContain(XSS));
     expectNoInjectedElements();
   });
 
+  it("shows a sign-in error as text", async () => {
+    createFakeApi({ signedIn: { customer: null, staff: null } }).error("POST", "agent", "/auth/login", 401, "invalid_credentials", XSS);
+    const { user } = renderApp("#/chat");
+    await signIn(user, { email: "someone@example.test", password: "whatever-password" });
+    await expectShownAsText();
+  });
+
   async function openTicket(body: Ticket): Promise<UserEvent> {
-    api.json("GET", "store", "/tickets", [ticketSummary(body.id, { reason: body.reason })]);
-    api.on("GET", "store", `/tickets/${body.id}`, () => jsonResponse(body));
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(body.id, { reason: body.reason })]);
+    api.on("GET", "agent", `/console/tickets/${body.id}`, () => jsonResponse(body));
     const { user } = renderApp("#/console");
     const [item] = await screen.findAllByText(body.reason);
     if (item === undefined) {
@@ -230,14 +235,14 @@ describe("other views show text as plain text", () => {
 
   it("shows a reply typed in the console as text after it is posted", async () => {
     const body = ticket(7, { reason: "Typed reply check" });
-    api.on("POST", "store", "/tickets/7/replies", () =>
+    api.on("POST", "agent", "/console/tickets/7/replies", () =>
       jsonResponse({ ...body, replies: [{ id: 1, body: XSS, created_at: isoAgo(0) }] }, 201),
     );
     const user = await openTicket(body);
     await user.click(screen.getByRole("textbox", { name: /reply/i }));
     await user.paste(XSS);
     await user.click(screen.getByRole("button", { name: /send reply/i }));
-    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({ body: XSS }));
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/console/tickets/7/replies")[0]?.body).toEqual({ body: XSS }));
     expect((await screen.findAllByText(XSS)).length).toBeGreaterThan(0);
     expectNoInjectedElements();
   });

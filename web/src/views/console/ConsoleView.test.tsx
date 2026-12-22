@@ -35,8 +35,8 @@ beforeEach(() => {
 });
 
 function serveTicket(body: Ticket): void {
-  api.json("GET", "store", "/tickets", [ticketSummary(body.id, { reason: body.reason, status: body.status })]);
-  api.on("GET", "store", `/tickets/${body.id}`, () => jsonResponse(body));
+  api.json("GET", "agent", "/console/tickets", [ticketSummary(body.id, { reason: body.reason, status: body.status })]);
+  api.on("GET", "agent", `/console/tickets/${body.id}`, () => jsonResponse(body));
 }
 
 async function openTicket(user: UserEvent, reason: string): Promise<void> {
@@ -53,7 +53,7 @@ function replyBox(): HTMLTextAreaElement {
 
 describe("ticket list", () => {
   it("lists open tickets first, then the newest", async () => {
-    api.json("GET", "store", "/tickets", [
+    api.json("GET", "agent", "/console/tickets", [
       ticketSummary(9, { reason: "Closed ticket nine", status: "closed", created_at: isoAgo(10 * MINUTE), closed_at: isoAgo(MINUTE) }),
       ticketSummary(7, { reason: "Open ticket seven", created_at: isoAgo(3 * HOUR) }),
       ticketSummary(5, { reason: "Open ticket five", created_at: isoAgo(2 * DAY) }),
@@ -70,7 +70,7 @@ describe("ticket list", () => {
   });
 
   it("shows each ticket's customer, reason and age", async () => {
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON, created_at: isoAgo(3 * HOUR) })]);
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON, created_at: isoAgo(3 * HOUR) })]);
     renderApp("#/console");
     await screen.findAllByText(REASON);
     const text = mainRegion().textContent;
@@ -85,7 +85,7 @@ describe("ticket list", () => {
 
   it("shows a loading state while the list is on its way", async () => {
     const pending = deferred<Response>();
-    api.on("GET", "store", "/tickets", () => pending.promise);
+    api.on("GET", "agent", "/console/tickets", () => pending.promise);
     renderApp("#/console");
     await waitFor(() => expect(mainRegion().querySelector('[role="status"]')).not.toBeNull());
     pending.resolve(jsonResponse([]));
@@ -95,7 +95,7 @@ describe("ticket list", () => {
   it("refreshes the list every few seconds", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const tickets = [ticketSummary(7, { reason: REASON })];
-    api.on("GET", "store", "/tickets", () => jsonResponse(tickets));
+    api.on("GET", "agent", "/console/tickets", () => jsonResponse(tickets));
     renderApp("#/console");
     await screen.findAllByText(REASON);
 
@@ -107,7 +107,7 @@ describe("ticket list", () => {
   });
 
   it("shows an error when the store returns one", async () => {
-    api.error("GET", "store", "/tickets", 503, "store_unavailable", "The store is unavailable right now.");
+    api.error("GET", "agent", "/console/tickets", 503, "store_unavailable", "The store is unavailable right now.");
     renderApp("#/console");
     await findAlert(mainRegion(), /store is unavailable right now/);
   });
@@ -186,7 +186,7 @@ describe("ticket detail (AC4)", () => {
     const body = ticket(7, { reason: REASON });
     serveTicket(body);
     const text = "We have approved the full refund.";
-    api.on("POST", "store", "/tickets/7/replies", () =>
+    api.on("POST", "agent", "/console/tickets/7/replies", () =>
       jsonResponse({ ...body, replies: [{ id: 1, body: text, created_at: isoAgo(0) }] }, 201),
     );
     const { user } = renderApp("#/console");
@@ -194,15 +194,15 @@ describe("ticket detail (AC4)", () => {
 
     await user.type(await screen.findByRole("textbox", { name: /reply/i }), text);
     await user.click(screen.getByRole("button", { name: /send reply/i }));
-    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/replies")).toHaveLength(1));
-    expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({ body: text });
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/console/tickets/7/replies")).toHaveLength(1));
+    expect(api.callsTo("POST", "agent", "/console/tickets/7/replies")[0]?.body).toEqual({ body: text });
     await waitFor(() => expect(replyBox().value).toBe(""));
     expect(allContaining(text, mainRegion()).length).toBeGreaterThan(0);
   });
 
   it("shows the store's message when the ticket is already closed", async () => {
     serveTicket(ticket(7, { reason: REASON }));
-    api.error("POST", "store", "/tickets/7/replies", 409, "ticket_closed", "This ticket is closed and cannot take replies.");
+    api.error("POST", "agent", "/console/tickets/7/replies", 409, "ticket_closed", "This ticket is closed and cannot take replies.");
     const { user } = renderApp("#/console");
     await openTicket(user, REASON);
     await user.type(await screen.findByRole("textbox", { name: /reply/i }), "Hello?");
@@ -214,21 +214,21 @@ describe("ticket detail (AC4)", () => {
     const body = ticket(7, { reason: REASON });
     serveTicket(body);
     const closed: Ticket = { ...body, status: "closed", closed_at: isoAgo(0) };
-    api.on("POST", "store", "/tickets/7/close", () => {
-      api.on("GET", "store", "/tickets/7", () => jsonResponse(closed));
-      api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON, status: "closed" })]);
+    api.on("POST", "agent", "/console/tickets/7/close", () => {
+      api.on("GET", "agent", "/console/tickets/7", () => jsonResponse(closed));
+      api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON, status: "closed" })]);
       return jsonResponse(closed);
     });
     const { user } = renderApp("#/console");
     await openTicket(user, REASON);
     await user.click(await screen.findByRole("button", { name: /close ticket/i }));
-    await waitFor(() => expect(api.callsTo("POST", "store", "/tickets/7/close")).toHaveLength(1));
+    await waitFor(() => expect(api.callsTo("POST", "agent", "/console/tickets/7/close")).toHaveLength(1));
     await waitFor(() => expect(mainRegion().textContent).toMatch(/\bclosed\b/i));
   });
 
   it("shows an error when the ticket cannot be loaded", async () => {
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON })]);
-    api.error("GET", "store", "/tickets/7", 404, "ticket_not_found", "Ticket 7 was not found.");
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON })]);
+    api.error("GET", "agent", "/console/tickets/7", 404, "ticket_not_found", "Ticket 7 was not found.");
     const { user } = renderApp("#/console");
     await openTicket(user, REASON);
     await findAlert(mainRegion(), /Ticket 7 was not found/);
@@ -301,9 +301,9 @@ describe("polling a closed ticket", () => {
     const body = ticket(7, { reason: REASON });
     const closed: Ticket = { ...body, status: "closed", closed_at: isoAgo(0) };
     let current: Ticket = body;
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON })]);
-    api.on("GET", "store", "/tickets/7", () => jsonResponse(current));
-    api.on("POST", "store", "/tickets/7/close", () => {
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON })]);
+    api.on("GET", "agent", "/console/tickets/7", () => jsonResponse(current));
+    api.on("POST", "agent", "/console/tickets/7/close", () => {
       current = closed;
       return jsonResponse(closed);
     });
@@ -313,9 +313,9 @@ describe("polling a closed ticket", () => {
     await waitFor(() => expect(mainRegion().textContent).toMatch(/This ticket is closed/i));
     await advance(100);
 
-    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    const reads = api.callsTo("GET", "agent", "/console/tickets/7").length;
     await advance(15_000);
-    expect(api.callsTo("GET", "store", "/tickets/7")).toHaveLength(reads);
+    expect(api.callsTo("GET", "agent", "/console/tickets/7")).toHaveLength(reads);
   });
 
   it("does not keep re-reading a ticket that was already closed when opened", async () => {
@@ -326,9 +326,9 @@ describe("polling a closed ticket", () => {
     await waitFor(() => expect(mainRegion().textContent).toMatch(/This ticket is closed/i));
     await advance(100);
 
-    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    const reads = api.callsTo("GET", "agent", "/console/tickets/7").length;
     await advance(15_000);
-    expect(api.callsTo("GET", "store", "/tickets/7")).toHaveLength(reads);
+    expect(api.callsTo("GET", "agent", "/console/tickets/7")).toHaveLength(reads);
   });
 
   it("keeps re-reading a ticket while it stays open", async () => {
@@ -338,8 +338,8 @@ describe("polling a closed ticket", () => {
     await openTicket(user, REASON);
     await screen.findByRole("button", { name: /close ticket/i });
 
-    const reads = api.callsTo("GET", "store", "/tickets/7").length;
+    const reads = api.callsTo("GET", "agent", "/console/tickets/7").length;
     await advance(15_000);
-    expect(api.callsTo("GET", "store", "/tickets/7").length).toBeGreaterThanOrEqual(reads + 2);
+    expect(api.callsTo("GET", "agent", "/console/tickets/7").length).toBeGreaterThanOrEqual(reads + 2);
   });
 });
