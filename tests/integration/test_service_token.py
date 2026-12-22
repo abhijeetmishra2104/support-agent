@@ -16,7 +16,7 @@ import re
 from typing import Any
 
 import pytest
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 
 from backend.config import Settings
@@ -78,14 +78,21 @@ def _is_open(path: str) -> bool:
 
 
 def _protected_routes(client: TestClient) -> list[tuple[str, str]]:
-    """Every (method, path template) the app serves that is not on the allow-list."""
+    """Every (method, path template) the app serves that is not on the allow-list.
+
+    Walks into included routers: `app.routes` holds the router, not its routes. Fails
+    when the walk misses a known route, so no sweep below can pass by finding nothing.
+    """
     routes: list[tuple[str, str]] = []
-    for route in client.app.routes:  # type: ignore[attr-defined]
-        if not isinstance(route, APIRoute) or _is_open(route.path):
+    for context in iter_route_contexts(client.app.routes):  # type: ignore[attr-defined]
+        path = context.path
+        if not isinstance(context.original_route, APIRoute) or path is None or _is_open(path):
             continue
         routes.extend(
-            (method, route.path) for method in sorted(route.methods or ()) if method != "HEAD"
+            (method, path) for method in sorted(context.methods or ()) if method != "HEAD"
         )
+    missing = set(KNOWN_PROTECTED) - set(routes)
+    assert not missing, f"route sweep missed {sorted(missing)}"
     return routes
 
 
