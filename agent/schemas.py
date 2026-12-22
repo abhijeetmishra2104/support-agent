@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     SecretStr,
     StrictInt,
+    StringConstraints,
     model_validator,
 )
 
@@ -38,9 +39,16 @@ def _reject_nul(value: str) -> str:
     return value
 
 
-def _reject_nul_secret(value: SecretStr) -> SecretStr:
-    if "\x00" in value.get_secret_value():
-        raise ValueError("must not contain the NUL character (\\u0000)")
+def _check_password(value: SecretStr) -> SecretStr:
+    """The store's rules for a password, so it never answers 422 (a 503 here) for one: no
+    NUL, and no lone UTF-16 surrogate, which has no UTF-8 form to send. Plain str fields
+    refuse those already while the JSON is parsed; a SecretStr does not."""
+    text = value.get_secret_value()
+    _reject_nul(text)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise ValueError("must be valid Unicode text") from None
     return value
 
 
@@ -231,15 +239,19 @@ MAX_PASSWORD_LENGTH = 128
 
 
 class LoginIn(InputModel):
+    # Trimmed as the store trims it, so a blank email is refused here rather than by the
+    # store (which the agent would report as the store failing).
     email: Annotated[
-        str, Field(min_length=1, max_length=MAX_EMAIL_LENGTH), AfterValidator(_reject_nul)
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_EMAIL_LENGTH),
+        AfterValidator(_reject_nul),
     ]
     # SecretStr keeps the password out of every repr, log line and traceback; the schema
     # marks it write-only.
     password: Annotated[
         SecretStr,
         Field(min_length=1, max_length=MAX_PASSWORD_LENGTH),
-        AfterValidator(_reject_nul_secret),
+        AfterValidator(_check_password),
     ]
 
 
