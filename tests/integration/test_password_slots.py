@@ -1,11 +1,13 @@
 """Password checks under load (feature 12, review fixes B4 and B5).
 
 B4: at most MAX_CONCURRENT_HASHES Argon2 operations run at once. A check that cannot get a
-slot within HASH_SLOT_TIMEOUT_SECONDS (about 5 s) is not left waiting forever: the verify
-routes answer 503 `{"code": "busy", "message": ...}`, whatever the credentials, and the slot
-it never got is not counted as taken. Here two checks are held inside Argon2 so no slot can
-free up, and the timeout is shortened so the test is fast; a safety timer frees them after
-SAFETY_RELEASE_SECONDS so a store without the timeout fails the test instead of hanging it.
+slot within HASH_SLOT_TIMEOUT_SECONDS (a few seconds, at most half the agent's store
+timeout, so a slot that frees late never runs a verify nobody waits for) is not left waiting
+forever: the verify routes answer 503 `{"code": "busy", "message": ...}`, whatever the
+credentials, and the slot it never got is not counted as taken. Here two checks are held
+inside Argon2 so no slot can free up, and the timeout is shortened so the test is fast; a
+safety timer frees them after SAFETY_RELEASE_SECONDS so a store without the timeout fails
+the test instead of hanging it.
 
 B5: the dummy hash that an unknown email is checked against is built when the app starts,
 not on the first unknown email, so even the very first wrong-email check costs one Argon2
@@ -130,6 +132,15 @@ def test_the_slot_timeout_is_a_few_seconds() -> None:
     from backend.passwords import HASH_SLOT_TIMEOUT_SECONDS
 
     assert 0 < HASH_SLOT_TIMEOUT_SECONDS <= 10
+
+
+def test_the_slot_wait_ends_well_before_the_agent_stops_waiting_for_the_store() -> None:
+    # The agent gives up on a store call after STORE_TIMEOUT_SECONDS. A slot wait that came
+    # close to it would let a slot free up late and run a verify nobody is waiting for.
+    from agent.tools.store_client import STORE_TIMEOUT_SECONDS
+    from backend.passwords import HASH_SLOT_TIMEOUT_SECONDS
+
+    assert HASH_SLOT_TIMEOUT_SECONDS <= STORE_TIMEOUT_SECONDS / 2
 
 
 @pytest.mark.parametrize("path", [CUSTOMER_VERIFY, STAFF_VERIFY], ids=["customer", "staff"])
