@@ -49,7 +49,7 @@ Generate each of the last two with `openssl rand -hex 32`. The production compos
 | `SESSION_SECRET` | yes | none | Signs the sign-in cookies. Only the agent receives it. Changing it signs everyone out |
 | `STORE_SERVICE_TOKEN` | yes | none | The token the agent sends to the store; every store data route refuses requests without it. Both services receive it |
 | `LOGIN_RATE_LIMIT_PER_MINUTE` | no | `10` | Most sign-in attempts (customer and staff together) one client address may make per minute. More get HTTP 429 |
-| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end. More get HTTP 429 |
+| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end, and the most console replies and closes. More get HTTP 429 |
 | `DAILY_COST_LIMIT_USD` | no | `1.00` | Once the day's recorded model cost passes this, the agent replies that the demo is paused until midnight UTC (HTTP 503) |
 | `BIND_ADDRESS` | no | `127.0.0.1` | Address the three ports listen on. `0.0.0.0` serves other machines |
 | `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1` |
@@ -147,7 +147,7 @@ Behind a reverse proxy every request arrives from the proxy's address, so the pe
 Read these before putting it on the internet:
 
 - **The demo passwords are public.** Customers and staff sign in, and each customer reaches only their own conversations, orders and memories, but the demo accounts' passwords are listed on the sign-in page so that visitors can try it. Anything typed while signed in to a demo account can be read by the next visitor who uses it, so do not enter real personal details. The store's data is fake; reseed it if it gets messed up (step 5).
-- **The staff demo account is public too.** Anyone who signs in with it can read every escalated conversation, post replies that appear in a customer's chat as the support team, and close tickets. Replies and closes count against the same per-address allowance as starting a conversation (`MESSAGE_RATE_LIMIT_PER_MINUTE`), and a ticket takes at most 20 replies, but on a public demo treat the console as open to everyone.
+- **The staff demo account is public too.** Anyone who signs in with it can read every escalated conversation, post replies that appear in a customer's chat as the support team, and close tickets. Replies and closes share a per-address allowance of their own, sized by `MESSAGE_RATE_LIMIT_PER_MINUTE`, and a ticket takes at most 20 replies, but on a public demo treat the console as open to everyone.
 - **Only this compose file turns the production rules on.** The images themselves default to development, which uses fixed, public development values for `SESSION_SECRET` and `STORE_SERVICE_TOKEN`. Run them through `docker-compose.prod.yml`, or with `ENVIRONMENT=production` and your own secrets; otherwise anyone can forge a sign-in cookie or call the store directly.
 - **A session cannot be cut short.** Sign-in cookies are signed, not stored, so signing out clears the cookie in that browser but a copied cookie stays valid until its 8 hours run out. Changing `SESSION_SECRET` signs everyone out.
 - **No lockout after failed sign-ins.** Sign-in is rate limited per address, which slows guessing from one machine but not from many.
