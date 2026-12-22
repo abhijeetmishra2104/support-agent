@@ -153,7 +153,7 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 ## Known limitations
 
 - **The demo passwords are public.** Customers and staff sign in, each customer reaches only their own conversations, orders and memories, and the store's routes accept only the agent's service token. But the demo accounts' passwords are listed below and on the sign-in page, so anything typed into a public demo can be read by the next visitor who signs in as the same customer; it must not hold real personal details.
-- **The staff demo account is public.** On a public demo anyone can open the ticket console, read every escalated conversation and reply as the support team; replies and closes are rate limited and capped per ticket.
+- **The staff demo account is public.** On a public demo anyone can open the ticket console, read every escalated conversation and reply as the support team; replies and closes count against the per-address limit on starting conversations, and a ticket takes at most 20 replies.
 - **Sessions cannot be revoked early.** The sign-in cookie is signed, not stored, so signing out clears it in that browser but a copied cookie stays valid until its 8 hours run out. There is no lockout after failed sign-ins, only a per-address rate limit.
 - **The terminal chat skips sign-in.** `python -m agent.cli --customer <id>` is a local operator tool that talks to the database directly; it is not exposed to the network.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
