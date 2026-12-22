@@ -1,0 +1,49 @@
+"""Dependencies shared by the agent API's routes: the service and the rate limits.
+
+Kept apart from the routes so the conversation, sign-in and console routers, each in its own
+module, use the same ones.
+"""
+
+from collections.abc import Callable
+from typing import Annotated, Literal
+
+from fastapi import Depends, Request
+
+from agent.ratelimit import FixedWindowLimiter
+from agent.service import AgentService
+
+# The routes with a rate limit. Each has its own counts, so using up one leaves the others.
+LimitedRoute = Literal["start", "message", "end"]
+LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
+
+
+def _service(request: Request) -> AgentService:
+    service: AgentService = request.app.state.service
+    return service
+
+
+def rate_limit(route: LimitedRoute) -> Callable[[Request], None]:
+    """A route dependency that counts the request against the client's allowance for
+    `route`; it raises RateLimited when that is used up.
+
+    Dependencies run before the path and the body are checked against the schema, so a
+    request answered 404, or 422 for a bad id or a JSON body of the wrong shape, still
+    counts. A body that is not JSON at all is the exception: FastAPI refuses it with 422
+    while reading it, before any dependency runs, so it is not counted; it reaches nothing
+    and costs nothing. The key is the connection's own address: X-Forwarded-For is written
+    by the client, so trusting it would let anyone pick a new address per request.
+    """
+
+    def limit(request: Request) -> None:
+        limiters: dict[LimitedRoute, FixedWindowLimiter] = request.app.state.rate_limiters
+        limiter = limiters.get(route)
+        if limiter is None:
+            return
+        # Behind a proxy every client shares the proxy's address: one allowance for all,
+        # which fails safe.
+        limiter.hit(request.client.host if request.client else "unknown")
+
+    return limit
+
+
+ServiceDep = Annotated[AgentService, Depends(_service)]

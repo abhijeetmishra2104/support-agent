@@ -19,17 +19,18 @@ serves, so conversations left open are ended and their memories saved.
 
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Any, Literal
+from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Response
 from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.config import AgentSettings, load_settings
+from agent.deps import LIMITED_ROUTES, ServiceDep, rate_limit
 from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
@@ -66,41 +67,6 @@ DEFAULT_ALLOWED_HOSTS: tuple[str, ...] = ("localhost", "127.0.0.1", "agent")
 SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 # The methods the routes use: GET and POST for conversations, DELETE for forgetting memories.
 CORS_METHODS: tuple[str, ...] = ("GET", "POST", "DELETE")
-# The routes with a rate limit. Each has its own counts, so using up one leaves the others.
-LimitedRoute = Literal["start", "message", "end"]
-LIMITED_ROUTES: tuple[LimitedRoute, ...] = ("start", "message", "end")
-
-
-def _service(request: Request) -> AgentService:
-    service: AgentService = request.app.state.service
-    return service
-
-
-def _rate_limit(route: LimitedRoute) -> Callable[[Request], None]:
-    """A route dependency that counts the request against the client's allowance for
-    `route`; it raises RateLimited when that is used up.
-
-    Dependencies run before the path and the body are checked against the schema, so a
-    request answered 404, or 422 for a bad id or a JSON body of the wrong shape, still
-    counts. A body that is not JSON at all is the exception: FastAPI refuses it with 422
-    while reading it, before any dependency runs, so it is not counted; it reaches nothing
-    and costs nothing. The key is the connection's own address: X-Forwarded-For is written
-    by the client, so trusting it would let anyone pick a new address per request.
-    """
-
-    def limit(request: Request) -> None:
-        limiters: dict[LimitedRoute, FixedWindowLimiter] = request.app.state.rate_limiters
-        limiter = limiters.get(route)
-        if limiter is None:
-            return
-        # Behind a proxy every client shares the proxy's address: one allowance for all,
-        # which fails safe.
-        limiter.hit(request.client.host if request.client else "unknown")
-
-    return limit
-
-
-ServiceDep = Annotated[AgentService, Depends(_service)]
 router = APIRouter()
 
 
@@ -118,7 +84,7 @@ async def health() -> HealthOut:
     "/conversations",
     status_code=201,
     responses=_errors(404, 422, 429, 503),
-    dependencies=[Depends(_rate_limit("start"))],
+    dependencies=[Depends(rate_limit("start"))],
 )
 def start_conversation(body: ConversationCreate, service: ServiceDep) -> ConversationOut:
     """Start a conversation for a customer the store knows. In full_history mode, the
@@ -144,7 +110,7 @@ def start_conversation(body: ConversationCreate, service: ServiceDep) -> Convers
         },
         **_errors(404, 409, 422, 429, 503),
     },
-    dependencies=[Depends(_rate_limit("message"))],
+    dependencies=[Depends(rate_limit("message"))],
 )
 def send_message(
     conversation_id: PathId, body: MessageIn, service: ServiceDep, stream: bool = True
@@ -162,7 +128,7 @@ def send_message(
 @router.post(
     "/conversations/{conversation_id}/end",
     responses=_errors(404, 422, 429),
-    dependencies=[Depends(_rate_limit("end"))],
+    dependencies=[Depends(rate_limit("end"))],
 )
 def end_conversation(conversation_id: PathId, service: ServiceDep) -> EndOut:
     """End the conversation and save memories from it. Ending again changes nothing and
