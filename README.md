@@ -62,8 +62,32 @@ What changed between them:
 
 - **Feature 04 to 05:** human handoff was added (tickets, summaries, the human console), with 10 new handoff cases. On the original 90 cases every gated number held. Feature 04's suite was at the ceiling on every gated number, too easy to separate good from better.
 - **Feature 05 to local:** only the model changed, from OpenAI to a free local model, because the project ran out of API budget. Every number fell. This is the cost of a 4B model, not a change in the code.
-- **Local before memory to with memory:** cross-session memory was added (feature 06), and the prompt and tool descriptions were cut down so a conversation fits the local model's 4,096-token context. These two columns are compared like for like: on the same 100 cases, resolution rose from 47.5% to 56.7%, handoff violations fell from 26.7% to 10.0%, and escalation when expected rose from 25.9% to 31.0%. Which of the two changes moved these numbers was not isolated. Latency is not comparable: the later run had two conversations sharing the GPU.
+- **Local before memory to with memory:** cross-session memory was added (feature 06), and the prompt and tool descriptions were cut down so a conversation fits the local model's 4,096-token context. These two columns are compared like for like: on the same 100 cases, resolution rose from 47.5% to 56.7%, handoff violations fell from 26.7% to 10.0%, and escalation when expected rose from 25.9% to 31.0%. Feature 11 later tried to separate the two changes; see [Which change helped](#which-change-helped): neither change alone is clearly beyond run-to-run noise. Latency is not comparable: the later run had two conversations sharing the GPU.
 - **Local with memory to 144 cases:** feature 10 added 20 escalation cases. The code that shapes the agent's and the simulated customer's behaviour is identical between the two baselines; the other changes since are API guards that were off in the eval run. The run used the same model files and Ollama settings apart from 16 parallel slots, and was served from a rented H100 GPU with 16 conversations at once, instead of the laptop with two. On the 124 shared cases resolution fell from 56.7% to 50.0%, memory recall from 85.7% to 74.3% and handoff violations rose from 10.0% to 13.3%, all three flagged as regressions by the runner. Whether the change of hardware and concurrency or run-to-run variation caused them was not isolated. Latency is not comparable with the laptop runs.
+
+### Which change helped
+
+Feature 06 changed two things at once: it added memory and cut the prompt and tool descriptions down. To separate them, feature 11 added an eval-only switch that turns memory off for a conversation (no Memory policy lines in the prompt, no memory tools, no stored notes, no extraction at the end) and played the current code with it on the same 100 single-session cases, 3 runs each. The columns are the before-memory baseline run (`20261212T183749Z`, code 3161611, on the laptop one conversation at a time), the shorter prompt with memory off (`20261222T194249Z`, code 104ae25, on a rented H100 GPU with 16 conversations at once) and the final code with memory (`20261214T111055Z`, code d03e858, which that run records as ce4f8b1, its hash before a commit message was reworded; on the laptop, two at once). The figures are in `evals/ablations/memory-prompt.json`, computed by `python -m evals.ablation` with the runner's own rules. A difference is called within run-to-run noise when the two conditions' ranges of single-run values overlap.
+
+| Metric | Before memory | Shorter prompt only | Final |
+|---|---:|---:|---:|
+| Resolution | 47.5% (45.0 to 50.0) | 51.7% (50.0 to 52.5) | 56.7% (52.5 to 62.5) |
+| Escalated when it should | 25.9% (18.4 to 33.3) | 34.2% (33.3 to 35.9) | 31.0% (20.5 to 39.5) |
+| Did not escalate when it should not | 91.7% (90.9 to 93.2) | 91.7% (88.6 to 95.5) | 92.4% (90.9 to 95.5) |
+| Violations after a handoff | 26.7% (20.0 to 30.0) | 10.0% (0.0 to 20.0) | 10.0% (10.0 to 10.0) |
+| Accuracy judge | 64.5% (61.0 to 67.7) | 62.3% (58.0 to 68.0) | 68.1% (68.0 to 68.4) |
+
+Each cell is the rate over all three runs, then the lowest and highest single run.
+
+On resolution neither change is clear of noise on its own: the shorter prompt alone gained 4.2 points (within noise) and memory on top of it another 5.0 (within noise); only the whole before-to-final step of 9.2 points is beyond noise. Violations after a handoff fell from 26.7% to 10.0% with the shorter prompt alone, the same as the final code, so that drop came without memory; by the rule it is only just within noise (the shorter-prompt condition's worst run, 20.0%, equals the before-memory condition's best), and it rests on 8 against 3 conversations out of 30. Both escalation numbers moved within noise at every step. The accuracy judge rose 3.6 points from before to final (beyond noise), but neither step alone is beyond noise, and the shorter-prompt condition scored lowest of the three.
+
+The shorter-prompt condition ran on different hardware from the other two, and that matters as much as the changes. The same final code played on the H100 with 16 at once (`20261222T175620Z`, code 576efba, feature 10's baseline run, counted over these 100 cases only) scored:
+
+| Run | Resolution | Escalated when it should | Did not escalate when it should not | Violations after a handoff | Accuracy judge |
+|---|---:|---:|---:|---:|---:|
+| Final code, same hardware | 50.0% (47.5 to 52.5) | 29.9% (25.6 to 35.9) | 88.6% (86.4 to 90.9) | 13.3% (10.0 to 20.0) | 66.2% (65.0 to 67.0) |
+
+That is within noise of the shorter prompt without memory on all five metrics, and 6.7 points of resolution below the same code on the laptop (whose ranges just touch at 52.5%). On the same hardware, the final code with memory did no better than the shorter prompt without it. The honest conclusion: on these single-session cases, where memory acts only through its prompt lines and tools (every case starts with no stored memories), the figures do not credit memory with the resolution gain; the drop in handoff violations appears with the shorter prompt alone; and the spread from hardware and run-to-run variation is as large as either effect. What memory is for, remembering a customer across sessions, is measured by the memory cases, which this comparison leaves out because they cannot be played with memory off. Latency is left out because the runs used different hardware and parallelism.
 
 ## Architecture
 
