@@ -34,12 +34,28 @@ def is_open_path(path: str, *, docs_open: bool = True) -> bool:
     return path in OPEN_PATHS or path.startswith(OPEN_PREFIXES)
 
 
+# RFC 6455 "policy violation": the close code for a connection the server will not take.
+_WEBSOCKET_POLICY_VIOLATION = 1008
+
+
+async def _refuse_other_protocol(scope: Scope, send: Send) -> None:
+    """Refuse anything but plain HTTP, token or not: the store serves no websocket, and
+    letting another protocol past unchecked would make this check easy to step around."""
+    logger.warning("Refused a %r connection: the store serves only HTTP", scope["type"])
+    if scope["type"] == "websocket":
+        # Closing before accepting makes the server deny the handshake.
+        await send({"type": "websocket.close", "code": _WEBSOCKET_POLICY_VIOLATION})
+    # Any other scope type has no message this check could answer with; returning without
+    # calling the app is the refusal.
+
+
 class ServiceTokenCheck:
     """Answer 401 `service_token_required` unless the request carries the token.
 
     The token is compared with hmac.compare_digest, so the time taken does not reveal how
     much of a guess was right. A token in the query string is never read: query strings end
-    up in access logs.
+    up in access logs. A connection that is not plain HTTP (a websocket) is refused outright;
+    only the lifespan messages pass.
     """
 
     def __init__(self, app: ASGIApp, token: str, *, docs_open: bool = True) -> None:
@@ -50,11 +66,13 @@ class ServiceTokenCheck:
         self._docs_open = docs_open
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or is_open_path(scope["path"], docs_open=self._docs_open)
-            or self._authorised(scope)
-        ):
+        if scope["type"] == "lifespan":
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            await _refuse_other_protocol(scope, send)
+            return
+        if is_open_path(scope["path"], docs_open=self._docs_open) or self._authorised(scope):
             await self.app(scope, receive, send)
             return
         # Method and path only: never the header, which may hold a near-miss of the token.
