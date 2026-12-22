@@ -14,7 +14,7 @@ export interface Health {
 
 // Agent API
 
-export type MemoryMode = "memories" | "full_history";
+export type MemoryMode = "memories" | "full_history" | "off";
 export type Outcome = "answered" | "tool_limit" | "model_failure" | "tool_failures";
 export type MemoryType = "preference" | "issue" | "resolution" | "promise";
 export type EscalationTrigger = "model_requested" | "tool_failures" | "round_limit" | "model_failure";
