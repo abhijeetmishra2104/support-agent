@@ -9,8 +9,15 @@ kept by these clients, so it cannot reach a results file or the terminal.
 
 Errors carry the status code and the error code only. Response text is left out: it can
 quote customer data or the agent's internals, and error messages end up in result files.
+
+Sign-in (feature 12). The store's data routes need its service token, which the store
+client sends on every request. The agent takes the customer from a session cookie, so the
+agent client signs in as each fixture customer with the email and password the runner
+gives it, and sends that customer's cookie with every request about them. Passwords,
+session tokens and the service token never reach an error message.
 """
 
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -34,6 +41,11 @@ STORE_TIMEOUT_SECONDS: Final = 10.0
 # Loading a fixture hashes a password per customer with Argon2id, a few at a time, so a
 # load of every case's customers takes far longer than a read.
 LOAD_TIMEOUT_SECONDS: Final = 120.0
+
+# The agent's customer session cookie and the 401 code it answers when the cookie is
+# missing, expired or refused: the one refusal that signing in again can fix.
+CUSTOMER_COOKIE: Final = "customer_session"
+NOT_SIGNED_IN: Final = "not_signed_in"
 
 # How a conversation learns about the customer's earlier conversations: from the memories
 # extracted when they ended, from their full transcripts replayed (the comparison mode), or
@@ -184,14 +196,17 @@ def _request(
     json: Any = None,
     params: Mapping[str, str] | None = None,
     timeout: httpx2.Timeout | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> httpx2.Response:
     """A response with exactly `expected_status`, or EvalApiError. `timeout` replaces the
-    client's own for this request only."""
+    client's own for this request only; `headers` are added to this request only."""
     try:
         if timeout is None:
-            response = http.request(method, path, json=json, params=params)
+            response = http.request(method, path, json=json, params=params, headers=headers)
         else:
-            response = http.request(method, path, json=json, params=params, timeout=timeout)
+            response = http.request(
+                method, path, json=json, params=params, headers=headers, timeout=timeout
+            )
     except httpx2.HTTPError:
         # The exception text names hosts and ports; which call failed is enough.
         raise EvalApiError(f"{method} {path} failed") from None
@@ -259,11 +274,48 @@ class EndResult:
 
 
 class AgentApi:
+    """The agent API, used as each fixture customer in turn.
+
+    `use_accounts` gives the client every customer's email and password. A customer is
+    signed in the first time a request is about them, through a short-lived client of its
+    own (`sign_in_client`), so no session ever sits in the shared client's cookie jar where
+    it could go out with another customer's request. The token is then sent as a `Cookie`
+    header on each request about that customer: their conversations (remembered when
+    started) and their memories. A customer without an account is sent with no cookie,
+    never someone else's.
+
+    The runner plays up to 16 conversations at once: tokens and the conversation map sit
+    behind a lock, and each customer has a lock of their own so threads wanting the same
+    customer at once sign in only once.
+    """
+
     def __init__(
-        self, client: httpx2.Client, clock: Callable[[], float] = time.perf_counter
+        self,
+        client: httpx2.Client,
+        clock: Callable[[], float] = time.perf_counter,
+        *,
+        sign_in_client: Callable[[], httpx2.Client] | None = None,
     ) -> None:
         self._http = client
         self._clock = clock
+        self._sign_in_client = sign_in_client or self._default_sign_in_client
+        self._lock = threading.Lock()
+        self._accounts: dict[int, tuple[str, str]] = {}
+        self._tokens: dict[int, str] = {}
+        self._customer_locks: dict[int, threading.Lock] = {}
+        self._owners: dict[int, int] = {}  # conversation id -> customer id
+
+    def _default_sign_in_client(self) -> httpx2.Client:
+        return httpx2.Client(base_url=self._http.base_url, timeout=AGENT_TIMEOUT_SECONDS)
+
+    def use_accounts(self, accounts: Mapping[int, tuple[str, str]]) -> None:
+        """Sign in from now on with these emails and passwords (customer id to email and
+        password), replacing any given before. Every load picks new passwords, so the
+        sessions signed in with the old ones are dropped too. Called between loads, never
+        while conversations are being played."""
+        with self._lock:
+            self._accounts = dict(accounts)
+            self._tokens.clear()
 
     def health(self) -> None:
         """Raises EvalApiError unless the agent API answers GET /health with 200."""
@@ -276,33 +328,41 @@ class AgentApi:
         memory_mode: MemoryMode = "memories",
         history_ids: Sequence[int] = (),
     ) -> int:
-        """Start a conversation. In full-history mode `history_ids` are the customer's
-        earlier conversations the agent replays instead of reading memories; with memory
-        off the agent neither reads nor saves memories.
+        """Start a conversation as `customer_id`. In full-history mode `history_ids` are the
+        customer's earlier conversations the agent replays instead of reading memories; with
+        memory off the agent neither reads nor saves memories.
 
-        The default body is only the customer id, exactly as before feature 06, so the
-        request an ordinary case sends is unchanged.
+        The customer is named only by the session cookie: the agent refuses a body that
+        names one. An ordinary case's body is empty.
         """
-        body: dict[str, Any] = {"customer_id": customer_id}
+        body: dict[str, Any] = {}
         if memory_mode != "memories" or history_ids:
             body["memory_mode"] = memory_mode
             body["history_conversation_ids"] = list(history_ids)
         try:
-            response = _request(self._http, "POST", "/conversations", 201, json=body)
+            response = self._as(customer_id, "POST", "/conversations", 201, json=body)
         except EvalApiError as error:
             if memory_mode != "memories" and error.status_code == 422:
                 raise EvalModesDisabled(
                     "POST /conversations", error.status_code, error.code
                 ) from None
             raise
-        return _parse(_CONVERSATION, response, "POST /conversations").id
+        conversation_id = _parse(_CONVERSATION, response, "POST /conversations").id
+        with self._lock:
+            self._owners[conversation_id] = customer_id
+        return conversation_id
 
     def send(self, conversation_id: int, content: str) -> AgentTurn:
         """Send one customer message and wait for the whole reply (no streaming)."""
         path = f"/conversations/{conversation_id}/messages"
         started = self._clock()
-        response = _request(
-            self._http, "POST", path, 200, json={"content": content}, params={"stream": "false"}
+        response = self._about(
+            conversation_id,
+            "POST",
+            path,
+            200,
+            json={"content": content},
+            params={"stream": "false"},
         )
         latency_ms = round((self._clock() - started) * 1000)
         turn = _parse(_TURN, response, f"POST {path}")
@@ -319,7 +379,7 @@ class AgentApi:
         """End a conversation, which runs the agent's memory extraction for it. The wait
         for the answer is END_TIMEOUT_SECONDS, not the per-message timeout."""
         path = f"/conversations/{conversation_id}/end"
-        response = _request(self._http, "POST", path, 200, timeout=_END_TIMEOUT)
+        response = self._about(conversation_id, "POST", path, 200, timeout=_END_TIMEOUT)
         body = _parse(_END, response, f"POST {path}")
         return EndResult(
             conversation_id=body.conversation_id,
@@ -331,16 +391,95 @@ class AgentApi:
     def delete_memories(self, customer_id: int) -> int:
         """Delete every memory of the customer, superseded ones included; the count."""
         path = f"/customers/{customer_id}/memories"
-        response = _request(self._http, "DELETE", path, 200)
+        response = self._as(customer_id, "DELETE", path, 200)
         return _parse(_MEMORIES_DELETED, response, f"DELETE {path}").deleted
 
     def transcript(self, conversation_id: int) -> TranscriptOut:
         path = f"/conversations/{conversation_id}"
-        return _parse(_TRANSCRIPT, _request(self._http, "GET", path, 200), f"GET {path}")
+        response = self._about(conversation_id, "GET", path, 200)
+        return _parse(_TRANSCRIPT, response, f"GET {path}")
 
     def usage(self, conversation_id: int) -> UsageOut:
         path = f"/conversations/{conversation_id}/usage"
-        return _parse(_USAGE, _request(self._http, "GET", path, 200), f"GET {path}")
+        return _parse(_USAGE, self._about(conversation_id, "GET", path, 200), f"GET {path}")
+
+    def _about(
+        self, conversation_id: int, method: str, path: str, expected_status: int, **kwargs: Any
+    ) -> httpx2.Response:
+        """A request about a conversation, as the customer who started it. A conversation
+        this client did not start has no known owner and goes without a cookie."""
+        with self._lock:
+            customer_id = self._owners.get(conversation_id)
+        if customer_id is None:
+            return _request(self._http, method, path, expected_status, **kwargs)
+        return self._as(customer_id, method, path, expected_status, **kwargs)
+
+    def _as(
+        self, customer_id: int, method: str, path: str, expected_status: int, **kwargs: Any
+    ) -> httpx2.Response:
+        """A request with the customer's session cookie. A 401 not_signed_in (the session
+        expired) signs the customer in again and sends the request once more; the agent
+        checks the session before acting, so the first attempt did nothing. A second
+        refusal is the caller's error: never a loop."""
+        token = self._token(customer_id)
+        try:
+            return _request(
+                self._http, method, path, expected_status, headers=_cookie(token), **kwargs
+            )
+        except EvalApiError as error:
+            if token is None or (error.status_code, error.code) != (401, NOT_SIGNED_IN):
+                raise
+        token = self._token(customer_id, refused=token)
+        return _request(self._http, method, path, expected_status, headers=_cookie(token), **kwargs)
+
+    def _token(self, customer_id: int, refused: str | None = None) -> str | None:
+        """The customer's session token, signing in when there is none yet or when the one
+        held is `refused`; None for a customer without an account."""
+        with self._lock:
+            if customer_id not in self._accounts:
+                return None
+            customer_lock = self._customer_locks.setdefault(customer_id, threading.Lock())
+        with customer_lock:
+            with self._lock:
+                token = self._tokens.get(customer_id)
+                account = self._accounts.get(customer_id)
+            # Another thread may have signed in again while this one waited for the lock.
+            if token is not None and token != refused:
+                return token
+            if account is None:
+                return None
+            token = self._sign_in(*account)
+            with self._lock:
+                self._tokens[customer_id] = token
+            return token
+
+    def _sign_in(self, email: str, password: str) -> str:
+        """A fresh session token for this account, from POST /auth/login."""
+        client = self._sign_in_client()
+        try:
+            response = _request(
+                client, "POST", "/auth/login", 200, json={"email": email, "password": password}
+            )
+        finally:
+            client.close()
+        token = _cookie_value(response, CUSTOMER_COOKIE)
+        if token is None:
+            raise EvalApiError("POST /auth/login: no session cookie in the answer")
+        return token
+
+
+def _cookie(token: str | None) -> dict[str, str] | None:
+    return None if token is None else {"Cookie": f"{CUSTOMER_COOKIE}={token}"}
+
+
+def _cookie_value(response: httpx2.Response, name: str) -> str | None:
+    """The value a Set-Cookie header gives `name`, read by hand rather than through a
+    cookie jar, whose domain rules would treat hosts such as localhost differently."""
+    for header in response.headers.get_list("set-cookie"):
+        key, _, value = header.split(";", 1)[0].strip().partition("=")
+        if key == name and value:
+            return value
+    return None
 
 
 class StoreApi:
@@ -426,6 +565,7 @@ def _order_state(order: _OrderBody) -> OrderState:
 
 
 def make_agent_api(base_url: str) -> AgentApi:
+    """Signs in through clients built on the same base URL (AgentApi's default)."""
     return AgentApi(httpx2.Client(base_url=base_url, timeout=AGENT_TIMEOUT_SECONDS))
 
 
