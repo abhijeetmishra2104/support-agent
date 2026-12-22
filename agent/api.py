@@ -50,7 +50,7 @@ from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
 from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
-from agent.middleware import BodySizeLimit, OriginCheck
+from agent.middleware import BodySizeLimit, OriginCheck, RequestLog
 from agent.ratelimit import FixedWindowLimiter
 from agent.schemas import (
     ConversationCreate,
@@ -379,4 +379,6 @@ def create_app(
     if allowed_hosts is None:
         allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    # Outermost, so every request is logged, those the guards above refuse included.
+    app.add_middleware(RequestLog)
     return app
