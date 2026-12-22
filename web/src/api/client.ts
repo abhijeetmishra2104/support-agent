@@ -23,6 +23,7 @@ import type {
   ToolCallData,
   ToolResultData,
   Transcript,
+  UsageSummary,
 } from "./types.ts";
 
 export type Service = "agent" | "store";
@@ -93,6 +94,8 @@ export interface AgentApi {
   getTicket(ticketId: number): Promise<Ticket>;
   replyToTicket(ticketId: number, body: string): Promise<Ticket>;
   closeTicket(ticketId: number): Promise<Ticket>;
+  /** Staff route: today's and the last 7 days' usage figures. */
+  getUsage(): Promise<UsageSummary>;
 }
 
 export interface StoreApi {
@@ -116,9 +119,10 @@ export function onSignedOut(handler: SignedOutHandler): () => void {
   };
 }
 
-/** Console routes need the staff cookie; every other guarded route the customer's. */
-function sessionRoleFor(path: string): SessionRole {
-  return path.startsWith("/console/") ? "staff" : "customer";
+/** Console and admin routes need the staff cookie; every other guarded route the
+ * customer's. A 401 from a staff route signs out only the staff member. */
+export function sessionRoleFor(path: string): SessionRole {
+  return path.startsWith("/console/") || path.startsWith("/admin/") ? "staff" : "customer";
 }
 
 function reportSignedOut(service: Service, path: string, error: ApiError): void {
@@ -439,6 +443,9 @@ export const agentApi: AgentApi = {
   },
   async closeTicket(ticketId) {
     return await postJson<Ticket>("agent", `/console/tickets/${pathId(ticketId)}/close`);
+  },
+  async getUsage() {
+    return await getJson<UsageSummary>("agent", "/admin/usage");
   },
 };
 

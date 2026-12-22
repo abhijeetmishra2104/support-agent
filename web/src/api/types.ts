@@ -272,3 +272,42 @@ export interface Ticket extends TicketSummary {
   handoff: HandoffSummary | null;
   notes: TicketNote[];
 }
+
+/** One window of the agent's usage summary. The counts come from the agent's database,
+ * except the two refusal counts, which are kept in memory (see UsageSummary). */
+export interface UsageWindow {
+  /** Start of the window, UTC: midnight today, or midnight six days ago for the week. */
+  since: string;
+  conversations_started: number;
+  /** Customer messages only, not the agent's replies. */
+  messages: number;
+  /** Every model call attempt, failed ones included. */
+  model_calls: number;
+  model_errors: number;
+  /** Null when a model in the window has no price, so the cost cannot be worked out. */
+  cost_usd: number | null;
+  refused_rate_limit: number;
+  refused_spending_limit: number;
+  tickets_opened: number;
+}
+
+/** The demo's daily cost limit, priced the same way the spending guard prices it. */
+export interface DailyLimit {
+  limit_usd: number;
+  /** Null, with paused true, when today's cost is unknown: the guard fails closed. */
+  used_usd: number | null;
+  used_fraction: number | null;
+  paused: boolean;
+}
+
+/** Agent GET /admin/usage (staff session). Aggregates only: no message text or customer. */
+export interface UsageSummary {
+  generated_at: string;
+  today: UsageWindow;
+  last_7_days: UsageWindow;
+  /** Null when no daily limit is set. */
+  daily_limit: DailyLimit | null;
+  /** When the in-memory refusal counters started (the agent's last start). */
+  refusal_counts_since: string;
+  refusal_counts_note: string;
+}

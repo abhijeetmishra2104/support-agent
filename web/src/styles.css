@@ -611,6 +611,47 @@ input {
 
 /* Console */
 
+.usage-panel {
+  margin-bottom: 1rem;
+}
+
+.usage-table {
+  width: 100%;
+  max-width: 36rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-table th,
+.usage-table td {
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+}
+
+.usage-table th:first-child {
+  padding-left: 0;
+  text-align: left;
+  font-weight: normal;
+}
+
+.usage-table thead th {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.usage-limit {
+  margin: 0.75rem 0 0.5rem;
+}
+
+.usage-paused {
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
 .console-layout {
   display: grid;
   grid-template-columns: 20rem minmax(0, 1fr);
