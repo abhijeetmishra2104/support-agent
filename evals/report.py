@@ -79,7 +79,11 @@ def format_summary(
             f"errors: {errored} of {played}):"
         )
         lines.extend(_metric_line(m, judge_status, judge_errors) for m in full_history.values())
-    if any(key.startswith(TOKEN_PREFIX) for key in [*metrics, *(full_history or {})]):
+    # Only when a memory case was measured: the note explains token counts no other run has.
+    if any(
+        key.startswith(TOKEN_PREFIX) and metric.n > 0
+        for key, metric in [*metrics.items(), *(full_history or {}).items()]
+    ):
         lines.append(f"Note: {TOKEN_NOTE}.")
     lines.append(f"errors: {error_count} of {conversations} conversations")
     lines.append(
