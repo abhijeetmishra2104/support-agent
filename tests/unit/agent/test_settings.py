@@ -30,6 +30,11 @@ SETTINGS_ENV = (
     "DAILY_COST_LIMIT_USD",
     "MESSAGE_RATE_LIMIT_PER_MINUTE",
     "ALLOWED_HOSTS",
+    # Feature 12: the dev values apply only while these are unset.
+    "ENVIRONMENT",
+    "SESSION_SECRET",
+    "STORE_SERVICE_TOKEN",
+    "LOGIN_RATE_LIMIT_PER_MINUTE",
 )
 OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
@@ -57,6 +62,9 @@ def _settings(agent_model: str = "fake-model", openai_api_key: str = FAKE_KEY) -
 def test_defaults_point_at_local_services_and_leave_model_and_key_empty(
     clean_env: pytest.MonkeyPatch,
 ) -> None:
+    # Imported here so the other settings tests still run without the feature 12 names.
+    from agent.config import DEV_SESSION_SECRET, DEV_STORE_SERVICE_TOKEN
+
     settings = load_settings()
 
     assert settings == AgentSettings(
@@ -65,6 +73,8 @@ def test_defaults_point_at_local_services_and_leave_model_and_key_empty(
         agent_model="",
         openai_api_key="",
         embedding_model="",
+        session_secret=DEV_SESSION_SECRET,
+        store_service_token=DEV_STORE_SERVICE_TOKEN,
     )
     assert DEFAULT_DATABASE_URL == "postgresql+psycopg://agent:agent@localhost:5432/agent"
     assert DEFAULT_BACKEND_URL == "http://localhost:8000"
