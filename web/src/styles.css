@@ -222,24 +222,6 @@ input {
   }
 }
 
-/* Customer picker */
-
-.customer-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.customer-picker label {
-  font-weight: 600;
-}
-
-.picker-error {
-  color: var(--error-text);
-  font-size: 0.875rem;
-}
-
 /* Signed-in account in the top bar */
 
 .signed-in-as {
