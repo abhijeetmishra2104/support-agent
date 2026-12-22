@@ -1,0 +1,298 @@
+"""`python -m evals.ablation`: which change helped, memory or the shorter prompt (feature 11).
+
+    python -m evals.ablation --before DIR --prompt-only DIR --final DIR [--write PATH]
+
+Between the before-memory baseline and the final one two things changed at once: memory
+was added and the prompt was cut down. A third run, today's code with memory switched off
+(`evals.run --memory-off --cases-from <before-memory run>`), separates them. This script
+reads the three results folders and prints the README table: five metrics per condition
+over the single-session cases all three played.
+
+Each figure is the runner's own (`metrics_from_outcomes` over the conversation lines), so
+the before-memory column reproduces that run's summary.json: errored conversations count
+only in the violation rates, and only when their store was checked; a judge's "error"
+verdict is left out of its pass rate; memory cases and the full-history pass are never
+read. Every figure also has its value per run. Two conditions differ by no more than
+run-to-run noise when their per-run [min, max] ranges overlap.
+
+The script refuses folders whose agent or judge models differ, whose single-session cases
+differ, or whose memory-off flags do not match their role. `--write PATH` also saves the
+figures as JSON (the README quotes that file). Latency and cost are left out: the three
+runs were made on different hardware at different parallelism.
+"""
+
+import argparse
+import itertools
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from evals.metrics import Metric, Outcome, metrics_from_outcomes
+from evals.results import CONVERSATIONS_FILE, RUN_FILE, read_conversations, read_json
+
+REPO_ROOT: Final = Path(__file__).resolve().parent.parent
+MEMORY_CATEGORY: Final = "memory"
+# metric key -> the row label in the table.
+METRICS: Final[dict[str, str]] = {
+    "resolution_rate": "Resolution",
+    "escalation.escalated_when_expected": "Escalated when it should",
+    "escalation.not_escalated_when_not_expected": "Did not escalate when it should not",
+    "policy_violation_rate.handoff": "Violations after a handoff",
+    "judge_pass_rate.accuracy": "Accuracy judge",
+}
+# The conditions in table order: (command-line role, column name, played with memory off).
+ROLES: Final = (
+    ("before", "Before memory", False),
+    ("prompt_only", "Shorter prompt only", True),
+    ("final", "Final", False),
+)
+EXIT_OK: Final = 0
+EXIT_REFUSED: Final = 2
+
+
+class AblationError(Exception):
+    """The folders cannot be compared; the message says why."""
+
+
+@dataclass(frozen=True)
+class Run:
+    """One results folder: its run.json and its conversation lines."""
+
+    folder: Path
+    info: Mapping[str, Any]
+    lines: Sequence[Mapping[str, Any]]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    folders: list[Path] = [args.before, args.prompt_only, args.final]
+    try:
+        runs = [load_run(folder) for folder in folders]
+        check_comparable(runs)
+        case_ids = shared_case_ids(runs)
+        conditions = [
+            condition(name, run, case_ids) for (_, name, _), run in zip(ROLES, runs, strict=True)
+        ]
+    except AblationError as error:
+        print(f"Cannot compare: {error}.")
+        return EXIT_REFUSED
+    print(format_table(conditions))
+    print()
+    print("\n".join(noise_lines(conditions)))
+    if args.write is not None:
+        data = {"case_ids": case_ids, "conditions": conditions}
+        args.write.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote {args.write}")
+    return EXIT_OK
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m evals.ablation", description=__doc__)
+    parser.add_argument("--before", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--prompt-only", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--final", type=Path, required=True, metavar="DIR")
+    parser.add_argument("--write", type=Path, default=None, metavar="PATH")
+    return parser
+
+
+def load_run(folder: Path) -> Run:
+    """A results folder's run.json and conversation lines (never the full-history file)."""
+    try:
+        info = read_json(folder / RUN_FILE)
+        lines = read_conversations(folder)
+    except (OSError, ValueError) as error:
+        raise AblationError(
+            f"{folder} has no readable {RUN_FILE} and {CONVERSATIONS_FILE} ({error})"
+        ) from None
+    return Run(folder=folder, info=info, lines=lines)
+
+
+def check_comparable(runs: Sequence[Run]) -> None:
+    """Raises AblationError unless the runs used the same models and each run's memory-off
+    flag matches its role."""
+    for field in ("agent_model", "judge_model"):
+        used = {str(run.info.get(field)) for run in runs}
+        if len(used) != 1:
+            raise AblationError(f"the runs used different models ({field}: {sorted(used)})")
+    for (role, _, memory_off), run in zip(ROLES, runs, strict=True):
+        if bool(run.info.get("memory_off", False)) != memory_off:
+            expected = "a memory-off run" if memory_off else "a run with memory on"
+            raise AblationError(f"--{role.replace('_', '-')} must be {expected}: {run.folder}")
+
+
+def shared_case_ids(runs: Sequence[Run]) -> list[str]:
+    """The single-session cases every run played, in the first run's order.
+
+    Raises AblationError when the runs' single-session cases differ: a figure over a
+    different set of cases would not be the same measurement.
+    """
+    memory = {
+        str(line.get("case_id"))
+        for run in runs
+        for line in run.lines
+        if line.get("category") == MEMORY_CATEGORY
+    }
+    lists = [[str(i) for i in _case_ids(run) if str(i) not in memory] for run in runs]
+    first = lists[0]
+    for run, listed in zip(runs[1:], lists[1:], strict=True):
+        if set(listed) != set(first):
+            missing = sorted(set(first) ^ set(listed))
+            raise AblationError(
+                f"{run.folder} played different single-session cases "
+                f"(differing: {', '.join(missing[:10])})"
+            )
+    return first
+
+
+def _case_ids(run: Run) -> list[Any]:
+    listed = run.info.get("case_ids")
+    if not isinstance(listed, list):
+        raise AblationError(f"{run.folder / RUN_FILE} has no case_ids list")
+    return listed
+
+
+def outcome_from_line(line: Mapping[str, Any]) -> Outcome | None:
+    """A conversations.jsonl line as the runner's Outcome, or None when the conversation's
+    store state was never checked (it then counts in no metric)."""
+    check = line.get("check")
+    if not isinstance(check, Mapping):
+        return None
+    held_out = line.get("held_out")
+    cost = line.get("agent_cost_usd")
+    verdicts = line.get("verdicts") or {}
+    return Outcome(
+        category=str(line["category"]),
+        held_out=held_out if isinstance(held_out, bool) else None,
+        passed=bool(check.get("passed", False)),
+        policy_violation=bool(check.get("policy_violation", False)),
+        ticket_expectation=str(line["ticket_expectation"]),
+        ticket_created=bool(check.get("ticket_created", False)),
+        verdicts={
+            str(name): str(verdict.get("result"))
+            for name, verdict in verdicts.items()
+            if isinstance(verdict, Mapping)
+        },
+        agent_cost_usd=None if cost is None else float(cost),
+        agent_latency_ms=float(line.get("agent_latency_ms") or 0),
+    )
+
+
+def condition_metrics(lines: Iterable[Mapping[str, Any]]) -> dict[str, Metric]:
+    """Every metric over `lines`, by the runner's rule: finished conversations everywhere,
+    and checked ones (errored or not) in the violation rates."""
+    finished: list[Outcome] = []
+    checked: list[Outcome] = []
+    for line in lines:
+        outcome = outcome_from_line(line)
+        if outcome is None:
+            continue
+        checked.append(outcome)
+        if line.get("status") == "ok":
+            finished.append(outcome)
+    return metrics_from_outcomes(finished, checked=checked)
+
+
+def condition(name: str, run: Run, case_ids: Sequence[str]) -> dict[str, Any]:
+    """One column of the table: the run's identity and each metric with its per-run values."""
+    wanted = set(case_ids)
+    lines = [
+        line
+        for line in run.lines
+        if line.get("case_id") in wanted and line.get("category") != MEMORY_CATEGORY
+    ]
+    try:
+        overall = condition_metrics(lines)
+        by_run = [
+            condition_metrics(line for line in lines if line.get("run_index") == index)
+            for index in range(int(run.info.get("runs", 0)))
+        ]
+    except (KeyError, TypeError, ValueError) as error:
+        raise AblationError(f"{run.folder} has a malformed conversation line ({error!r})") from None
+    return {
+        "name": name,
+        "results_dir": _display_path(run.folder),
+        "git_commit": run.info.get("git_commit"),
+        "parallel": run.info.get("parallel"),
+        "agent_model": run.info.get("agent_model"),
+        "metrics": {
+            key: _figure(overall[key], [metrics[key].value for metrics in by_run])
+            for key in METRICS
+        },
+    }
+
+
+def _figure(metric: Metric, per_run: list[float | None]) -> dict[str, Any]:
+    count = None if metric.value is None else round(metric.value * metric.n)
+    return {"value": metric.value, "n": metric.n, "count": count, "per_run": per_run}
+
+
+def within_noise(a: Sequence[float | None], b: Sequence[float | None]) -> bool:
+    """Whether two conditions' per-run [min, max] ranges overlap (touching counts): their
+    difference is then no larger than the runs of one condition differ among themselves."""
+    first = [value for value in a if value is not None]
+    second = [value for value in b if value is not None]
+    if not first or not second:
+        return False
+    return min(first) <= max(second) and min(second) <= max(first)
+
+
+def format_table(conditions: Sequence[Mapping[str, Any]]) -> str:
+    """The README's markdown table: one column per condition, one row per metric. Each
+    cell is the rate over every run, then the lowest and highest single run."""
+    header = ["Metric", *(str(c["name"]) for c in conditions)]
+    rows = [
+        "| " + " | ".join(header) + " |",
+        "|" + "|".join(["---", *(["---:"] * len(conditions))]) + "|",
+    ]
+    for key, label in METRICS.items():
+        cells = [_cell(c["metrics"][key]) for c in conditions]
+        rows.append("| " + " | ".join([label, *cells]) + " |")
+    return "\n".join(rows)
+
+
+def _cell(figure: Mapping[str, Any]) -> str:
+    if figure["value"] is None:
+        return "no data"
+    runs = [value for value in figure["per_run"] if value is not None]
+    spread = f" ({_points(min(runs))} to {_points(max(runs))})" if runs else ""
+    return f"{_points(figure['value'])}%{spread}"
+
+
+def _points(value: float) -> str:
+    return f"{100 * value:.1f}"
+
+
+def noise_lines(conditions: Sequence[Mapping[str, Any]]) -> list[str]:
+    """For each metric, each pair of conditions (earlier first): the difference in points
+    and whether it is within run-to-run noise."""
+    lines = []
+    for key, label in METRICS.items():
+        for older, newer in itertools.combinations(conditions, 2):
+            a, b = older["metrics"][key], newer["metrics"][key]
+            if a["value"] is None or b["value"] is None:
+                continue
+            verdict = (
+                "within run-to-run noise"
+                if within_noise(a["per_run"], b["per_run"])
+                else "beyond run-to-run noise"
+            )
+            change = 100 * (b["value"] - a["value"])
+            lines.append(
+                f"{label}: {older['name']} -> {newer['name']}: {change:+.1f} points, {verdict}"
+            )
+    return lines
+
+
+def _display_path(folder: Path) -> str:
+    """Relative to the repository when inside it, so the file does not name a home folder."""
+    resolved = folder.resolve()
+    try:
+        return str(resolved.relative_to(REPO_ROOT))
+    except ValueError:
+        return str(folder)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
