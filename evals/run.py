@@ -515,7 +515,7 @@ def _run(
     baseline: dict[str, Any] | None,
 ) -> int:
     agent_api = make_agent_api(settings.agent_api_url)
-    store_api = make_store_api(settings.backend_url)
+    store_api = make_store_api(settings.backend_url, settings.store_service_token)
     for name, url, check in (
         ("agent API", settings.agent_api_url, agent_api.health),
         ("store", settings.backend_url, store_api.health),

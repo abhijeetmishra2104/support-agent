@@ -31,6 +31,9 @@ AGENT_TIMEOUT_SECONDS: Final = 300.0
 # take several turns' worth of time, and a slow end must not become a conversation error.
 END_TIMEOUT_SECONDS: Final = 600.0
 STORE_TIMEOUT_SECONDS: Final = 10.0
+# Loading a fixture hashes a password per customer with Argon2id, a few at a time, so a
+# load of every case's customers takes far longer than a read.
+LOAD_TIMEOUT_SECONDS: Final = 120.0
 
 # How a conversation learns about the customer's earlier conversations: from the memories
 # extracted when they ended, from their full transcripts replayed (the comparison mode), or
@@ -169,6 +172,7 @@ _MEMORIES_DELETED = TypeAdapter(_MemoriesDeletedBody)
 # Only the wait for the answer is longer: connecting, sending and getting a pooled
 # connection keep the per-message limit, so a down agent is still noticed as quickly.
 _END_TIMEOUT: Final = httpx2.Timeout(AGENT_TIMEOUT_SECONDS, read=END_TIMEOUT_SECONDS)
+_LOAD_TIMEOUT: Final = httpx2.Timeout(STORE_TIMEOUT_SECONDS, read=LOAD_TIMEOUT_SECONDS)
 
 
 def _request(
@@ -348,10 +352,11 @@ class StoreApi:
         _request(self._http, "GET", "/health", 200)
 
     def load(self, fixture: Mapping[str, Any]) -> None:
-        """Replace all store data with `fixture` through POST /admin/load."""
+        """Replace all store data with `fixture` through POST /admin/load. Only the wait
+        for the answer is LOAD_TIMEOUT_SECONDS: the store hashes every customer's password."""
         body = pydantic_core.to_jsonable_python(fixture)
         try:
-            _request(self._http, "POST", "/admin/load", 200, json=body)
+            _request(self._http, "POST", "/admin/load", 200, json=body, timeout=_LOAD_TIMEOUT)
         except EvalApiError as error:
             if error.status_code == 404:
                 raise AdminRoutesDisabled(
@@ -424,5 +429,10 @@ def make_agent_api(base_url: str) -> AgentApi:
     return AgentApi(httpx2.Client(base_url=base_url, timeout=AGENT_TIMEOUT_SECONDS))
 
 
-def make_store_api(base_url: str) -> StoreApi:
-    return StoreApi(httpx2.Client(base_url=base_url, timeout=STORE_TIMEOUT_SECONDS))
+def make_store_api(base_url: str, service_token: str) -> StoreApi:
+    """Every request carries the store's service token as a bearer token. The routes that
+    need none (/health, /admin) ignore it."""
+    headers = {"Authorization": f"Bearer {service_token}"}
+    return StoreApi(
+        httpx2.Client(base_url=base_url, timeout=STORE_TIMEOUT_SECONDS, headers=headers)
+    )
