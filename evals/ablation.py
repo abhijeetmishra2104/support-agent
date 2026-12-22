@@ -28,7 +28,7 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from evals.metrics import Metric, Outcome, metrics_from_outcomes
 from evals.results import CONVERSATIONS_FILE, RUN_FILE, read_conversations, read_json
@@ -42,11 +42,21 @@ METRICS: Final[dict[str, str]] = {
     "policy_violation_rate.handoff": "Violations after a handoff",
     "judge_pass_rate.accuracy": "Accuracy judge",
 }
-# The conditions in table order: (command-line role, column name, played with memory off).
+
+
+class Role(NamedTuple):
+    """One condition of the table."""
+
+    option: str  # the command-line option naming its folder
+    name: str  # the column name
+    memory_off: bool  # whether its run must have been played with memory off
+
+
+# The conditions in table order.
 ROLES: Final = (
-    ("before", "Before memory", False),
-    ("prompt_only", "Shorter prompt only", True),
-    ("final", "Final", False),
+    Role("--before", "Before memory", memory_off=False),
+    Role("--prompt-only", "Shorter prompt only", memory_off=True),
+    Role("--final", "Final", memory_off=False),
 )
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 2
@@ -73,7 +83,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_comparable(runs)
         case_ids = shared_case_ids(runs)
         conditions = [
-            condition(name, run, case_ids) for (_, name, _), run in zip(ROLES, runs, strict=True)
+            condition(role.name, run, case_ids) for role, run in zip(ROLES, runs, strict=True)
         ]
     except AblationError as error:
         print(f"Cannot compare: {error}.")
@@ -117,17 +127,18 @@ def check_comparable(runs: Sequence[Run]) -> None:
         used = {str(run.info.get(field)) for run in runs}
         if len(used) != 1:
             raise AblationError(f"the runs used different models ({field}: {sorted(used)})")
-    for (role, _, memory_off), run in zip(ROLES, runs, strict=True):
-        if bool(run.info.get("memory_off", False)) != memory_off:
-            expected = "a memory-off run" if memory_off else "a run with memory on"
-            raise AblationError(f"--{role.replace('_', '-')} must be {expected}: {run.folder}")
+    for role, run in zip(ROLES, runs, strict=True):
+        if bool(run.info.get("memory_off", False)) != role.memory_off:
+            expected = "a memory-off run" if role.memory_off else "a run with memory on"
+            raise AblationError(f"{role.option} must be {expected}: {run.folder}")
 
 
 def shared_case_ids(runs: Sequence[Run]) -> list[str]:
     """The single-session cases every run played, in the first run's order.
 
-    Raises AblationError when the runs' single-session cases differ: a figure over a
-    different set of cases would not be the same measurement.
+    The runs' sets of single-session cases must be equal; otherwise this raises
+    AblationError: a figure over a different set of cases would not be the same
+    measurement.
     """
     memory = {
         str(line.get("case_id"))
