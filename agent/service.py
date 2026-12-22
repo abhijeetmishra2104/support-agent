@@ -280,8 +280,14 @@ class AgentService:
         return Account(id=account.id, name=account.name, role=account.role)
 
     def list_orders(self, customer_id: int) -> list[OrderSummaryView]:
-        """The customer's orders, as the store lists them. Raises StoreUnavailable."""
-        return self.store.list_orders(customer_id)
+        """The customer's orders, as the store lists them. Raises CustomerNotFound when the
+        store no longer has the customer (a session outlives a reseed), or StoreUnavailable.
+        """
+        try:
+            return self.store.list_orders(customer_id)
+        except StoreNotFound:
+            # The same answer as another customer's id, so neither case shows through.
+            raise CustomerNotFound() from None
 
     # The human console. Its routes check for a staff session before calling these; the
     # store's ticket JSON is passed through as it is.
