@@ -23,6 +23,7 @@ from agent.config import AgentSettings
 from agent.db import make_engine, make_sessionmaker
 from agent.service import AgentService
 from tests.agent_fakes import FAKE_MODEL, FakeStore, ScriptedModel, default_store, store_client
+from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 LOCAL = "http://localhost"
@@ -71,9 +72,10 @@ def api(engine: Engine) -> Api:
 @pytest.fixture
 def client(api: Api) -> Iterator[TestClient]:
     # Server errors become 500 responses, so a request that slips past a guard fails the
-    # assertion on its status instead of raising inside the test.
+    # assertion on its status instead of raising inside the test. Signed in (feature 12), so
+    # a body that passes the guards reaches validation rather than the session check.
     with TestClient(api.app, base_url=LOCAL, raise_server_exceptions=False) as client:
-        yield client
+        yield signed_in_as(client, 1)
 
 
 # Host check: a page on another site cannot reach the API through DNS rebinding.
@@ -87,9 +89,7 @@ def test_foreign_host_header_is_rejected(client: TestClient) -> None:
 
 
 def test_foreign_host_cannot_start_a_conversation(client: TestClient, api: Api) -> None:
-    response = client.post(
-        "/conversations", json={"customer_id": 1}, headers={"host": "evil.example"}
-    )
+    response = client.post("/conversations", json={}, headers={"host": "evil.example"})
 
     assert response.status_code == 400
     assert api.store.requests == []
@@ -168,13 +168,13 @@ def test_health_answers_while_the_thread_pool_is_full(api: Api) -> None:
 def _padded_customer_body(size: int) -> bytes:
     """A valid conversation request padded with JSON whitespace to exactly `size` bytes, so
     only its size can make it fail."""
-    start, end = b'{"customer_id": 1', b"}"
+    start, end = b"{", b"}"
     return start + b" " * (size - len(start) - len(end)) + end
 
 
 def _extra_field_body(size: int) -> bytes:
     """A body of exactly `size` bytes that validation refuses (an unknown field)."""
-    start, end = b'{"customer_id": 1, "pad": "', b'"}'
+    start, end = b'{"pad": "', b'"}'
     return start + b"x" * (size - len(start) - len(end)) + end
 
 

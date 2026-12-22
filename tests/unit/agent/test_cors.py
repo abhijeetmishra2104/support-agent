@@ -167,7 +167,7 @@ def _methods(response: httpx2.Response) -> set[str]:
 
 
 def _padded_customer_body(size: int) -> bytes:
-    start, end = b'{"customer_id": 1', b"}"
+    start, end = b"{", b"}"
     return start + b" " * (size - len(start) - len(end)) + end
 
 

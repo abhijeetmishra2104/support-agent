@@ -21,6 +21,7 @@ from agent.config import AgentSettings
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService
 from tests.agent_fakes import FAKE_MODEL
+from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 LOCAL = "http://localhost"
@@ -42,7 +43,7 @@ class SpyService:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(self, conversation_id: int, text: str, **_: Any) -> Iterator[TurnEvent]:
         self.calls.append(("send_message", conversation_id))
         return iter([ReplyEvent(text=REPLY, outcome="answered")])
 
@@ -70,8 +71,9 @@ def _client(spy: SpyService, web_origin: str | None = WEB_ORIGIN) -> TestClient:
     )
     app = create_app(settings, service=cast(AgentService, spy))
     # Server errors become 500 responses, so a request that slips past the check fails the
-    # assertion on its status instead of raising inside the test.
-    return TestClient(app, base_url=LOCAL, raise_server_exceptions=False)
+    # assertion on its status instead of raising inside the test. Signed in as customer 1
+    # (feature 12), so an allowed request reaches the spy.
+    return signed_in_as(TestClient(app, base_url=LOCAL, raise_server_exceptions=False), 1)
 
 
 @pytest.fixture
