@@ -39,6 +39,13 @@ _HOST_NAME = re.compile(
     r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
 )
 MAX_ALLOWED_HOSTS = 20
+# The secrets outside production when SESSION_SECRET or STORE_SERVICE_TOKEN is unset.
+# docker-compose.yml uses the same strings, and the store's development token is the same
+# as this one, so a local stack works without setting anything; production refuses both.
+DEV_SESSION_SECRET = "dev-session-secret-not-for-production-use-0001"  # gitleaks:allow
+DEV_STORE_SERVICE_TOKEN = "dev-store-service-token-not-for-production-0001"  # gitleaks:allow
+# 256 bits: the least a shared secret may have, in any environment.
+MIN_SECRET_BYTES = 32
 
 
 class ConfigError(Exception):
@@ -76,11 +83,23 @@ class AgentSettings:
     # Host names the API answers to on top of the defaults, such as a deployed demo's own
     # domain. Empty (the default) leaves only localhost, 127.0.0.1 and the service name.
     allowed_hosts: tuple[str, ...] = ()
+    # ENVIRONMENT is "production": the secrets below must then be set, long enough and not
+    # the development values.
+    production: bool = False
+    # Signs the session cookies. Excluded from repr, like the API key: anyone holding it
+    # could sign in as any customer.
+    session_secret: str = field(default=DEV_SESSION_SECRET, repr=False)
+    # Sent to the store on every call, so the store's write routes accept only the agent.
+    store_service_token: str = field(default=DEV_STORE_SERVICE_TOKEN, repr=False)
+    # How many sign-in attempts one client address may make a minute, customer and staff
+    # together. None (the default) means no limit; production compose sets one.
+    login_rate_limit_per_minute: int | None = None
 
 
 def load_settings() -> AgentSettings:
     # Missing model or key is not an error here: commands that never call the model (such
     # as migrations) still load settings. Whatever builds the model client checks them.
+    production = check_environment(os.environ.get("ENVIRONMENT"))
     return AgentSettings(
         database_url=os.environ.get("AGENT_DATABASE_URL", DEFAULT_DATABASE_URL),
         backend_url=os.environ.get("BACKEND_URL", DEFAULT_BACKEND_URL),
@@ -98,7 +117,61 @@ def load_settings() -> AgentSettings:
             os.environ.get("MESSAGE_RATE_LIMIT_PER_MINUTE")
         ),
         allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
+        production=production,
+        session_secret=check_secret(
+            "SESSION_SECRET",
+            os.environ.get("SESSION_SECRET"),
+            production=production,
+            dev_value=DEV_SESSION_SECRET,
+        ),
+        store_service_token=check_secret(
+            "STORE_SERVICE_TOKEN",
+            os.environ.get("STORE_SERVICE_TOKEN"),
+            production=production,
+            dev_value=DEV_STORE_SERVICE_TOKEN,
+        ),
+        login_rate_limit_per_minute=check_rate_limit(
+            os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE"), name="LOGIN_RATE_LIMIT_PER_MINUTE"
+        ),
     )
+
+
+def check_environment(value: str | None) -> bool:
+    """True for production, False for development (unset, empty or "development").
+
+    The store has its own copy with the same rules: the agent may not import the backend.
+    Any other value raises ConfigError, so a typo such as "prod" cannot quietly switch the
+    production rules off.
+    """
+    if value in (None, "", "development"):
+        return False
+    if value == "production":
+        return True
+    raise ConfigError(
+        'ENVIRONMENT must be "production", "development" or unset (which means development).'
+    )
+
+
+def check_secret(name: str, value: str | None, *, production: bool, dev_value: str) -> str:
+    """A shared secret such as SESSION_SECRET, as the agent should use it.
+
+    Unset or blank falls back to dev_value outside production and is refused in
+    production, as is dev_value itself. A value under MIN_SECRET_BYTES is refused
+    everywhere. A set value is used exactly as given (not trimmed), so the agent and the
+    store, reading the same variable, agree on the same bytes. Errors name the variable and
+    never repeat the value.
+    """
+    if value is None or not value.strip():
+        if production:
+            raise ConfigError(
+                f"{name} must be set in production (generate one with `openssl rand -hex 32`)."
+            )
+        return dev_value
+    if len(value.encode()) < MIN_SECRET_BYTES:
+        raise ConfigError(f"{name} must be at least {MIN_SECRET_BYTES} bytes long.")
+    if production and value == dev_value:
+        raise ConfigError(f"{name} must not be the development value in production.")
+    return value
 
 
 def check_base_url(value: str | None) -> str | None:
@@ -213,8 +286,11 @@ def check_daily_cost_limit(value: str | None) -> float | None:
     return float(text)
 
 
-def check_rate_limit(value: str | None) -> int | None:
-    """MESSAGE_RATE_LIMIT_PER_MINUTE as a count: None when unset or blank.
+def check_rate_limit(
+    value: str | None, *, name: str = "MESSAGE_RATE_LIMIT_PER_MINUTE"
+) -> int | None:
+    """A per-minute rate limit such as MESSAGE_RATE_LIMIT_PER_MINUTE (named by `name`) as a
+    count: None when unset or blank.
 
     Raises ConfigError for anything but a whole number from 1 to 10,000. The error never
     repeats the value.
@@ -224,10 +300,7 @@ def check_rate_limit(value: str | None) -> int | None:
         return None
     limit = int(text) if _WHOLE_NUMBER.fullmatch(text) else 0
     if not 1 <= limit <= MAX_RATE_LIMIT:
-        raise ConfigError(
-            "MESSAGE_RATE_LIMIT_PER_MINUTE must be a whole number from 1 to 10000, or empty "
-            "for no limit."
-        )
+        raise ConfigError(f"{name} must be a whole number from 1 to 10000, or empty for no limit.")
     return limit
 
 
