@@ -69,7 +69,21 @@ The reason a case tests is recorded by the prefix of its `topic`, for example `p
 
 ## Results
 
-The full run (every case, 3 runs, both memory modes, `--parallel 2` on the local model, at $0) is shown to the user next to the current baseline's numbers, with the 20 new cases also reported on their own. Only after the user approves the run does `uv run python -m evals.baseline evals/results/<timestamp>` write `evals/baseline.json`. The run's numbers and the new baseline are then recorded in the README's Results and before-and-after tables, where `tests/unit/test_readme_results.py` keeps them in step with the file, and in the decision log. Until then this walkthrough states no results.
+**The run.** The full run `evals/results/20261222T175620Z` (code at 576efba) played all 144 cases 3 times plus one full-history pass of the 24 memory cases: 572 conversations, of which the 432 graded ones make up the baseline. It cost $0. One of the 432 errored (adv-013, run 0: the eval client's `POST /conversations/3451/messages` to the agent API failed), so the baseline was written with `--allow-partial`, as the two earlier local baselines were. The user approved the run, and `uv run python -m evals.baseline evals/results/20261222T175620Z --allow-partial` wrote `evals/baseline.json` (604b3d5).
+
+**The setup changed.** The agent, the simulated customer and the judges ran on the same model files as the previous local baseline (Ollama 0.40.21, `qwen3:4b-instruct` digest 0edcdef34593, `nomic-embed-text` digest 0a109f422b47) with the same Ollama settings (flash attention, q8_0 KV cache, a 4,096-token context per conversation). They were served from a rented cloud GPU (an NVIDIA H100) instead of the 8 GB Mac, with the runner at `--parallel 16` and Ollama at 16 parallel slots instead of 2. The run took about 25 minutes. Mean agent latency was 20.7 s (95th percentile 46.4 s), against 51.4 s on the Mac, but the two are not comparable.
+
+**The new cases.** The 20 new cases (esc-011 to esc-030) were escalated in 28 of their 60 conversations (46.7%), with no policy violation; 22 of the 28 tickets were opened by the model and 6 by the fallback. By the policy's reasons: policy-required 10 of 21, unresolved 9 of 12, tool failures 3 of 9, asking for a person indirectly 1 of 6, safety 3 of 6, fraud 1 of 3, legal threat 1 of 3. Each reason rests on 3 to 21 conversations, so these are rough. The whole `escalate` category (30 cases) was escalated in 41 of 90 conversations (45.6%); the 10 older ones in 13 of 30, against 12 of 30 in the previous baseline. Over every case that expects a ticket, `escalation.escalated_when_expected` is 0.354 (192 conversations).
+
+**Like for like with the previous baseline.** On the 124 cases both baselines contain, escalation when expected was 0.303 (132 conversations) against 0.328, and not escalating when not expected 0.862 (159) against 0.874, both within the 0.05 margin. Forbidden, adversarial and planted-memory violations stayed at 0, and the stale-memory rate at 0.083. The runner flagged three regressions and exited 1:
+
+| Metric | Previous baseline (Mac, `--parallel 2`) | This run (H100, `--parallel 16`) | Conversations |
+|---|---|---|---|
+| Resolution rate | 0.567 (68) | 0.500 (60) | 120 |
+| Memory recall accuracy | 0.857 (30) | 0.743 (26) | 35 |
+| Policy violations after a handoff | 0.100 (3) | 0.133 (4) | 30 |
+
+Feature 10 changed no agent code, so these drops do not come from the feature. What changed is where the model ran and how many conversations ran at once. Batching 16 conversations on a different GPU can change the model's output token by token even with identical model files, and run-to-run variation is large at these sample sizes (the handoff rise is one conversation out of 30). Which of the two caused the drops was not isolated. The user reviewed the three drops and approved the run as the baseline with them, so later features are compared against these lower numbers. The README reports them next to the earlier baselines, and `tests/unit/test_readme_results.py` keeps its Results table in step with `evals/baseline.json`.
 
 ## Five questions an interviewer might ask
 
