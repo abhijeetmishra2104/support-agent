@@ -1,10 +1,11 @@
 """The store API lets the web UI's origin, and only that origin, call it from a browser
-(feature 07).
+(feature 07), and since feature 12 only to read.
 
-The console reads tickets and posts replies and closes from the browser, and the chat view
-reads the customer list and orders. The origin comes from WEB_ORIGIN; with it unset there is
-no CORS at all. With it set, one exact origin may use GET and POST, without credentials and
-never as a wildcard. The store has no DELETE route, so DELETE is not allowed.
+Since feature 12 the browser calls the store for /health alone: everything a customer
+could misuse goes through the agent, and the store's other routes need the agent's
+service token, which a browser never has. So CORS allows GET only, from one exact origin,
+without credentials and never as a wildcard. The origin comes from WEB_ORIGIN; with it
+unset there is no CORS at all.
 
 The store also refuses a Host header it does not know, even from the web origin: a page
 on another domain whose name is re-pointed at 127.0.0.1 (DNS rebinding) would otherwise be
@@ -24,7 +25,12 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings, load_settings
 from backend.main import create_app
-from tests.conftest import STORE_TEST_URL, UNREACHABLE_DATABASE_URL
+from tests.conftest import (
+    STORE_TEST_SERVICE_TOKEN,
+    STORE_TEST_URL,
+    UNREACHABLE_DATABASE_URL,
+    store_auth_headers,
+)
 from tests.unit.web_origin_cases import (
     ACCEPTED_ORIGINS,
     BLANK_ORIGINS,
@@ -90,7 +96,10 @@ def test_check_web_origin_never_echoes_the_refused_value() -> None:
 
 def _app(web_origin: str | None = WEB_ORIGIN) -> FastAPI:
     settings = Settings(
-        database_url=UNREACHABLE_DATABASE_URL, enable_admin_routes=False, web_origin=web_origin
+        database_url=UNREACHABLE_DATABASE_URL,
+        enable_admin_routes=False,
+        web_origin=web_origin,
+        service_token=STORE_TEST_SERVICE_TOKEN,
     )
     return create_app(settings)
 
@@ -126,41 +135,41 @@ def _methods(response: httpx2.Response) -> set[str]:
     return {m.strip().upper() for m in response.headers.get(ACAM, "").split(",") if m.strip()}
 
 
-@pytest.mark.parametrize(
-    ("path", "method"),
-    [
-        ("/customers", "GET"),
-        ("/customers/1/orders", "GET"),
-        ("/tickets", "GET"),
-        ("/tickets/1", "GET"),
-        ("/tickets/1/replies", "POST"),
-        ("/tickets/1/close", "POST"),
-    ],
-)
-def test_preflight_from_the_web_origin_is_allowed(
-    client: TestClient, path: str, method: str
-) -> None:
-    response = _preflight(client, path, method, headers="content-type")
+def test_a_get_preflight_from_the_web_origin_is_allowed(client: TestClient) -> None:
+    response = _preflight(client, "/health", "GET")
 
     assert response.status_code == 200
     assert response.headers[ACAO] == WEB_ORIGIN
-    assert method in _methods(response)
+    assert _methods(response) == {"GET"}
 
 
-@pytest.mark.parametrize("method", ["DELETE", "PUT", "PATCH"])
-def test_preflight_for_a_method_the_web_ui_does_not_use_is_refused(
-    client: TestClient, method: str
+@pytest.mark.parametrize("method", ["POST", "DELETE", "PUT", "PATCH"])
+@pytest.mark.parametrize("path", ["/health", "/tickets/1/replies", "/orders/1/refunds"])
+def test_a_preflight_for_any_write_method_is_refused(
+    client: TestClient, path: str, method: str
 ) -> None:
-    response = _preflight(client, "/tickets/1", method)
+    # The console's replies and closes go through the agent since feature 12, so no page
+    # may write to the store from a browser at all.
+    response = _preflight(client, path, method, headers="content-type")
 
     assert response.status_code != 200
     assert method not in _methods(response)
 
 
 def test_preflight_asking_for_an_authorization_header_is_refused(client: TestClient) -> None:
-    response = _preflight(client, "/tickets/1/replies", "POST", headers="authorization")
+    # A page cannot send the service token from a browser, even one it somehow learnt.
+    response = _preflight(client, "/health", "GET", headers="authorization")
 
     assert response.status_code != 200
+
+
+def test_a_store_read_from_the_web_origin_without_the_token_is_refused(
+    client: TestClient,
+) -> None:
+    # The browser no longer reads customers, orders or tickets from the store directly.
+    response = client.get("/customers", headers={"origin": WEB_ORIGIN})
+
+    assert response.status_code == 401
 
 
 def test_a_simple_request_from_the_web_origin_gets_the_origin_back(client: TestClient) -> None:
@@ -209,7 +218,7 @@ def test_without_a_web_origin_no_request_gets_cors_headers(
 def test_credentials_are_never_allowed_and_the_origin_is_never_a_wildcard(
     client: TestClient,
 ) -> None:
-    preflight = _preflight(client, "/tickets/1/replies", "POST", headers="content-type")
+    preflight = _preflight(client, "/health", "GET")
     simple = client.get("/health", headers={"origin": WEB_ORIGIN})
 
     for response in (preflight, simple):
@@ -218,9 +227,9 @@ def test_credentials_are_never_allowed_and_the_origin_is_never_a_wildcard(
 
 
 def test_an_error_response_still_carries_the_allow_origin(client: TestClient) -> None:
-    # Unknown route: answered without the database, as an error the console must be able
-    # to read rather than a CORS failure.
-    response = client.get("/no-such-route", headers={"origin": WEB_ORIGIN})
+    # Unknown route: answered without the database, as an error a page must be able to
+    # read rather than a CORS failure. With the token, so the route lookup is reached.
+    response = client.get("/no-such-route", headers={"origin": WEB_ORIGIN, **store_auth_headers()})
 
     assert response.status_code == 404
     assert response.headers[ACAO] == WEB_ORIGIN
@@ -229,12 +238,15 @@ def test_an_error_response_still_carries_the_allow_origin(client: TestClient) ->
 def test_cors_works_alongside_the_admin_routes(unreachable_database_url: str) -> None:
     # With admin routes on, WriteFaults is added too; CORS must still be outermost.
     settings = Settings(
-        database_url=unreachable_database_url, enable_admin_routes=True, web_origin=WEB_ORIGIN
+        database_url=unreachable_database_url,
+        enable_admin_routes=True,
+        web_origin=WEB_ORIGIN,
+        service_token=STORE_TEST_SERVICE_TOKEN,
     )
     with TestClient(
         create_app(settings), base_url=STORE_TEST_URL, raise_server_exceptions=False
     ) as client:
-        preflight = _preflight(client, "/tickets/1/replies", "POST", headers="content-type")
+        preflight = _preflight(client, "/health", "GET")
         simple = client.get("/health", headers={"origin": WEB_ORIGIN})
 
     assert preflight.status_code == 200
@@ -247,6 +259,7 @@ def test_an_app_built_from_the_environment_allows_the_web_origin(
 ) -> None:
     monkeypatch.setenv("STORE_DATABASE_URL", unreachable_database_url)
     monkeypatch.setenv("WEB_ORIGIN", WEB_ORIGIN)
+    monkeypatch.delenv("ENVIRONMENT", raising=False)
 
     with TestClient(create_app(), base_url=STORE_TEST_URL) as client:
         response = client.get("/health", headers={"origin": WEB_ORIGIN})
