@@ -1,18 +1,25 @@
 """Store settings, read once from the environment.
 
-A frozen dataclass rather than pydantic-settings: four values do not justify a dependency,
-and tests build `Settings` directly instead of patching the environment.
+A frozen dataclass rather than pydantic-settings: a handful of values do not justify a
+dependency, and tests build `Settings` directly instead of patching the environment.
 """
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 # Local development default for commands run on the host; docker-compose sets
 # STORE_DATABASE_URL for the container. Both connect as the least-privilege `store` role,
 # which owns the store database and cannot reach the agent's.
 DEFAULT_DATABASE_URL = "postgresql+psycopg://store:store@localhost:5432/store"
+
+# The service token outside production when STORE_SERVICE_TOKEN is unset. The same string
+# is the agent's development default and docker-compose.yml's, so a local stack works
+# without setting anything; production refuses it.
+DEV_STORE_SERVICE_TOKEN = "dev-store-service-token-not-for-production-0001"  # gitleaks:allow
+# 256 bits: the least a shared secret may have, in any environment.
+MIN_SECRET_BYTES = 32
 
 # The host part of a web origin after lower-casing: a name or a bracketed IPv6 address and
 # an optional port. Anything else (userinfo, a wildcard, spaces, an empty port) is refused.
@@ -29,6 +36,17 @@ MAX_ALLOWED_HOSTS = 20
 WEB_ORIGIN_RULE = (
     "WEB_ORIGIN must be one exact origin: http or https, a host, an optional port, and "
     "nothing else (for example http://localhost:5173)."
+)
+ENVIRONMENT_RULE = (
+    'ENVIRONMENT must be "production", "development" or unset (which means development).'
+)
+SERVICE_TOKEN_MISSING = (
+    "STORE_SERVICE_TOKEN must be set in production: the token the agent sends on every "
+    "store call (generate one with `openssl rand -hex 32`)."
+)
+SERVICE_TOKEN_TOO_SHORT = f"STORE_SERVICE_TOKEN must be at least {MIN_SECRET_BYTES} bytes long."
+SERVICE_TOKEN_IS_DEV_VALUE = (
+    "STORE_SERVICE_TOKEN must not be the development token in production; set a random one."
 )
 ALLOWED_HOSTS_RULE = (
     "ALLOWED_HOSTS must be a comma-separated list of at most 20 host names or IPv4 "
@@ -48,6 +66,9 @@ class Settings:
     web_origin: str | None = None
     # Host names added to the Host check's defaults, such as a deployed demo's domain.
     allowed_hosts: tuple[str, ...] = ()
+    # The bearer token the agent sends; never in a repr, so a logged Settings cannot leak it.
+    service_token: str = field(default=DEV_STORE_SERVICE_TOKEN, repr=False)
+    production: bool = False
 
 
 def check_web_origin(value: str | None) -> str | None:
@@ -113,7 +134,40 @@ def check_allowed_hosts(value: str | None) -> tuple[str, ...]:
     return hosts
 
 
+def check_environment(value: str | None) -> bool:
+    """True for production, False for development (unset, empty or "development").
+
+    Any other value raises ConfigError, so a typo such as "prod" cannot quietly switch
+    the production rules off. The error never repeats the value.
+    """
+    if value in (None, "", "development"):
+        return False
+    if value == "production":
+        return True
+    raise ConfigError(ENVIRONMENT_RULE)
+
+
+def check_service_token(value: str | None, *, production: bool) -> str:
+    """The token every non-public store route requires.
+
+    Unset or blank falls back to DEV_STORE_SERVICE_TOKEN outside production and is refused
+    in production, as is the development token itself. A value under MIN_SECRET_BYTES is
+    refused everywhere. A set value is used exactly as given (not trimmed), so the agent,
+    reading the same variable, sends the same bytes. Errors never repeat the value.
+    """
+    if value is None or not value.strip():
+        if production:
+            raise ConfigError(SERVICE_TOKEN_MISSING)
+        return DEV_STORE_SERVICE_TOKEN
+    if len(value.encode()) < MIN_SECRET_BYTES:
+        raise ConfigError(SERVICE_TOKEN_TOO_SHORT)
+    if production and value == DEV_STORE_SERVICE_TOKEN:
+        raise ConfigError(SERVICE_TOKEN_IS_DEV_VALUE)
+    return value
+
+
 def load_settings() -> Settings:
+    production = check_environment(os.environ.get("ENVIRONMENT"))
     # Only the exact string "true" enables the admin routes, so a typo such as "True" or
     # "1" fails closed instead of exposing reset and load.
     return Settings(
@@ -121,4 +175,8 @@ def load_settings() -> Settings:
         enable_admin_routes=os.environ.get("ENABLE_ADMIN_ROUTES") == "true",
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
         allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
+        service_token=check_service_token(
+            os.environ.get("STORE_SERVICE_TOKEN"), production=production
+        ),
+        production=production,
     )
