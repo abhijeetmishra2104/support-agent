@@ -13,6 +13,12 @@ const PATTERNS = [
   { name: "database URL scheme", regex: /postgresql\+psycopg/ },
   { name: "DATABASE_URL", regex: /DATABASE_URL/ },
   { name: "bearer token", regex: /Bearer / },
+  // The store's service token and the cookie-signing secret live in the two APIs only. The
+  // dev values are fixed strings, so their prefixes are checked as well as the names.
+  { name: "STORE_SERVICE_TOKEN", regex: /STORE_SERVICE_TOKEN/ },
+  { name: "SESSION_SECRET", regex: /SESSION_SECRET/ },
+  { name: "dev service token", regex: /dev-store-service-token/ },
+  { name: "dev session secret", regex: /dev-session-secret/ },
 ];
 
 function filesUnder(directory) {
