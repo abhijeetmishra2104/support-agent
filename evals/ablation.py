@@ -19,10 +19,11 @@ The script refuses (exit 2, nothing written) folders whose agent or judge models
 whose single-session cases differ, or whose memory-off flags do not match their role
 (memory off for --prompt-only, on for the other two). It also refuses any folder that is
 not a finished run fit to stand for its condition: fewer than two runs or a line without
-its run_index (the noise claim needs per-run values), a line that is not a JSON object, a
-summary.json missing or marking the run as stopped early or refused its eval mode, a
-run.json with no finished_at, or more than the runner's default error margin (0.05) of its
-conversations errored, whatever margin the run itself was made with.
+its run_index (the noise claim needs per-run values), a line that is not a JSON object or
+whose case_id, check or verdicts has the wrong type, a summary.json missing or marking
+the run as stopped early or refused its eval mode, a run.json with no finished_at, or more
+than the runner's default error margin (0.05) of its conversations errored, whatever margin
+the run itself was made with.
 
 `--write PATH` also saves the figures as JSON (the README quotes that file), creating its
 folder when missing. The file names each results folder by its name only (the run
@@ -144,7 +145,28 @@ def load_run(folder: Path) -> Run:
         ) from None
     if not all(isinstance(line, dict) for line in lines):
         raise AblationError(f"{folder / CONVERSATIONS_FILE} has a line that is not an object")
+    for line in lines:
+        problem = _line_problem(line)
+        if problem is not None:
+            raise AblationError(f"{folder / CONVERSATIONS_FILE} has a line whose {problem}")
     return Run(folder=folder, info=info, summary=summary, lines=lines)
+
+
+def _line_problem(line: Mapping[str, Any]) -> str | None:
+    """What is wrong with the shape of a conversation line's fields, or None.
+
+    Checked up front so a malformed line is refused with a message, not a traceback
+    halfway through the figures. A check of null is the runner's own "never checked";
+    a check of any other non-object would otherwise drop the line from every figure
+    without a word.
+    """
+    if not isinstance(line.get("case_id"), str):
+        return "case_id is not a string"
+    for field in ("check", "verdicts"):
+        value = line.get(field)
+        if value is not None and not isinstance(value, Mapping):
+            return f"{field} is neither an object nor null (case {line['case_id']})"
+    return None
 
 
 def check_comparable(runs: Sequence[Run]) -> None:
