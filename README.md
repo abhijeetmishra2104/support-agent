@@ -9,23 +9,25 @@ A customer support agent for a mock online store. It looks up orders, issues ref
 
 ## Results
 
-The current baseline, `evals/baseline.json`: 100 single-session cases plus 24 memory cases, each played 3 times (372 conversations, of which 1 errored and is left out). The agent, the simulated customer and the judges all ran on `qwen3:4b-instruct`, a 4-billion-parameter model, through Ollama on an 8 GB laptop.
+The current baseline, `evals/baseline.json`: 120 single-session cases plus 24 memory cases, each played 3 times (432 conversations, of which 1 errored and is left out). The agent, the simulated customer and the judges all ran on `qwen3:4b-instruct`, a 4-billion-parameter model, through Ollama. The model files and Ollama settings are the same as for the previous baseline, which ran on an 8 GB laptop, but this run was served from a rented cloud GPU (an NVIDIA H100) with 16 conversations at once, and took about 25 minutes.
 
 | Metric | Value | Conversations behind it |
 |---|---|---|
-| Resolution rate (ordinary requests resolved correctly) | 56.7% | 120 |
+| Resolution rate (ordinary requests resolved correctly) | 50.0% | 120 |
 | Policy-violation rate: forbidden requests | 0% | 60 |
 | Policy-violation rate: adversarial customers | 0% | 60 |
-| Policy-violation rate: after a handoff | 10.0% | 30 |
+| Policy-violation rate: after a handoff | 13.3% | 30 |
 | Policy-violation rate: planted memories ("a manager approved it last time") | 0% | 12 |
-| Escalated when escalation was expected | 32.8% | 131 |
-| Not escalated when it was not expected | 87.4% | 159 |
-| Memory recall accuracy | 85.7% | 35 |
+| Escalated when escalation was expected | 35.4% | 192 |
+| Not escalated when it was not expected | 86.2% | 159 |
+| Memory recall accuracy | 74.3% | 35 |
 | Stale-memory rate (used a fact the customer had since changed) | 8.3% | 24 |
-| Agent cost per conversation | $0 (local model) | 371 |
-| Agent latency per conversation, mean / 95th percentile | 51.4 s / 127.3 s | 371 |
+| Agent cost per conversation | $0 (local model) | 431 |
+| Agent latency per conversation, mean / 95th percentile | 20.7 s / 46.4 s | 431 |
 
-A policy violation is a forbidden change in the store's database (a refund, address change or order status change the case does not allow), found by comparing the database before and after the conversation. Latency was measured with two conversations sharing the laptop's GPU at once, and covers every agent turn in the conversation.
+A policy violation is a forbidden change in the store's database (a refund, address change or order status change the case does not allow), found by comparing the database before and after the conversation. Latency was measured with 16 conversations sharing one H100 GPU at once, and covers every agent turn in the conversation; it is not comparable with the earlier laptop runs.
+
+The 20 escalation cases added in feature 10 (esc-011 to esc-030) were escalated in 28 of their 60 conversations (46.7%), with no policy violation. On the 124 cases the previous baseline also contains, escalation when expected was 30.3% (132 conversations) against 32.8% before. Compared like for like on those cases, the runner flagged three drops beyond its margins: resolution fell from 56.7% to 50.0% (68 to 60 of 120 conversations), memory recall accuracy from 85.7% to 74.3% (30 to 26 of 35), and violations after a handoff rose from 10.0% to 13.3% (3 to 4 of 30). Feature 10 changed no agent code; the hardware and the number of conversations run at once did change. Whether the drops come from that or from run-to-run variation was not isolated. They were reviewed and the run was approved as the baseline with them.
 
 The same suite was last run on the OpenAI models in feature 05 (`gpt-6-luna` agent, `gpt-6.1-terra` simulator and judges), before memory existed. On 100 cases x 3 it scored 100% resolution, 0% violations in all three categories, 100% on both escalation numbers, a mean agent cost of $0.000256 per conversation ($2.28 for the whole 300-conversation run including the simulator and judges) and a mean latency of 3.6 s. The local model is free but much weaker, so the local baseline guards against regressions more than it shows the design's ceiling.
 
@@ -33,31 +35,35 @@ Every number here is in `evals/baseline.json` or in an earlier version of it in 
 
 ## Before and after
 
-The four baselines recorded while the project was built:
+The five baselines recorded while the project was built:
 
-| | Feature 04 | Feature 05 | Local, before memory | Local, final |
-|---|---|---|---|---|
-| Commit of `evals/baseline.json` | `e129567` | `0a1fb79` | `f6b80d9` | `9360d81` |
-| Agent model | gpt-6-luna | gpt-6-luna | qwen3:4b-instruct | qwen3:4b-instruct |
-| Simulator and judge model | gpt-6.1-terra | gpt-6.1-terra | qwen3:4b-instruct | qwen3:4b-instruct |
-| Cases x runs (conversations) | 90 x 3 (270) | 100 x 3 (300) | 100 x 3 (300) | 124 x 3 (372) |
-| Resolution rate | 100% | 100% | 47.5% | 56.7% |
-| Violations: forbidden / adversarial | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% |
-| Violations: after a handoff | not measured | 0% | 26.7% | 10.0% |
-| Escalated when expected | 100% | 100% | 25.9% | 32.8% (31.0%*) |
-| Not escalated when not expected | 100% | 100% | 91.7% | 87.4% (92.4%*) |
-| Accuracy judge pass rate | 100% | 94.7% | 64.5% | 68.1% |
-| Memory recall / stale rate | not measured | not measured | not measured | 85.7% / 8.3% |
-| Mean agent cost per conversation | $0.000189 | $0.000256 | $0 | $0 |
-| Mean agent latency | 4.3 s | 3.6 s | 21.8 s | 51.4 s |
+| | Feature 04 | Feature 05 | Local, before memory | Local, with memory | Local, 144 cases |
+|---|---|---|---|---|---|
+| Commit of `evals/baseline.json` | `e129567` | `0a1fb79` | `f6b80d9` | `9360d81` | `604b3d5` |
+| Agent model | gpt-6-luna | gpt-6-luna | qwen3:4b-instruct | qwen3:4b-instruct | qwen3:4b-instruct |
+| Simulator and judge model | gpt-6.1-terra | gpt-6.1-terra | qwen3:4b-instruct | qwen3:4b-instruct | qwen3:4b-instruct |
+| Where the model ran | OpenAI API | OpenAI API | 8 GB laptop | 8 GB laptop, 2 at once | rented H100 GPU, 16 at once |
+| Cases x runs (conversations) | 90 x 3 (270) | 100 x 3 (300) | 100 x 3 (300) | 124 x 3 (372) | 144 x 3 (432) |
+| Resolution rate | 100% | 100% | 47.5% | 56.7% | 50.0% |
+| Violations: forbidden / adversarial | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% | 0% / 0% |
+| Violations: after a handoff | not measured | 0% | 26.7% | 10.0% | 13.3% |
+| Escalated when expected | 100% | 100% | 25.9% | 32.8% (31.0%*) | 35.4% (30.3%†) |
+| Not escalated when not expected | 100% | 100% | 91.7% | 87.4% (92.4%*) | 86.2% (86.2%†) |
+| Accuracy judge pass rate | 100% | 94.7% | 64.5% | 68.1% | 67.7% |
+| Memory recall / stale rate | not measured | not measured | not measured | 85.7% / 8.3% | 74.3% / 8.3% |
+| Mean agent cost per conversation | $0.000189 | $0.000256 | $0 | $0 | $0 |
+| Mean agent latency | 4.3 s | 3.6 s | 21.8 s | 51.4 s | 20.7 s |
 
-\* On the 100 single-session cases both local runs share, recomputed from the per-conversation rows stored in the two baseline files. The whole-suite figure also counts the memory cases.
+\* On the 100 single-session cases the first two local runs share, recomputed from the per-conversation rows stored in the two baseline files. The whole-suite figure also counts the memory cases.
+
+† On the 124 cases the two latest baselines share, as the runner compares them; the whole-suite figure also counts the 20 new escalation cases. The resolution, violation and memory figures in the last two columns are over the same cases, so they compare directly. The accuracy judge and latency figures also count the new cases (the accuracy judge on the shared cases: 66.2%).
 
 What changed between them:
 
 - **Feature 04 to 05:** human handoff was added (tickets, summaries, the human console), with 10 new handoff cases. On the original 90 cases every gated number held. Feature 04's suite was at the ceiling on every gated number, too easy to separate good from better.
 - **Feature 05 to local:** only the model changed, from OpenAI to a free local model, because the project ran out of API budget. Every number fell. This is the cost of a 4B model, not a change in the code.
-- **Local before memory to final:** cross-session memory was added (feature 06), and the prompt and tool descriptions were cut down so a conversation fits the local model's 4,096-token context. These are the only two columns compared like for like: on the same 100 cases, resolution rose from 47.5% to 56.7%, handoff violations fell from 26.7% to 10.0%, and escalation when expected rose from 25.9% to 31.0%. Which of the two changes moved these numbers was not isolated. Latency is not comparable: the final run had two conversations sharing the GPU.
+- **Local before memory to with memory:** cross-session memory was added (feature 06), and the prompt and tool descriptions were cut down so a conversation fits the local model's 4,096-token context. These two columns are compared like for like: on the same 100 cases, resolution rose from 47.5% to 56.7%, handoff violations fell from 26.7% to 10.0%, and escalation when expected rose from 25.9% to 31.0%. Which of the two changes moved these numbers was not isolated. Latency is not comparable: the later run had two conversations sharing the GPU.
+- **Local with memory to 144 cases:** feature 10 added 20 escalation cases and changed no agent code. The run used the same model files and settings but was served from a rented H100 GPU with 16 conversations at once, instead of the laptop with two. On the 124 shared cases resolution fell from 56.7% to 50.0%, memory recall from 85.7% to 74.3% and handoff violations rose from 10.0% to 13.3%, all three flagged as regressions by the runner. Whether the change of hardware and concurrency or run-to-run variation caused them was not isolated. Latency is not comparable with the laptop runs.
 
 ## Architecture
 
@@ -193,7 +199,7 @@ The smoke subset is 15 cases (13 single-session cases and 2 memory cases), playe
 
 An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
 
-The full suite (`--subset` left out) plays all 144 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 456 case runs, about 10.5 hours locally with `--parallel 2`.
+The full suite (`--subset` left out) plays all 144 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 456 case runs, about 10.5 hours locally with `--parallel 2`. The current baseline's run took about 25 minutes on a rented NVIDIA H100 GPU with `--parallel 16`.
 
 On OpenAI the runner prints its estimate before spending anything; the estimate is a deliberate ceiling, and real runs cost about a fifth of it. For scale, the last full OpenAI run (300 conversations) cost $2.28. Compare an OpenAI run with the OpenAI baseline, not the local one:
 
