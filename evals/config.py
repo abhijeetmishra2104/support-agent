@@ -8,6 +8,9 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+# Imported, never copied, so the runner's fallback cannot drift from the agent's.
+from agent.config import DEV_STORE_SERVICE_TOKEN
+
 # Local defaults for runs from the host, matching the ports docker compose publishes.
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
 DEFAULT_BACKEND_URL = "http://localhost:8000"
@@ -43,19 +46,10 @@ def load_settings() -> EvalSettings:
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
         openai_base_url=_optional("OPENAI_BASE_URL"),
         reasoning_effort=_optional("MODEL_REASONING_EFFORT"),
-        store_service_token=_optional("STORE_SERVICE_TOKEN") or _dev_store_service_token(),
+        # Unset, the fixed development token docker compose gives the store; a production
+        # store refuses that value, so the fallback can only ever reach a development one.
+        store_service_token=_optional("STORE_SERVICE_TOKEN") or DEV_STORE_SERVICE_TOKEN,
     )
-
-
-def _dev_store_service_token() -> str:
-    """The fixed development token docker compose gives the store when STORE_SERVICE_TOKEN
-    is unset. Read from the agent's settings, never copied here, so the two cannot drift;
-    imported only when needed, as the agent's other settings are not the runner's concern.
-    A production store refuses this value, so falling back to it can only reach a dev one.
-    """
-    from agent.config import DEV_STORE_SERVICE_TOKEN
-
-    return DEV_STORE_SERVICE_TOKEN
 
 
 def _optional(name: str) -> str | None:
