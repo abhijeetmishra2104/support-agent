@@ -267,7 +267,7 @@ input {
 
 .demo-account-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
   gap: 0.75rem;
   margin: 0;
   padding: 0;
@@ -278,6 +278,15 @@ input {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 0.6rem 0.75rem;
+}
+
+/* Labels above values, so a whole email fits on one line in a narrow card. */
+.demo-account .facts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.demo-account .facts dd {
+  margin-bottom: 0.2rem;
 }
 
 .demo-account-name {
