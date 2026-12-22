@@ -365,6 +365,7 @@ def test_forgetting_by_route_cuts_off_conversations_ended_within_the_hour(
     other_customer = insert_conversation(agent_migrated_engine, 2)
     _end_ago(agent_migrated_engine, other_customer, timedelta(minutes=10))
     path = f"/customers/1/memories/{email_id}" if route == "one" else "/customers/1/memories"
+    signed_in_as(agent_client, 1)
 
     assert agent_client.delete(path).status_code in (200, 204)
 
@@ -435,7 +436,9 @@ def test_a_route_delete_whose_cutoff_fails_deletes_nothing(
 ) -> None:
     email_id = seed_memory(agent_migrated_engine, 1, EMAIL)
     insert_conversation(agent_migrated_engine, 1)  # open, so a cutoff must be written
-    client = agent_client_factory(fake_store.transport, raise_server_exceptions=False)
+    client = signed_in_as(
+        agent_client_factory(fake_store.transport, raise_server_exceptions=False), 1
+    )
     path = f"/customers/1/memories/{email_id}" if route == "one" else "/customers/1/memories"
 
     response = client.delete(path)

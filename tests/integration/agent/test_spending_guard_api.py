@@ -364,7 +364,7 @@ def test_a_missing_conversation_is_still_404_while_paused(
     agent_migrated_engine: Engine,
     params: dict[str, str],
 ) -> None:
-    client = guarded_client()
+    client = signed_in_as(guarded_client(), 1)
     _spend(agent_migrated_engine, input_tokens=2 * MILLION)
 
     response = _send(client, 999_999, params)
