@@ -92,7 +92,12 @@ from agent.tools.base import (
 )
 from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
 from agent.tools.schemas import AccountView, OrderSummaryView
-from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
+from agent.tools.store_client import (
+    StoreClient,
+    StoreConflict,
+    StoreNotFound,
+    make_store_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +118,14 @@ class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
 class InvalidCredentials(Exception):  # noqa: N818 (named like the other service errors)
     """The email or the password is wrong, or the account has no password: the store does
     not say which, and neither does the answer."""
+
+
+class TicketNotFound(Exception):  # noqa: N818
+    pass
+
+
+class TicketClosed(Exception):  # noqa: N818
+    """A reply to a closed ticket."""
 
 
 class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
@@ -267,6 +280,39 @@ class AgentService:
     def list_orders(self, customer_id: int) -> list[OrderSummaryView]:
         """The customer's orders, as the store lists them. Raises StoreUnavailable."""
         return self.store.list_orders(customer_id)
+
+    # The human console. Its routes check for a staff session before calling these; the
+    # store's ticket JSON is passed through as it is.
+
+    def staff_tickets(self, status: Literal["open", "closed"] | None) -> list[dict[str, Any]]:
+        """Every customer's tickets, newest first. Raises StoreUnavailable."""
+        return self.store.list_tickets(status=status)
+
+    def staff_ticket(self, ticket_id: int) -> dict[str, Any]:
+        """Any ticket with its transcript, replies and notes. Raises TicketNotFound."""
+        try:
+            return self.store.get_ticket_for_staff(ticket_id)
+        except StoreNotFound:
+            raise TicketNotFound() from None
+
+    def reply_to_ticket(self, ticket_id: int, body: str) -> dict[str, Any]:
+        """Add a person's reply, which the customer sees in their conversation. Raises
+        TicketNotFound or TicketClosed."""
+        try:
+            return self.store.reply_to_ticket(ticket_id, body=body)
+        except StoreNotFound:
+            raise TicketNotFound() from None
+        except StoreConflict:
+            # ticket_closed is the only conflict the store client lets through here.
+            raise TicketClosed() from None
+
+    def close_ticket(self, ticket_id: int) -> dict[str, Any]:
+        """Close the ticket, which hands the conversation back to the agent. Closing a
+        closed one changes nothing. Raises TicketNotFound."""
+        try:
+            return self.store.close_ticket(ticket_id)
+        except StoreNotFound:
+            raise TicketNotFound() from None
 
     def send_message(
         self, conversation_id: int, text: str, *, customer_id: int

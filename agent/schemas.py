@@ -258,6 +258,19 @@ class MeOut(BaseModel):
     staff: AccountOut | None
 
 
+# The store's limit on a reply's length.
+MAX_REPLY_LENGTH = 5000
+
+
+class ConsoleReplyIn(InputModel):
+    body: Annotated[
+        str,
+        Field(min_length=1, max_length=MAX_REPLY_LENGTH),
+        AfterValidator(_reject_nul),
+        AfterValidator(_reject_blank),
+    ]
+
+
 class ErrorBody(BaseModel):
     """The body of every non-2xx response."""
 

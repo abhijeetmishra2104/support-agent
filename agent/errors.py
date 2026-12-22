@@ -22,6 +22,8 @@ from agent.service import (
     EvalModeDisabled,
     InvalidCredentials,
     MemoryNotFound,
+    TicketClosed,
+    TicketNotFound,
 )
 from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
@@ -62,6 +64,8 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
         "invalid_input",
         "memory_mode: this mode is not available on this server; use memories.",
     ),
+    TicketNotFound: (404, "ticket_not_found", "No ticket with that id."),
+    TicketClosed: (409, "ticket_closed", "This ticket is closed, so it takes no more replies."),
     StoreUnavailable: (
         503,
         "store_unavailable",

@@ -16,7 +16,8 @@ at an end, once the day's model cost is over the limit.
 Every route that acts for a customer takes the customer from the signed session cookie,
 never from the path or the body, and answers 401 not_signed_in without one. A conversation,
 memory or customer path of anyone else's is 404, exactly like a missing one, so the answer
-never reveals what exists. Signing in lives in api_auth.py.
+never reveals what exists. Signing in lives in api_auth.py, the staff console in
+api_console.py.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -35,6 +36,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from agent.api_auth import router as auth_router
+from agent.api_console import router as console_router
 from agent.auth import SessionSigner, SessionUser
 from agent.config import AgentSettings, load_settings
 from agent.deps import LIMITED_ROUTES, CustomerDep, LimitedRoute, ServiceDep, rate_limit
@@ -346,6 +348,7 @@ def create_app(
     register_error_handlers(app)
     app.include_router(router)
     app.include_router(auth_router)
+    app.include_router(console_router)
     # The last one added runs first: an unknown Host is refused before the body is read.
     # The origin check sits just inside the Host check, so a write from another site's page
     # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
