@@ -2,10 +2,7 @@
 
 A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 144 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
 
-<!-- RECORDING PLACEHOLDER: replace this comment with a screenshot or short recording of the chat
-     with the trace panel open, for example:
-     ![The chat with the trace open](docs/images/chat-with-trace.gif) -->
-> **Recording to come:** a short recording of the chat with the trace panel open will go here.
+> **Demo recording to come:** a short recording of a customer signing in, a refund within policy, one above the limit handed to a person, and the ticket and usage panel in the staff console will go here.
 
 ## Results
 
@@ -162,7 +159,8 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 - **Small samples.** Several numbers rest on 12 to 35 conversations, so a change of a few points can be noise.
 - **The local model's context is 4,096 tokens.** Long memory conversations can overflow it, which shows up as fallback handoff tickets.
 - **The demo guards are simple.** The rate limit counts per client address in one process (behind a reverse proxy every visitor shares one count). The spending guard is checked before each message and before each end-of-conversation memory extraction, so work already running when the limit is reached can still carry the day a little past it.
-- **The web UI is served by `vite preview`,** which is fine for a demo but not a hardened web server.
+- **The usage panel is visible to anyone with the staff demo account.** On a public demo anyone can see today's cost, how close the daily limit is, and how many requests were refused. Refusal counts are kept in memory and start again from zero when the agent restarts.
+- **Monitoring is a panel and log lines, not alerts.** The console's usage panel and one JSON log line per request show what happened; nothing pages anyone, and there are no backups.
 
 ## Running it locally
 
@@ -243,7 +241,7 @@ git show 0a1fb79:evals/baseline.json > /tmp/baseline-openai.json
 uv run --env-file .env python -m evals.run --subset smoke --yes --baseline /tmp/baseline-openai.json
 ```
 
-The same smoke run can be started by hand on GitHub Actions (the `evals` workflow), using an `OPENAI_API_KEY` repository secret. CI runs lint, type checks, all tests, the web checks, a start-up check of the production stack and a secret scan on every push, and never calls a model.
+The same smoke run can be started by hand on GitHub Actions (the `evals` workflow), using an `OPENAI_API_KEY` repository secret. CI runs lint, type checks, all tests, the web checks, a start-up check of the production stack (including the web server's security headers, caching, fallback and non-root user) and a secret scan on every push, and never calls a model.
 
 #### Checking the judges against a person
 
@@ -277,7 +275,7 @@ It reports how often each judge agrees with your labels and lists every disagree
 - Sharpen the promises and accuracy judges until they agree with the hand labels at least 80% of the time, then consider gating on the validated judges.
 - A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
 - Revocable sessions (a server-side session table) and a lockout after repeated failed sign-ins.
-- A production web server in place of `vite preview`, and monitoring of cost and errors.
+- Alerts on cost and errors, and log shipping to somewhere searchable, on top of the usage panel and the request log.
 
 ## Licence
 
