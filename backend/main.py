@@ -36,11 +36,17 @@ def create_app(
     settings' ALLOWED_HOSTS."""
     settings = settings or load_settings()
     check_admin_routes(enabled=settings.enable_admin_routes, production=settings.production)
+    # Production publishes no map of the API: only the agent calls the store, and it
+    # needs none. Development keeps the docs for exploring the routes.
+    docs_off = settings.production
     app = FastAPI(
         title="Mock store API",
         version="0.1.0",
         description="The online store the support agent acts on.",
         lifespan=_lifespan,
+        docs_url=None if docs_off else "/docs",
+        redoc_url=None if docs_off else "/redoc",
+        openapi_url=None if docs_off else "/openapi.json",
     )
     engine = make_engine(settings.database_url)
     app.state.settings = settings
@@ -66,7 +72,7 @@ def create_app(
     # Just inside the origin check and outside CORS: only the agent may use the store's
     # data routes, so a request without the token is refused before CORS, WriteFaults or
     # any route sees it. Its 401 carries no CORS headers: no page may read store data.
-    app.add_middleware(ServiceTokenCheck, token=settings.service_token)
+    app.add_middleware(ServiceTokenCheck, token=settings.service_token, docs_open=not docs_off)
     # Just inside the Host check: a write from another site's page is refused before the
     # token check, CORS, WriteFaults or any route sees it.
     app.add_middleware(OriginCheck, web_origin=settings.web_origin)
