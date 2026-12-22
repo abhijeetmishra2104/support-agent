@@ -1,0 +1,51 @@
+# The production web server: the built UI from /usr/share/nginx/html on port 5173.
+# Rendered at image build time by scripts/write-nginx-config.ts, which fills in the host
+# names from ALLOWED_HOSTS. Installed as /etc/nginx/conf.d/default.conf, inside the image's
+# http block.
+
+# One JSON line per request: the path without its query string, and no headers or cookies.
+log_format web_json escape=json '{"method":"$request_method","path":"$uri","status":$status,"duration_s":$request_time,"client":"$remote_addr"}';
+server_tokens off;
+
+# Any Host header not listed below, which is how DNS rebinding would reach the server.
+server {
+    listen 5173 default_server;
+    access_log /var/log/nginx/access.log web_json;
+    return 400;
+}
+
+server {
+    listen 5173;
+    server_name @SERVER_NAMES@;
+    root /usr/share/nginx/html;
+    access_log /var/log/nginx/access.log web_json;
+
+    # The UI only reads files.
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+
+    # nginx drops the server's add_header lines in a location that has its own, so every
+    # location that sets a header includes the security headers itself.
+
+    # File names carry a content hash, so a cached copy never goes stale. A missing asset
+    # is a 404: index.html in its place would be parsed as a script.
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # index.html names the current hashed assets, so the browser checks it every time.
+    location = /index.html {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Any other path gets index.html, so a reload on a deep link still opens the app.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri /index.html;
+    }
+}
