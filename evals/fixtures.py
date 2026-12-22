@@ -1,4 +1,5 @@
-"""Case fixtures: relative times, merging every case into one load, and customer ids.
+"""Case fixtures: relative times, merging every case into one load, customer ids, and the
+passwords the runner signs in with.
 
 Case files hold times as `now-<N>d`, so a case means the same thing on any day ("delivered
 12 days ago" stays inside the refund window). The runner resolves them against the moment
@@ -87,3 +88,27 @@ def _repeated(values: Iterable[Any]) -> list[Any]:
 def customer_ids(fixture: Mapping[str, Any]) -> list[int]:
     """Every customer in the fixture, in order: the session customer and any others."""
     return [int(customer["id"]) for customer in fixture.get("customers", [])]
+
+
+def with_password(fixture: Mapping[str, Any], password: str) -> dict[str, Any]:
+    """A copy of `fixture` in which every customer has `password`, ready to load.
+
+    The runner signs in as each case's customer, so every customer needs a password. It is
+    picked per load and never kept in a case file; the store keeps only its Argon2id hash.
+    It stays plain text here because the load is JSON: a secret type would arrive masked.
+    """
+    loaded = copy.deepcopy(dict(fixture))
+    if "customers" in loaded:
+        loaded["customers"] = [
+            {**customer, "password": password} for customer in loaded["customers"]
+        ]
+    return loaded
+
+
+def accounts(fixture: Mapping[str, Any], password: str) -> dict[int, tuple[str, str]]:
+    """Each customer's id with the email and password to sign in with, for
+    `AgentApi.use_accounts`."""
+    return {
+        int(customer["id"]): (str(customer["email"]), password)
+        for customer in fixture.get("customers", [])
+    }
