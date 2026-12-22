@@ -4,7 +4,10 @@ The option plays exactly the cases an earlier run played: the `case_ids` of
 `RESULTS_DIR/run.json`, in dataset order, so the ablation's memory-off run covers the same
 100 single-session cases as the two baselines it is compared with. A missing or unreadable
 file, or an id the dataset does not have, stops the run with exit 2 before anything is
-contacted. `evals.cases.select_case_ids` does the selection. Offline: fake servers only.
+contacted, as does a run.json listing no cases at all. `evals.cases.select_case_ids` does
+the selection. run.json and summary.json record the folder by its name only (the run
+timestamp), never by the path it was given as, which may name a home folder. Offline: fake
+servers only.
 """
 
 from __future__ import annotations
@@ -156,6 +159,81 @@ def test_an_unreadable_listing_stops_the_run_before_anything_is_contacted(
 
     assert code == EXIT_NOT_RUN
     _assert_nothing_contacted(fakes)
+
+
+def test_an_empty_listing_stops_the_run_before_anything_is_contacted(
+    fakes: Fakes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _source(tmp_path, _listing([]))
+
+    code, _ = _run(["--cases-from", str(source), "--yes", "--parallel", "1"], capsys)
+
+    assert code == EXIT_NOT_RUN
+    _assert_nothing_contacted(fakes)
+
+
+def test_an_empty_listing_stops_the_run_even_without_yes(
+    fakes: Fakes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _source(tmp_path, _listing([]))
+
+    code, output = _run(["--cases-from", str(source)], capsys)
+
+    assert code == EXIT_NOT_RUN
+    assert "= 0 conversations" not in output
+    _assert_nothing_contacted(fakes)
+
+
+def test_cases_from_is_recorded_as_the_folder_name_only(
+    fakes: Fakes, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _source(tmp_path, _listing(CHOSEN))
+    assert source.is_absolute()
+
+    code, output = _run(
+        ["--cases-from", str(source), "--yes", "--parallel", "1", "--runs", "1"], capsys
+    )
+
+    assert code == 0, output
+    assert _run_json(fakes)["cases_from"] == source.name
+    assert fakes.summary()["cases_from"] == source.name
+
+
+def test_cases_from_given_as_a_relative_path_is_recorded_as_the_folder_name_only(
+    fakes: Fakes,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _source(tmp_path, _listing(CHOSEN))
+    monkeypatch.chdir(tmp_path)
+
+    code, output = _run(
+        [
+            "--cases-from",
+            str(source.relative_to(tmp_path)),
+            "--yes",
+            "--parallel",
+            "1",
+            "--runs",
+            "1",
+        ],
+        capsys,
+    )
+
+    assert code == 0, output
+    assert _run_json(fakes)["cases_from"] == source.name
+    assert fakes.summary()["cases_from"] == source.name
+
+
+def test_a_run_without_cases_from_records_none(
+    fakes: Fakes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, output = _run(["--subset", "smoke", "--yes", "--parallel", "1"], capsys)
+
+    assert code == 0, output
+    assert _run_json(fakes)["cases_from"] is None
+    assert fakes.summary()["cases_from"] is None
 
 
 def test_a_missing_results_folder_stops_the_run(
