@@ -48,6 +48,10 @@ SERVICE_TOKEN_TOO_SHORT = f"STORE_SERVICE_TOKEN must be at least {MIN_SECRET_BYT
 SERVICE_TOKEN_IS_DEV_VALUE = (
     "STORE_SERVICE_TOKEN must not be the development token in production; set a random one."
 )
+ADMIN_ROUTES_IN_PRODUCTION = (
+    "ENABLE_ADMIN_ROUTES must not be true in production: the admin routes load, reset and "
+    "fail the store's data without the service token. Leave it unset or false."
+)
 ALLOWED_HOSTS_RULE = (
     "ALLOWED_HOSTS must be a comma-separated list of at most 20 host names or IPv4 "
     "addresses, such as chat.example.com, with no wildcard, port or scheme."
@@ -166,13 +170,27 @@ def check_service_token(value: str | None, *, production: bool) -> str:
     return value
 
 
+def check_admin_routes(*, enabled: bool, production: bool) -> None:
+    """Refuse admin routes in production with ConfigError.
+
+    They exist for local use and evals, and are open without the service token, so a
+    production store that served them could be emptied by anyone who reaches it. Checked
+    both when the settings are read and when the app is built, so settings made in code
+    cannot slip past it.
+    """
+    if enabled and production:
+        raise ConfigError(ADMIN_ROUTES_IN_PRODUCTION)
+
+
 def load_settings() -> Settings:
     production = check_environment(os.environ.get("ENVIRONMENT"))
     # Only the exact string "true" enables the admin routes, so a typo such as "True" or
     # "1" fails closed instead of exposing reset and load.
+    enable_admin_routes = os.environ.get("ENABLE_ADMIN_ROUTES") == "true"
+    check_admin_routes(enabled=enable_admin_routes, production=production)
     return Settings(
         database_url=os.environ.get("STORE_DATABASE_URL", DEFAULT_DATABASE_URL),
-        enable_admin_routes=os.environ.get("ENABLE_ADMIN_ROUTES") == "true",
+        enable_admin_routes=enable_admin_routes,
         web_origin=check_web_origin(os.environ.get("WEB_ORIGIN")),
         allowed_hosts=check_allowed_hosts(os.environ.get("ALLOWED_HOSTS")),
         service_token=check_service_token(

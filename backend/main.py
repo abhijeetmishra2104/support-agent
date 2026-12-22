@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from backend.config import Settings, load_settings
+from backend.config import Settings, check_admin_routes, load_settings
 from backend.db import make_engine, make_sessionmaker
 from backend.errors import register_error_handlers
 from backend.faults import WriteFaults
@@ -35,6 +35,7 @@ def create_app(
     `allowed_hosts` replaces the Host check's list; None means the defaults plus the
     settings' ALLOWED_HOSTS."""
     settings = settings or load_settings()
+    check_admin_routes(enabled=settings.enable_admin_routes, production=settings.production)
     app = FastAPI(
         title="Mock store API",
         version="0.1.0",
