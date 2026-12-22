@@ -23,7 +23,7 @@ it at all.
 import heapq
 import logging
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal, cast
@@ -80,8 +80,8 @@ from agent.memory.extract import fit_transcript
 from agent.memory.types import Speaker
 from agent.models import Conversation
 from agent.prompts import PastConversation, build_instructions, history_block, memory_block
-from agent.schemas import MemoryMode, TranscriptOut, UsageOut
-from agent.spending import DemoPaused, SpendingGuard, load_prices
+from agent.schemas import MemoryMode, TranscriptOut, UsageOut, UsageSummaryOut
+from agent.spending import DemoPaused, Price, SpendingGuard, load_prices
 from agent.tools import tool_definitions
 from agent.tools.base import (
     NO_MEMORY,
@@ -98,6 +98,7 @@ from agent.tools.store_client import (
     StoreNotFound,
     make_store_client,
 )
+from agent.usage import RefusalCounters, usage_summary
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +236,9 @@ class AgentService:
     enable_eval_modes: bool = False
     # None turns the daily spending limit off. Its day is the UTC day of `now`.
     spending: SpendingGuard | None = None
+    # Every model's rates, for the staff usage summary's cost when there is no spending
+    # guard (with one, the guard's own table is used).
+    prices: Mapping[str, Price] = field(default_factory=dict)
 
     def start_conversation(
         self,
@@ -607,6 +611,11 @@ class AgentService:
                 models=usage_by_model(session, conversation_id),
             )
 
+    def usage_summary(self, refusals: RefusalCounters) -> UsageSummaryOut:
+        """Counts and cost for today and the last 7 days, for staff. Aggregates only."""
+        with self.sessions() as session:
+            return usage_summary(session, self.now(), self.prices, self.spending, refusals)
+
     def _already_ended(self, session: Session, conversation_id: int) -> EndResult | None:
         conversation = get_conversation(session, conversation_id)
         if conversation is None:
@@ -814,7 +823,8 @@ def _started_at(session: Session, conversation_id: int) -> datetime:
 
 def build_service(settings: AgentSettings) -> AgentService:
     """The real service. Raises ConfigError first if a model name or the key is missing,
-    then if a daily cost limit is set but a model has no price."""
+    then if the price table is not valid, then if a daily cost limit is set but a model has
+    no price."""
     model = make_openai_model_client(
         settings.openai_api_key,
         settings.agent_model,
@@ -828,6 +838,8 @@ def build_service(settings: AgentSettings) -> AgentService:
         dimensions=EMBEDDING_DIMENSIONS,
     )
     sessions = make_sessionmaker(make_engine(settings.database_url))
+    # Read even without a spending limit: the staff usage summary prices the day's calls.
+    prices = load_prices()
     return AgentService(
         sessions=sessions,
         model=model,
@@ -839,14 +851,14 @@ def build_service(settings: AgentSettings) -> AgentService:
             record_call=_call_recorder(sessions),
         ),
         enable_eval_modes=settings.enable_eval_modes,
-        spending=_spending_guard(settings),
+        spending=_spending_guard(settings, prices),
+        prices=prices,
     )
 
 
-def _spending_guard(settings: AgentSettings) -> SpendingGuard | None:
+def _spending_guard(settings: AgentSettings, prices: Mapping[str, Price]) -> SpendingGuard | None:
     if settings.daily_cost_limit_usd is None:
         return None
-    prices = load_prices()
     # Checked at start-up rather than discovered at the first call: once the unpriced
     # model had been used, the guard would pause the demo for the rest of the day.
     if settings.agent_model not in prices or settings.embedding_model not in prices:

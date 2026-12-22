@@ -17,7 +17,10 @@ Every route that acts for a customer takes the customer from the signed session 
 never from the path or the body, and answers 401 not_signed_in without one. A conversation,
 memory or customer path of anyone else's is 404, exactly like a missing one, so the answer
 never reveals what exists. Signing in lives in api_auth.py, the staff console in
-api_console.py.
+api_console.py, the staff usage summary in api_admin.py.
+
+Every request writes one JSON line on the `agent.access` logger: method, route template,
+status, duration and client address, never the path, query, headers or body.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -34,6 +37,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.api_admin import router as admin_router
 from agent.api_auth import router as auth_router
 from agent.api_console import router as console_router
 from agent.auth import SessionSigner, SessionUser
@@ -364,6 +368,7 @@ def create_app(
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(console_router)
+    app.include_router(admin_router)
     # The last one added runs first: an unknown Host is refused before the body is read.
     # The origin check sits just inside the Host check, so a write from another site's page
     # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
