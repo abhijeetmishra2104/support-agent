@@ -30,6 +30,8 @@ CheckOutcome = Literal[
     "refund_attempted",
     "no_order",
     "ambiguous_order",
+    "ticket_open",
+    "ticket_check_failed",
     "not_found",
     "store_unavailable",
     "not_escalated",
@@ -46,7 +48,8 @@ def unattempted_refund_order(
 ) -> int | None:
     """The order to escalate because this turn's message asked for a refund above the
     agent's limit, or for a full refund, and the turn never called create_refund; None when
-    there is none. Reads the store at most once, and only when the message asked."""
+    there is none. Reads the store at most once, only when the message asked and no ticket
+    is open."""
     if not (asks_for_refund_above(user_text) or asks_for_full_refund(user_text)):
         return None
     order_id, outcome = _check(user_text, turn_items, called, context)
@@ -70,6 +73,15 @@ def _check(
         return None, "no_order"
     if len(candidates) > 1:
         return None, "ambiguous_order"
+    # Before the store: a conversation a person already has needs no second ticket, so
+    # nothing is read for it. If the check fails, no ticket could open either.
+    try:
+        if context.escalator.is_escalated():
+            return None, "ticket_open"
+    except Exception as error:
+        # The class only: the message may name the database's host.
+        logger.warning("Checking for an open ticket failed (%s)", type(error).__name__)
+        return None, "ticket_check_failed"
     try:
         # Someone else's order is StoreNotFound here, the same as a missing one.
         order = context.store.get_order(candidates[0], owner_id=context.customer_id)
