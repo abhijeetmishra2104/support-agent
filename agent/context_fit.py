@@ -35,6 +35,12 @@ TURN_ANSWER_RESERVE_TOKENS: Final[int] = 256
 # the p99 would leave the summary too little conversation to read, and a summary cut off
 # fails its schema check, so code writes the sentences instead.
 HANDOFF_ANSWER_RESERVE_TOKENS: Final[int] = 512
+# The handoff summary request is almost all JSON (the conversation as one block of steps),
+# which the estimate can undercount: a summary request built from 30 rounds of the
+# calibration fixture's largest tool outputs was 3,752 tokens by Ollama's count against an
+# estimate of 3,425, 9.5% under. So the summary's estimate is multiplied by this before it
+# is compared with the context, which covers that case with about 5% to spare.
+HANDOFF_ESTIMATE_FACTOR: Final[float] = 1.15
 # Characters per token for everything but digits and non-ASCII characters. For each of the
 # 40 requests in the calibration fixture, r = other characters / (reported tokens - digits
 # - non-ASCII characters - overheads): min 4.09, p99 and max 4.54 (over all 2,245 turn

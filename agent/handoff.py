@@ -17,6 +17,7 @@ escalation adds a note to the open ticket rather than opening another.
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -28,7 +29,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from agent.context_fit import estimate_request_tokens, fits, log_fit
+from agent.context_fit import (
+    HANDOFF_ANSWER_RESERVE_TOKENS,
+    HANDOFF_ESTIMATE_FACTOR,
+    estimate_request_tokens,
+    log_fit,
+)
 from agent.conversations import (
     DbTurnRecorder,
     StoredItem,
@@ -173,14 +179,15 @@ def summary_request(
     are marked so the summary does not report them as unfinished attempts.
 
     With a context size (0 means none), more of the oldest steps are left out until the
-    request fits it, as for a turn request.
+    request fits it, as for a turn request, with the estimate raised by
+    HANDOFF_ESTIMATE_FACTOR because the request is mostly JSON.
     """
     steps = [_step(entry) for entry in entries]
     steps += [{**_step(entry), "in_progress": True} for entry in in_progress]
     total = len(steps)
     steps, _ = _fit_for_summary(steps)
     summary = _summary_call(steps, total - len(steps), request, customer_id)
-    if fits(summary, context_tokens, purpose="handoff"):
+    if _summary_fits(summary, context_tokens):
         return summary
     return _fit_to_context(summary, steps, total, request, customer_id, context_tokens)
 
@@ -197,9 +204,9 @@ def _fit_to_context(
     until it fits the context. The first customer message and the round in progress always
     stay; if it still does not fit, it is sent with only those, and a summary the model
     cannot write falls back to the code-written one."""
-    before = estimate_request_tokens(summary)
+    before = _summary_estimate(summary)
     left_out = 0
-    while not fits(summary, context_tokens, purpose="handoff"):
+    while not _summary_fits(summary, context_tokens):
         oldest = _oldest_to_leave_out(steps)
         if oldest is None:
             break
@@ -210,11 +217,24 @@ def _fit_to_context(
         "handoff",
         left_out=left_out,
         estimated_before=before,
-        estimated_after=estimate_request_tokens(summary),
+        estimated_after=_summary_estimate(summary),
         context_tokens=context_tokens,
-        fitted=fits(summary, context_tokens, purpose="handoff"),
+        fitted=_summary_fits(summary, context_tokens),
     )
     return summary
+
+
+def _summary_estimate(summary: ModelRequest) -> int:
+    """The summary request's estimate times the safety factor for JSON, rounded up."""
+    return math.ceil(estimate_request_tokens(summary) * HANDOFF_ESTIMATE_FACTOR)
+
+
+def _summary_fits(summary: ModelRequest, context_tokens: int) -> bool:
+    """Whether the summary request, by its raised estimate, and room for the summary fit
+    `context_tokens`; 0 means no limit."""
+    if context_tokens == 0:
+        return True
+    return _summary_estimate(summary) + HANDOFF_ANSWER_RESERVE_TOKENS <= context_tokens
 
 
 def _oldest_to_leave_out(steps: Sequence[dict[str, Any]]) -> int | None:
