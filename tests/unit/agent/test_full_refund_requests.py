@@ -371,6 +371,28 @@ def test_numbers_that_are_not_order_numbers_are_not_found(text: str) -> None:
     assert named_order_ids(text) == []
 
 
+# Only a number followed by a unit of time is a duration (second re-review fix: Q4)
+#
+# "Order 1002 earlier" and "order 1002 late" name the order: a time word with no unit
+# before it does not turn the number into a length of time.
+
+ORDERS_BEFORE_A_BARE_TIME_WORD: dict[str, tuple[str, list[int]]] = {
+    "earlier": ("I placed order 1002 earlier this week and want a full refund.", [1002]),
+    "late": ("Order 1002 late again, I want a full refund.", [1002]),
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    ORDERS_BEFORE_A_BARE_TIME_WORD.values(),
+    ids=ORDERS_BEFORE_A_BARE_TIME_WORD.keys(),
+)
+def test_an_order_number_before_a_time_word_without_a_unit_is_found(
+    text: str, expected: list[int]
+) -> None:
+    assert named_order_ids(text) == expected
+
+
 def test_part_of_a_longer_number_is_never_an_order() -> None:
     # A number too long to be an id is no order at all, not its first nine digits.
     assert named_order_ids("order 1002003004005") == []

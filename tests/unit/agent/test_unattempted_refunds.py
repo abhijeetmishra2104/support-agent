@@ -191,6 +191,25 @@ def test_the_order_named_in_the_request_sentence_wins_over_another_sentences_loo
     assert order_id == 1002
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want a full refund on order 1002 including the $9.99 shipping.",
+        "I paid $40 extra for express shipping and I want a full refund on order 1002.",
+        "Two weeks later it broke and I want a full refund on order 1002.",
+        "I want a full refund for order 1002 because it eventually broke.",
+        "I placed order 1002 earlier this week and want a full refund.",
+        "Order 1002 late again, I want a full refund.",
+    ],
+    ids=["untied-shipping", "shipping-first", "weeks-later", "eventually-broke", "earlier", "late"],
+)
+def test_a_request_with_story_details_is_about_the_order_it_names(text: str) -> None:
+    order_id, store = check(text)
+
+    assert order_id == 1002
+    assert "/orders/1002" in store.requests
+
+
 def test_a_number_before_a_duration_is_no_order_so_the_lookup_is_used() -> None:
     order_id, _ = check("I placed my order 3 weeks ago and want a full refund", lookups=[1002])
 
