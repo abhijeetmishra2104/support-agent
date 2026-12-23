@@ -11,6 +11,11 @@ often answered in text without escalating. Once the customer has asked in this c
 for a refund above the agent's limit, the refund tool is told so, and a smaller refund on a
 larger order must escalate rather than split that request.
 
+When this turn's customer message clearly asks for a person and the turn ends in a reply
+without any escalation, the loop opens a ticket before replying, and the reply is the
+handed-off message rather than the model's text. Customer text only ever decides whether to
+escalate; every ticket the loop opens has its trigger's code as the reason.
+
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 
@@ -36,7 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from agent.announcements import unkept_announcement
-from agent.customer_requests import asks_for_refund_above, customer_messages
+from agent.customer_requests import asks_for_human, asks_for_refund_above, customer_messages
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -159,6 +164,8 @@ def run_turn(
         over_limit_refund_requested=tool_context.over_limit_refund_requested
         or _asked_over_limit(history, user_text),
     )
+    # This turn's message only: a request answered in an earlier turn is not repeated.
+    wants_human = asks_for_human(user_text)
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
     conversation = [*history, question.item]
@@ -188,14 +195,13 @@ def run_turn(
             return
 
         if not response.tool_calls:
-            if not response.text.strip():
-                yield _empty_reply(recorder, held_back)
-                return
-            if _needs_follow_up(response, called, followed_up, round_number):
+            if response.text.strip() and _needs_follow_up(
+                response, called, followed_up, round_number
+            ):
                 followed_up = True
                 draft = response
                 continue
-            yield _model_reply(recorder, response)
+            yield _final_reply(recorder, tool_context, wants_human, response, held_back)
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -264,6 +270,24 @@ def _request(
     return ModelRequest(
         with_follow_through(instructions), [*conversation, *draft.output_items], offered
     )
+
+
+def _final_reply(
+    recorder: TurnRecorder,
+    context: ToolContext,
+    wants_human: bool,
+    response: ModelResponse,
+    held_back: ModelResponse | None,
+) -> ReplyEvent:
+    """The turn's reply when the model answered in text. A customer who asked for a person
+    gets one: the model often offered help instead. Checked on the final reply only, after
+    any held-back draft, so the ticket shows everything the turn did. If a ticket is already
+    open or opening one fails, the model's own reply goes out as before."""
+    if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
+        return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
+    if not response.text.strip():
+        return _empty_reply(recorder, held_back)
+    return _model_reply(recorder, response)
 
 
 def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
