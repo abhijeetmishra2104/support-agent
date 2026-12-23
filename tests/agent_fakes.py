@@ -663,6 +663,19 @@ HANDOFF_FIELDS = frozenset(
         "next_step",
     }
 )
+# The triggers the store accepts on a handoff (backend HandoffTrigger). Feature 15 added the
+# two the loop opens in code: a policy decision that must escalate, and a customer's request
+# for a person.
+HANDOFF_TRIGGERS = frozenset(
+    {
+        "model_requested",
+        "tool_failures",
+        "round_limit",
+        "model_failure",
+        "policy_requires_escalation",
+        "customer_requested_human",
+    }
+)
 # Names for each route the fake answers, used to make one route fail on its own.
 RouteName = Literal[
     "get_customer",
@@ -1107,7 +1120,7 @@ def _is_handoff(value: object) -> bool:
         isinstance(value, dict)
         and set(value) == HANDOFF_FIELDS
         and value["source"] in ("model", "fallback")
-        and value["trigger"] in ("model_requested", "tool_failures", "round_limit", "model_failure")
+        and value["trigger"] in HANDOFF_TRIGGERS
         and isinstance(value["checked"], list)
         and isinstance(value["tried"], list)
     )

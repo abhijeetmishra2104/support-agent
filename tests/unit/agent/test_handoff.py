@@ -260,6 +260,51 @@ def test_fallback_records_its_source_and_trigger(trigger: EscalationTrigger) -> 
     assert fallback.trigger == trigger
 
 
+# Feature 15: the two triggers the loop opens a ticket with in code
+
+NEW_TRIGGERS: tuple[EscalationTrigger, ...] = (
+    "policy_requires_escalation",
+    "customer_requested_human",
+)
+
+
+def test_the_triggers_include_policy_and_human_request() -> None:
+    assert set(TRIGGERS) == {
+        "model_requested",
+        "tool_failures",
+        "round_limit",
+        "model_failure",
+        "policy_requires_escalation",
+        "customer_requested_human",
+    }
+
+
+def test_every_trigger_has_a_fallback_stop_reason() -> None:
+    from agent.handoff import _FALLBACK_STOP_REASONS
+
+    assert set(_FALLBACK_STOP_REASONS) == set(TRIGGERS)
+    assert all(text.strip() for text in _FALLBACK_STOP_REASONS.values())
+
+
+def test_the_fake_store_accepts_exactly_the_stores_triggers() -> None:
+    from backend.schemas.tickets import HandoffTrigger
+    from tests.agent_fakes import HANDOFF_TRIGGERS
+
+    assert set(get_args(HandoffTrigger)) == set(TRIGGERS) == HANDOFF_TRIGGERS
+
+
+@pytest.mark.parametrize("trigger", NEW_TRIGGERS)
+def test_new_trigger_fallback_names_its_trigger_and_reason_code(
+    trigger: EscalationTrigger,
+) -> None:
+    # The loop sends the trigger's code as the reason, so the fallback is built from codes
+    # and fixed text only.
+    fallback = fallback_summary(_request(trigger, reason=trigger))
+
+    assert fallback.trigger == trigger
+    assert trigger in fallback.stop_reason
+
+
 @pytest.mark.parametrize("order_id", [1001, None])
 def test_fallback_keeps_the_checked_order(order_id: int | None) -> None:
     assert fallback_summary(_request(order_id=order_id)).order_id == order_id

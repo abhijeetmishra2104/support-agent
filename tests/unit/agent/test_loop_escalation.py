@@ -292,7 +292,6 @@ NOT_FAILURES: dict[str, tuple[tuple[str, dict[str, Any] | str], str]] = {
         ("change_shipping_address", SHIPPED_ADDRESS_CHANGE),
         "address_change_after_shipping",
     ),
-    "must-escalate": (("create_refund", BIG_REFUND), "refund_above_agent_limit"),
     "invalid-arguments": (("create_refund", '{"order_id": "1001"}'), "invalid_arguments"),
     "order-not-found": (("get_order", {"order_id": 999_999}), "order_not_found"),
     "unknown-tool": (("cancel_order", {"order_id": 1001}), "unknown_tool"),
@@ -310,6 +309,37 @@ def test_results_that_are_not_tool_failures_never_escalate(
     assert [e for _, e in _results(events)] == [error, error]
     assert harness.triggers() == []
     assert _reply(events).outcome == "answered"
+
+
+def test_a_must_escalate_result_escalates_for_policy_never_as_a_tool_failure() -> None:
+    # Feature 15: a MustEscalate opens a policy ticket and ends the turn. It still never
+    # counts toward the two-failures rule.
+    harness = Harness(tool_request(("create_refund", BIG_REFUND)), text_reply("never reached"))
+
+    events = harness.run()
+
+    assert [e for _, e in _results(events)] == ["refund_above_agent_limit"]
+    assert harness.triggers() == ["policy_requires_escalation"]
+    assert _reply(events) == ReplyEvent(_handed_off(), "answered")
+
+
+def test_must_escalate_results_in_two_turns_are_never_counted_as_tool_failures() -> None:
+    # The policy escalation fails both times, so no ticket is open and both turns try
+    # again for policy; neither is ever a tool_failures escalation.
+    from agent.loop import TOOL_FAILURE_MESSAGE
+
+    harness = Harness(
+        tool_request(("create_refund", BIG_REFUND)),
+        escalator=FakeEscalator(escalate_error=StoreUnavailable("down")),
+    )
+    first = harness.run()
+
+    second = harness.next_turn(tool_request(("create_refund", BIG_REFUND)))
+
+    assert harness.triggers() == ["policy_requires_escalation", "policy_requires_escalation"]
+    assert _reply(first) == ReplyEvent(TOOL_FAILURE_MESSAGE, "answered")
+    assert _reply(second) == ReplyEvent(TOOL_FAILURE_MESSAGE, "answered")
+    assert harness.store.writes == []
 
 
 def test_case_with_human_results_never_escalate_again() -> None:

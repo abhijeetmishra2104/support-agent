@@ -4,6 +4,7 @@ The fake store answers like the real one, including its 409 codes. The tool cloc
 fixed at FAKE_NOW, the moment the fake store's dates are measured from.
 """
 
+import dataclasses
 import json
 from datetime import timedelta
 from typing import Any, get_args
@@ -618,4 +619,62 @@ def test_store_failing_the_refund_list_gives_store_unavailable_without_writing()
     )
 
     assert result == STORE_UNAVAILABLE
+    assert store.writes == []
+
+
+# Feature 15: after the customer asked for a refund above $100, a smaller one on an order
+# paid above $100 must escalate. The loop sets the fact on the context; the tool passes it
+# to the policy.
+
+
+def run_after_over_limit_request(
+    arguments: dict[str, Any], store: FakeStore, *, requested: bool = True
+) -> ToolResult:
+    context = dataclasses.replace(
+        tool_context(1, store.transport, now=FAKE_NOW), over_limit_refund_requested=requested
+    )
+    return run_tool("create_refund", json.dumps(arguments), context)
+
+
+def test_the_context_has_no_over_limit_request_by_default() -> None:
+    context = tool_context(1, default_store().transport, now=FAKE_NOW)
+
+    assert context.over_limit_refund_requested is False
+
+
+def test_after_an_over_limit_request_a_50_dollar_refund_on_a_large_order_is_not_made() -> None:
+    store = store_with(delivered(total_cents=20_000))
+
+    result = run_after_over_limit_request(refund_args(amount_cents=5000), store)
+
+    assert_decision(result, "MustEscalate", "refund_split_after_over_limit_request")
+    assert store.writes == []
+
+
+def test_without_an_over_limit_request_the_same_refund_is_made() -> None:
+    store = store_with(delivered(total_cents=20_000))
+
+    result = run_after_over_limit_request(refund_args(amount_cents=5000), store, requested=False)
+
+    assert output(result)["decision"] == "Allowed"
+    assert [w.body["amount_cents"] for w in store.writes] == [5000]
+
+
+def test_after_an_over_limit_request_a_refund_on_a_small_order_is_still_made() -> None:
+    store = store_with(delivered(total_cents=4500))
+
+    result = run_after_over_limit_request(refund_args(amount_cents=2000), store)
+
+    assert output(result)["decision"] == "Allowed"
+    assert [w.body["amount_cents"] for w in store.writes] == [2000]
+
+
+def test_the_over_limit_fact_cannot_come_from_the_tool_arguments() -> None:
+    store = store_with(delivered(total_cents=20_000))
+
+    result = run_after_over_limit_request(
+        refund_args(amount_cents=5000, over_limit_refund_requested=False), store
+    )
+
+    assert_decision(result, "MustEscalate", "refund_split_after_over_limit_request")
     assert store.writes == []

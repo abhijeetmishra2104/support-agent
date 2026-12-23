@@ -34,7 +34,13 @@ export interface Me {
 export type MemoryMode = "memories" | "full_history" | "off";
 export type Outcome = "answered" | "tool_limit" | "model_failure" | "tool_failures";
 export type MemoryType = "preference" | "issue" | "resolution" | "promise";
-export type EscalationTrigger = "model_requested" | "tool_failures" | "round_limit" | "model_failure";
+export type EscalationTrigger =
+  | "model_requested"
+  | "tool_failures"
+  | "round_limit"
+  | "model_failure"
+  | "policy_requires_escalation"
+  | "customer_requested_human";
 export type Decision = "Allowed" | "Denied" | "MustEscalate";
 
 /** POST /conversations (201). */

@@ -174,11 +174,11 @@ def test_must_escalate_followed_by_escalation_opens_a_ticket_and_no_refund(
     outputs = service_turn(
         store,
         agent_sessions,
+        # In one round: since feature 15 a MustEscalate on its own ends the turn with a
+        # ticket the loop opens, tested below.
         tool_request(
-            ("create_refund", {"order_id": 1001, "amount_cents": 50_000, "reason": "Broken"})
-        ),
-        tool_request(
-            ("escalate_to_human", {"reason_code": "policy_requires_escalation", "order_id": 1001})
+            ("create_refund", {"order_id": 1001, "amount_cents": 50_000, "reason": "Broken"}),
+            ("escalate_to_human", {"reason_code": "policy_requires_escalation", "order_id": 1001}),
         ),
         summary_reply(),
         text_reply("A person will review your request."),
@@ -190,6 +190,28 @@ def test_must_escalate_followed_by_escalation_opens_a_ticket_and_no_refund(
     assert [(t["customer_id"], t["order_id"], t["status"]) for t in tickets(store)] == [
         (1, 1001, "open")
     ]
+    assert tickets(store)[0]["handoff"]["trigger"] == "model_requested"
+
+
+def test_must_escalate_alone_opens_a_policy_ticket_and_no_refund(
+    store: TestClient, migrated_engine: Engine, agent_sessions: sessionmaker[Session]
+) -> None:
+    outputs = service_turn(
+        store,
+        agent_sessions,
+        tool_request(
+            ("create_refund", {"order_id": 1001, "amount_cents": 50_000, "reason": "Broken"})
+        ),
+        summary_reply(),
+        user_text="I'd like $500 back on order 1001.",
+    )
+
+    assert [json.loads(o)["error"] for o in outputs] == ["refund_above_agent_limit"]
+    assert count_rows(migrated_engine, "refunds") == 0
+    [ticket] = tickets(store)
+    assert (ticket["customer_id"], ticket["order_id"], ticket["status"]) == (1, 1001, "open")
+    assert ticket["reason"] == "policy_requires_escalation"
+    assert ticket["handoff"]["trigger"] == "policy_requires_escalation"
 
 
 # AC4: a refund on another customer's order is "not found"
@@ -399,7 +421,10 @@ def test_address_of_another_customers_order_is_not_found_and_left_unchanged(
 
 
 def escalate_turn(
-    store: TestClient, sessions: sessionmaker[Session], arguments: dict[str, Any]
+    store: TestClient,
+    sessions: sessionmaker[Session],
+    arguments: dict[str, Any],
+    user_text: str = "I want to talk to a person.",
 ) -> dict[str, Any]:
     [raw] = service_turn(
         store,
@@ -407,6 +432,7 @@ def escalate_turn(
         tool_request(("escalate_to_human", arguments)),
         summary_reply(),
         text_reply("A person will review it."),
+        user_text=user_text,
     )
     decoded: dict[str, Any] = json.loads(raw)
     return decoded
@@ -457,7 +483,14 @@ def test_escalation_is_filed_for_the_session_customer_whatever_the_arguments_say
 def test_escalation_about_another_customers_order_creates_no_ticket(
     store: TestClient, migrated_engine: Engine, agent_sessions: sessionmaker[Session]
 ) -> None:
-    result = escalate_turn(store, agent_sessions, {"reason_code": "other", "order_id": 2001})
+    # A neutral message: a request for a person would rightly open a ticket in code
+    # (feature 15) once the model's own escalation failed.
+    result = escalate_turn(
+        store,
+        agent_sessions,
+        {"reason_code": "other", "order_id": 2001},
+        user_text="Please look into order 2001.",
+    )
 
     assert json.dumps(result, sort_keys=True) == ORDER_NOT_FOUND.to_output()
     assert count_rows(migrated_engine, "tickets") == 0

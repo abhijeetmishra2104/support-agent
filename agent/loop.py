@@ -5,6 +5,18 @@ results to the conversation and call it again. Stop when it answers in text, whe
 tool-round limit is reached, when the same tool has failed twice, or when the model cannot
 be reached. The last three hand the conversation to a person on their own.
 
+A policy decision of MustEscalate also hands the conversation to a person as soon as its
+tool round ends, unless a ticket is already open: the model is told why, but in practice it
+often answered in text without escalating. Writes later in that round are saved as not run.
+Once the customer has asked in this conversation for a refund above the agent's limit, the
+refund tool is told so, and a smaller refund on a larger order must escalate rather than
+split that request.
+
+When this turn's customer message clearly asks for a person and the turn ends in a reply
+without any escalation, the loop opens a ticket before replying, and the reply is the
+handed-off message rather than the model's text. Customer text only ever decides whether to
+escalate; every ticket the loop opens has its trigger's code as the reason.
+
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 
@@ -30,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from agent.announcements import unkept_announcement
+from agent.customer_requests import asks_for_human, asks_for_refund_above, customer_messages
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -45,7 +58,7 @@ from agent.llm import (
     user_item,
 )
 from agent.prompts import with_follow_through
-from agent.tools import run_tool, tool_definitions
+from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
     TOOL_NOT_RUN,
@@ -146,6 +159,14 @@ def run_turn(
     are the definitions offered to the model, by default every tool."""
     question = user_item(user_text)
     recorder.add_items([question])
+    # Read from the customer's own messages only: context items and notes are never scanned.
+    tool_context = dataclasses.replace(
+        tool_context,
+        over_limit_refund_requested=tool_context.over_limit_refund_requested
+        or _asked_over_limit(history, user_text),
+    )
+    # This turn's message only: a request answered in an earlier turn is not repeated.
+    wants_human = asks_for_human(user_text)
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
     conversation = [*history, question.item]
@@ -175,14 +196,13 @@ def run_turn(
             return
 
         if not response.tool_calls:
-            if not response.text.strip():
-                yield _empty_reply(recorder, held_back)
-                return
-            if _needs_follow_up(response, called, followed_up, round_number):
+            if response.text.strip() and _needs_follow_up(
+                response, called, followed_up, round_number
+            ):
                 followed_up = True
                 draft = response
                 continue
-            yield _model_reply(recorder, response)
+            yield _final_reply(recorder, tool_context, wants_human, response, held_back)
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -193,14 +213,19 @@ def run_turn(
 
         outputs: list[str] = []
         failed_twice = False
+        must_escalate: list[ToolCall] = []
         try:
             for index, call in enumerate(response.tool_calls):
                 yield ToolCallEvent(call.call_id, call.name, call.arguments)
                 # A ticket opened by this call can then show the round that led to it.
                 pending = _round_so_far(response, outputs)
-                result = _run_call(index, call, dataclasses.replace(tool_context, pending=pending))
+                result = _run_call(
+                    index, call, dataclasses.replace(tool_context, pending=pending), must_escalate
+                )
                 outputs.append(result.to_output())
                 yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
+                if result.decision == "MustEscalate":
+                    must_escalate.append(call)
                 if result.notes:
                     yield MemoriesEvent("search", result.notes)
                 if _is_failure(call.name, result.error):
@@ -221,6 +246,18 @@ def run_turn(
                 recorder, tool_context, "tool_failures", TOOL_FAILURE_MESSAGE, "tool_failures"
             )
             return
+        if must_escalate:
+            status = _escalate_unless_open(
+                tool_context, "policy_requires_escalation", _call_order_id(must_escalate[0])
+            )
+            # "open": a person already has the case (the model escalated in this round, or
+            # a ticket was open), so the model answers as before.
+            if status != "open":
+                # On failure, no promise of a follow-up, and no further call that could
+                # try the refund again.
+                text = HANDED_OFF_MESSAGE if status == "escalated" else TOOL_FAILURE_MESSAGE
+                yield _canned_reply(recorder, text, "answered")
+                return
 
 
 def _request(
@@ -236,6 +273,24 @@ def _request(
     return ModelRequest(
         with_follow_through(instructions), [*conversation, *draft.output_items], offered
     )
+
+
+def _final_reply(
+    recorder: TurnRecorder,
+    context: ToolContext,
+    wants_human: bool,
+    response: ModelResponse,
+    held_back: ModelResponse | None,
+) -> ReplyEvent:
+    """The turn's reply when the model answered in text. A customer who asked for a person
+    gets one: the model often offered help instead. Checked on the final reply only, after
+    any held-back draft, so the ticket shows everything the turn did. If a ticket is already
+    open or opening one fails, the model's own reply goes out as before."""
+    if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
+        return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
+    if not response.text.strip():
+        return _empty_reply(recorder, held_back)
+    return _model_reply(recorder, response)
 
 
 def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
@@ -301,10 +356,35 @@ def _error_code(output: object) -> str | None:
     return error if isinstance(error, str) else None
 
 
-def _run_call(index: int, call: ToolCall, context: ToolContext) -> ToolResult:
+def _run_call(
+    index: int, call: ToolCall, context: ToolContext, must_escalate: Sequence[ToolCall]
+) -> ToolResult:
+    """Run one call of a round. Once a call in the round returned MustEscalate, a later write
+    is not run: a refund or address change made next to the refused one would decide part
+    of the case the person is about to review. Lookups and escalate_to_human still run, so
+    the model can still escalate on its own."""
     if index >= MAX_TOOL_CALLS_PER_ROUND:
         return TOO_MANY_TOOL_CALLS
+    if must_escalate and is_write(call.name):
+        return TOOL_NOT_RUN
     return run_tool(call.name, call.arguments, context)
+
+
+def _asked_over_limit(history: Sequence[dict[str, Any]], user_text: str) -> bool:
+    """Whether any customer message so far, this turn's included, asked for a refund above
+    the agent's limit."""
+    return any(asks_for_refund_above(text) for text in [*customer_messages(history), user_text])
+
+
+def _call_order_id(call: ToolCall) -> int | None:
+    """The order a call named, for the ticket. Only read after the tool returned a policy
+    decision, which it gives only for an order it found on this customer's account."""
+    try:
+        arguments = json.loads(call.arguments)
+    except ValueError:
+        return None
+    value = arguments.get("order_id") if isinstance(arguments, dict) else None
+    return value if type(value) is int else None
 
 
 def _hand_off(
@@ -320,9 +400,26 @@ def _hand_off(
     return _canned_reply(recorder, text, outcome)
 
 
-def _auto_escalate(context: ToolContext, trigger: EscalationTrigger) -> bool:
-    # The reason is the trigger's code: nothing model-written goes into an automatic ticket.
-    request = EscalationRequest(trigger=trigger, reason=trigger, order_id=None)
+def _escalate_unless_open(
+    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+) -> Literal["open", "escalated", "failed"]:
+    """Open a ticket unless the conversation already has one, so no second ticket is ever
+    opened for the same case."""
+    try:
+        if context.escalator.is_escalated():
+            return "open"
+    except Exception:
+        logger.warning("Checking for an open ticket (%s) failed", trigger, exc_info=True)
+        return "failed"
+    return "escalated" if _auto_escalate(context, trigger, order_id) else "failed"
+
+
+def _auto_escalate(
+    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+) -> bool:
+    # The reason is the trigger's code: nothing model-written or customer-written goes into
+    # an automatic ticket.
+    request = EscalationRequest(trigger=trigger, reason=trigger, order_id=order_id)
     try:
         context.escalator.escalate(request)
     except Exception:

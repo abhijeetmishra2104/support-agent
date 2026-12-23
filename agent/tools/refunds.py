@@ -73,6 +73,7 @@ def create_refund(arguments: dict[str, Any], context: ToolContext) -> ToolResult
         amount_cents=args.amount_cents,
         past_refunds=[_past_refund(refund) for refund in refunds],
         now=context.now(),
+        over_limit_requested=context.over_limit_refund_requested,
     )
     if isinstance(outcome, OrderNotFound):
         return ORDER_NOT_FOUND

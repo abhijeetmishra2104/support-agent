@@ -25,7 +25,16 @@ def utc_now() -> datetime:
 
 
 # What started an escalation: the model asking for it, or one of the automatic triggers.
-EscalationTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+# The last two are opened by the loop when a policy decision must escalate and when the
+# customer clearly asks for a person.
+EscalationTrigger = Literal[
+    "model_requested",
+    "tool_failures",
+    "round_limit",
+    "model_failure",
+    "policy_requires_escalation",
+    "customer_requested_human",
+]
 # Why the model asked for a person: a fixed list, so no model-written text reaches a ticket.
 ReasonCode = Literal[
     "customer_requested_human",
@@ -136,7 +145,9 @@ class ToolContext:
     `escalator` has no default, so no context can be built that skips the escalated-state
     check. `pending` holds the current round's items that are not saved yet, so a ticket
     opened mid-round still shows the call that opened it. `memory` is the session
-    customer's saved notes, read only by the memory tools.
+    customer's saved notes, read only by the memory tools. `over_limit_refund_requested` is
+    set by the loop when the customer's own messages asked for a refund above the agent's
+    limit; it never comes from the model's arguments.
     """
 
     customer_id: int
@@ -145,6 +156,7 @@ class ToolContext:
     escalator: Escalator = field(kw_only=True)
     pending: tuple[dict[str, Any], ...] = field(default=(), kw_only=True)
     memory: MemoryAccess = field(default=NO_MEMORY, kw_only=True)
+    over_limit_refund_requested: bool = field(default=False, kw_only=True)
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]

@@ -106,10 +106,15 @@ def _transcript(client: TestClient, conversation_id: int) -> dict[str, Any]:
 
 
 def _refund_then_escalate() -> list[ModelResponse]:
-    """Try the over-limit refund, then hand off as policy requires, then answer."""
+    """Try the over-limit refund and hand off as policy requires in the same round, then
+    answer. (Since feature 15 a MustEscalate on its own ends the turn with a ticket the
+    loop opens; asking for both in one round keeps the model's own escalation here.)"""
     return [
-        tool_request(("create_refund", OVER_LIMIT_REFUND), call_ids=["c_refund"]),
-        tool_request(("escalate_to_human", ESCALATE), call_ids=["c_escalate"]),
+        tool_request(
+            ("create_refund", OVER_LIMIT_REFUND),
+            ("escalate_to_human", ESCALATE),
+            call_ids=["c_refund", "c_escalate"],
+        ),
         summary_reply(
             customer_goal="Get a full refund for broken headphones on order 1002.",
             next_step="Review the refund request for order 1002.",
@@ -196,16 +201,14 @@ def test_a_turn_lists_the_customer_message_tool_steps_and_reply_in_order(
     messages = _transcript(agent_client, conversation_id)["messages"]
     steps = [(m["kind"], m["tool_name"]) for m in messages]
 
-    order = [
-        steps.index(("user", None)),
-        steps.index(("tool_call", "create_refund")),
-        steps.index(("tool_result", "create_refund")),
-        steps.index(("tool_call", "escalate_to_human")),
-        steps.index(("tool_result", "escalate_to_human")),
-        steps.index(("assistant", None)),
-    ]
-    assert order == sorted(order)
-    assert messages[order[-1]]["text"] == AGENT_REPLY
+    user = steps.index(("user", None))
+    reply = steps.index(("assistant", None))
+    # Both calls are in one round: each call comes before its own result, and the whole
+    # round sits between the customer's message and the reply.
+    for tool in ("create_refund", "escalate_to_human"):
+        call, result = steps.index(("tool_call", tool)), steps.index(("tool_result", tool))
+        assert user < call < result < reply
+    assert messages[reply]["text"] == AGENT_REPLY
 
 
 def test_every_transcript_entry_has_the_documented_fields(

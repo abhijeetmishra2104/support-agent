@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import pytest
 
-from agent.tools import MAX_ARGUMENTS_LENGTH, TOOLS, run_tool, tool_definitions
+from agent.tools import MAX_ARGUMENTS_LENGTH, TOOLS, is_write, run_tool, tool_definitions
 from agent.tools import base as tools_base
 from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolContext, ToolResult
 from agent.tools.store_client import StoreClient
@@ -121,6 +121,26 @@ def test_escalate_to_human_takes_a_reason_code_and_an_optional_order() -> None:
         "order_id": ["integer", "null"],
     }
     assert "enum" in properties["reason_code"]
+
+
+# Which tools change an order (feature 15: writes after a MustEscalate are not run)
+
+WRITE_TOOLS = ("create_refund", "change_shipping_address")
+
+
+@pytest.mark.parametrize("name", WRITE_TOOLS)
+def test_the_refund_and_address_tools_are_writes(name: str) -> None:
+    assert is_write(name) is True
+
+
+@pytest.mark.parametrize("name", [n for n in TOOL_NAMES if n not in WRITE_TOOLS])
+def test_the_lookup_escalation_and_memory_tools_are_not_writes(name: str) -> None:
+    assert is_write(name) is False
+
+
+@pytest.mark.parametrize("name", ["refund_order", "", "CREATE_REFUND", "create_refund "])
+def test_an_unknown_tool_name_is_not_a_write(name: str) -> None:
+    assert is_write(name) is False
 
 
 # Results
