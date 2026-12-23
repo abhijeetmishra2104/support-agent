@@ -115,8 +115,9 @@ def _request_stands(sentence: str, position: int) -> bool:
 # A request for a refund above the limit
 
 # At most nine digits before the point, or twelve in thousands groups, so int() never meets
-# a number too long to read (Python refuses more than 4,300 digits). The boundary stops a match on part of a longer
-# number: "$250.999" or a 5,000-digit run is no amount at all, not a shorter one.
+# a number too long to read (Python refuses more than 4,300 digits). The boundary stops a
+# match on part of a longer number: "$250.999" or a 5,000-digit run is no amount at all,
+# not a shorter one.
 _NUMBER: Final = r"(?:\d{1,3}(?:,\d{3}){1,3}|\d{1,9})(?:\.\d{1,2})?(?![,.]?\d)"
 _AMOUNT: Final = (
     rf"(?P<amount>\$\s*(?:{_NUMBER})|usd\s*(?:{_NUMBER})"
@@ -188,9 +189,8 @@ def _request_counts(sentence: str, match: re.Match[str]) -> bool:
     refund that was already made."""
     if _negated(sentence, match.start()):
         return False
-    if _FOLLOWED_BY_PURCHASE.match(sentence, match.end("amount")) and _PART_OF_IT.search(
-        sentence
-    ):
+    after_amount = match.end("amount")
+    if _FOLLOWED_BY_PURCHASE.match(sentence, after_amount) and _PART_OF_IT.search(sentence):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
         return False
