@@ -79,13 +79,17 @@ _STRETCH_BREAK: Final = re.compile(
     r"[;:\u2014\u2013]|,(?!\d)|\b(?:and|but|so|because|since|as|though|although|while)\b"
 )
 # A refund request turned down right after its wording: "a full refund is not what I want",
-# "a $250 refund isn't what I'm after", "full refund or not". Only right after it (an order
-# may come between), so "I want a full refund because the lamp is not what I ordered" and
-# "I want a full refund, not a replacement" still ask for one.
+# "a $250 refund isn't what I'm after". Only right after it (an order may come between), so
+# "I want a full refund because the lamp is not what I ordered" and "I want a full refund,
+# not a replacement" still ask for one.
 _REFUSED_AFTER: Final = re.compile(
-    rf"{_ON_ORDER}\s+(?:(?:(?:is|was|would\s+be)\s+not|isn't|wasn't|wouldn't\s+be)\s+"
-    r"(?:really\s+|exactly\s+)?(?:what|necessary|needed)\b|or\s+not\b)"
+    rf"{_ON_ORDER}\s+(?:(?:is|was|would\s+be)\s+not|isn't|wasn't|wouldn't\s+be)\s+"
+    r"(?:really\s+|exactly\s+)?(?:what|necessary|needed)\b"
 )
+# "Full refund or not, I need order 1002 by Friday" sets the refund aside, but only when the
+# wording opens the sentence: "Can I get a full refund or not?" still asks for one.
+_OR_NOT_AFTER: Final = re.compile(rf"{_ON_ORDER}\s+or\s+not\b")
+_OPENING_ARTICLE: Final = re.compile(r"(?:(?:a|an|the)\s+)?")
 
 
 class _PutOffWords:
@@ -112,6 +116,9 @@ def _put_off_or_refused(sentence: str, match: re.Match[str], put_off: _PutOffWor
     match, not from a copy of the clause, so each check reads only a few words."""
     after = match.end()
     if _PUT_OFF_AFTER.match(sentence, after) or _REFUSED_AFTER.match(sentence, after):
+        return True
+    opens_sentence = _OPENING_ARTICLE.fullmatch(sentence, 0, match.start()) is not None
+    if opens_sentence and _OR_NOT_AFTER.match(sentence, after):
         return True
     return put_off.before(match.start())
 
