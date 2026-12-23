@@ -2,10 +2,15 @@
 AC8).
 
 With `context_tokens` set, every request of a turn (each tool round, and the follow-up
-request with a held-back draft) is checked before it is sent: when the estimate plus the
-answer reserve is over the context size, the oldest whole earlier turns are left out and a
-fixed note takes their place, right after the context items. The current turn, the context
-items, the instructions and the tools are never left out. Only the request changes: what
+request with a held-back draft) is checked before it is sent. It is first sent with as much
+history as will most likely be accepted (the likely fit): when the estimate divided by the
+smallest overcount measured in calibration is over the context size, the oldest whole
+earlier turns are left out and a fixed note takes their place, right after the context
+items. Only when the model rejects that request is it sent again trimmed to the
+conservative fit (the estimate plus the answer reserve within the context size), and then,
+if that leaves out nothing more or is rejected too, with every earlier turn left out. Each
+request is sent at most once. The current turn, the context items, the instructions and
+the tools are never left out. Only the request changes: what
 the loop saves, and everything it decides from the history (the escalation rules of feature
 15, the tool-failure count), still sees the whole conversation. Without `context_tokens`,
 or with 0, the request is exactly what it was before.
@@ -16,6 +21,7 @@ The model is scripted and records every request; the store and escalator are fak
 import copy
 import json
 import logging
+import math
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -103,7 +109,16 @@ def flatten(groups: Sequence[Sequence[dict[str, Any]]]) -> list[dict[str, Any]]:
 
 
 def within_budget(request: ModelRequest) -> bool:
+    """The conservative fit: the estimate plus the answer reserve."""
     return estimate(request) + reserve() <= CONTEXT
+
+
+def likely_fits(request: ModelRequest) -> bool:
+    """The likely fit: the estimate divided by the smallest measured overcount, rounded up,
+    with no answer reserve."""
+    from agent.context_fit import ESTIMATE_MIN_OVERCOUNT
+
+    return math.ceil(estimate(request) / ESTIMATE_MIN_OVERCOUNT) <= CONTEXT
 
 
 def strings(value: Any) -> list[str]:
@@ -136,21 +151,66 @@ def left_out_turns(
     raise AssertionError("the request is not the note and the newest whole turns")
 
 
-# AC1: the request fits, the oldest whole turns go, the note comes first
+def expected_input(
+    sent: ModelRequest,
+    history: Sequence[dict[str, Any]],
+    context_items: Sequence[dict[str, Any]],
+    current: Sequence[dict[str, Any]],
+    *,
+    likely: bool,
+) -> list[dict[str, Any]]:
+    """What the spec asks the likely or the conservative fit to send, with the instructions
+    and tools of `sent`: everything if it fits, else the note and the newest whole turns,
+    leaving out the fewest oldest turns that make it fit (all of them if none do)."""
+    check = likely_fits if likely else within_budget
+
+    def fitting(items: list[dict[str, Any]]) -> bool:
+        return check(ModelRequest(sent.instructions, items, sent.tools))
+
+    everything = [*context_items, *history, *current]
+    if fitting(everything):
+        return everything
+    turns = turns_of(history)
+    for left_out in range(1, len(turns) + 1):
+        candidate = [*context_items, NOTE, *flatten(turns[left_out:]), *current]
+        if fitting(candidate):
+            return candidate
+    return [*context_items, NOTE, *current]
 
 
-def test_a_long_history_is_sent_within_the_budget() -> None:
+def just_over_the_conservative_fit(
+    first: Sequence[dict[str, Any]], user_text: str, context_items: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """`first`, then one turn padded until the whole request is just over the conservative
+    fit: only the likely fit sends it whole."""
+    probe = Harness(text_reply(ANSWER))
+    probe.run(user_text, context_items=context_items)
+    [sent] = probe.model.requests
+    for length in range(0, 20_000, 20):
+        history = [*first, *long_turn(90, length)]
+        items = [*context_items, *history, user_item(user_text).item]
+        request = ModelRequest(sent.instructions, items, sent.tools)
+        if not within_budget(request):
+            assert likely_fits(request)
+            return history
+    raise AssertionError("no padding put the request just over the conservative fit")
+
+
+# AC1: the request likely fits, the oldest whole turns go, the note comes first
+
+
+def test_a_long_history_is_first_sent_within_the_likely_fit() -> None:
     history = long_history()
     harness = Harness(text_reply(ANSWER))
     full = ModelRequest(
         INSTRUCTIONS, [NOTES_BLOCK, *history, user_item(QUESTION).item], tool_definitions()
     )
-    assert not within_budget(full)  # the whole history would not fit
+    assert not likely_fits(full)  # the whole history would not fit
 
     harness.run(QUESTION, history, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
 
     [request] = harness.model.requests
-    assert within_budget(request)
+    assert likely_fits(request)
     assert request.input[0] == NOTES_BLOCK
     assert request.input[1] == NOTE
     assert request.input[-1] == user_item(QUESTION).item
@@ -165,13 +225,13 @@ def test_the_fewest_oldest_whole_turns_are_left_out() -> None:
     [request] = harness.model.requests
     left_out = left_out_turns(request, history, [user_item(QUESTION).item])
     turns = turns_of(history)
-    # One turn fewer left out would not have fitted.
+    # One turn fewer left out would not have likely fitted.
     one_more = ModelRequest(
         request.instructions,
         [NOTES_BLOCK, NOTE, *flatten(turns[left_out - 1 :]), user_item(QUESTION).item],
         request.tools,
     )
-    assert not within_budget(one_more)
+    assert not likely_fits(one_more)
 
 
 def test_the_note_comes_first_without_context_items() -> None:
@@ -182,6 +242,29 @@ def test_the_note_comes_first_without_context_items() -> None:
     [request] = harness.model.requests
     assert request.input[0] == NOTE
     assert request.input.count(NOTE) == 1
+
+
+def test_a_history_the_conservative_fit_would_trim_is_sent_whole_in_every_round(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    follow_up = "Fine, just do $100 then."
+    opener = [user_item(OVER_LIMIT_ASK).item, message_item("I can't refund above $100 myself.")]
+    history = just_over_the_conservative_fit(opener, follow_up, [NOTES_BLOCK])
+    harness = Harness(
+        tool_request(("get_order", {"order_id": LARGE_ORDER}), call_ids=["c1"]),
+        text_reply(ANSWER),
+    )
+
+    harness.run(follow_up, history, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, second = harness.model.requests
+    assert not within_budget(first)  # the conservative fit would have left the opener out
+    for request in (first, second):
+        assert request.input[: len(history) + 1] == [NOTES_BLOCK, *history]
+        assert NOTE not in request.input
+        assert holds(request, OVER_LIMIT_ASK)
+    assert fit_records(caplog) == []
 
 
 def test_every_round_of_a_turn_is_fitted() -> None:
@@ -196,7 +279,7 @@ def test_every_round_of_a_turn_is_fitted() -> None:
 
     assert len(harness.model.requests) == 4
     for request in harness.model.requests:
-        assert within_budget(request)
+        assert likely_fits(request)
         assert request.input[0] == NOTE
 
 
@@ -245,8 +328,8 @@ def test_the_follow_up_request_keeps_the_draft_and_the_follow_up_instructions() 
     tail = [user_item(QUESTION).item, *draft.output_items]
     assert follow_up.input[-len(tail) :] == tail
     assert follow_up.input[:2] == [NOTES_BLOCK, NOTE]
-    assert within_budget(first)
-    assert within_budget(follow_up)
+    assert likely_fits(first)
+    assert likely_fits(follow_up)
 
 
 def test_fixed_parts_over_the_budget_send_only_the_context_note_and_current_turn(
@@ -452,9 +535,11 @@ def test_each_trimmed_request_logs_one_line_of_counts(caplog: pytest.LogCaptureF
         assert not any(CUSTOMER_MARKER in s for s in strings(record.args))
 
 
-# Review fix: a rejected request is tried once more with every earlier turn left out.
-# The estimate can undercount (rare characters, long JSON), so a request the estimate let
-# through can still be too large; the model then rejects it as a bad request.
+# A rejected request is sent again: first trimmed to the conservative fit, then with every
+# earlier turn left out, each only if its input differs from what was already sent, so at
+# most three requests. The likely fit is sent first and can be too large, and the estimate
+# itself can undercount (rare characters, long JSON); the model then rejects the request
+# as a bad request.
 
 EARLIER = "EARLIER-TURN-4b1d"
 
@@ -482,11 +567,41 @@ def retry_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
 
 
 FITS_WHOLE = marked_history(2, 300)
-TRIMMED = marked_history(6, 3000)
+# The oldest turn is too large for either fit and the newest fits both: the likely and the
+# conservative fit are the same request, with the note.
+SAME_FIT = [*marked_history(1, 20_000), *marked_history(1, 300)]
+# Turns of about 280 tokens: the likely fit keeps more of them than the conservative fit,
+# and the conservative fit still keeps some.
+MANY = marked_history(14, 1000)
+ALL_LEFT_OUT = [NOTES_BLOCK, NOTE, user_item(QUESTION).item]
 
 
-@pytest.mark.parametrize("history", [FITS_WHOLE, TRIMMED], ids=["fits-whole", "trimmed"])
-def test_a_rejected_request_is_retried_once_without_earlier_turns(
+def model_calls(harness: Harness) -> list[tuple[str, str | None]]:
+    return [(call.status, call.error_type) for call in harness.recorder.model_calls]
+
+
+def saved_without_ids(harness: Harness) -> list[dict[str, Any]]:
+    """message_item gives each item a fresh id, so compare the saved items without them."""
+    return [{k: v for k, v in item.item.items() if k != "id"} for item in harness.recorder.items]
+
+
+def answer_without_id() -> dict[str, Any]:
+    return {k: v for k, v in message_item(ANSWER).items() if k != "id"}
+
+
+def assert_three_distinct_fits(first: ModelRequest) -> None:
+    """MANY's likely fit, conservative fit and no-earlier-turns request all differ."""
+    current = [user_item(QUESTION).item]
+    likely = expected_input(first, MANY, [NOTES_BLOCK], current, likely=True)
+    conservative = expected_input(first, MANY, [NOTES_BLOCK], current, likely=False)
+    assert first.input == likely
+    assert conservative != likely
+    assert conservative != ALL_LEFT_OUT
+    assert holds(ModelRequest(first.instructions, conservative, first.tools), EARLIER)
+
+
+@pytest.mark.parametrize("history", [FITS_WHOLE, SAME_FIT], ids=["fits-whole", "same-fit"])
+def test_a_rejected_request_whose_conservative_fit_is_the_same_is_sent_without_earlier_turns(
     history: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG, logger=LOGGER)
@@ -497,7 +612,9 @@ def test_a_rejected_request_is_retried_once_without_earlier_turns(
 
     first, retry = harness.model.requests
     assert holds(first, EARLIER)  # at least one earlier turn was kept
-    assert retry.input == [NOTES_BLOCK, NOTE, user_item(QUESTION).item]
+    current = [user_item(QUESTION).item]
+    assert first.input == expected_input(first, history, [NOTES_BLOCK], current, likely=False)
+    assert retry.input == ALL_LEFT_OUT
     assert retry.instructions == first.instructions
     assert retry.tools == first.tools
     reply = last_reply(events)
@@ -628,3 +745,147 @@ def test_a_transient_error_then_an_answer_sends_the_same_request_again() -> None
     assert again == first
     assert holds(again, EARLIER)
     assert last_reply(events).text == ANSWER
+
+
+def test_a_rejected_likely_fit_is_sent_again_within_the_conservative_fit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(permanent(), text_reply(ANSWER))
+
+    events = harness.run(QUESTION, MANY, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, retry = harness.model.requests
+    assert_three_distinct_fits(first)
+    assert not within_budget(first)
+    current = [user_item(QUESTION).item]
+    assert retry.input == expected_input(first, MANY, [NOTES_BLOCK], current, likely=False)
+    assert within_budget(retry)
+    assert (retry.instructions, retry.tools) == (first.instructions, first.tools)
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (ANSWER, "answered")
+    assert harness.triggers() == []
+    assert len(retry_records(caplog)) == 1
+
+
+def test_a_rejected_conservative_fit_is_sent_once_more_without_earlier_turns() -> None:
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    events = harness.run(QUESTION, MANY, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, conservative, last = harness.model.requests
+    assert_three_distinct_fits(first)
+    current = [user_item(QUESTION).item]
+    assert conservative.input == expected_input(first, MANY, [NOTES_BLOCK], current, likely=False)
+    assert last.input == ALL_LEFT_OUT
+    assert (last.instructions, last.tools) == (first.instructions, first.tools)
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (ANSWER, "answered")
+    assert harness.triggers() == []
+
+
+def test_each_of_three_attempts_is_recorded_and_the_turn_is_saved_once() -> None:
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    harness.run(QUESTION, MANY, context_tokens=CONTEXT)
+
+    assert model_calls(harness) == [
+        ("error", "BadRequestError"),
+        ("error", "BadRequestError"),
+        ("ok", None),
+    ]
+    assert harness.recorder.purposes == ["turn", "turn", "turn"]
+    assert saved_without_ids(harness) == [user_item(QUESTION).item, answer_without_id()]
+
+
+def test_three_rejected_requests_hand_off_with_model_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(permanent(), permanent(), permanent(), text_reply("never reached"))
+
+    events = harness.run(QUESTION, MANY, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    assert len(harness.model.requests) == 3  # never a fourth
+    assert harness.model.requests[-1].input == ALL_LEFT_OUT
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert harness.triggers() == ["model_failure"]
+    assert model_calls(harness) == [("error", "BadRequestError")] * 3
+    assert len(retry_records(caplog)) == 2
+
+
+def test_a_model_that_rejects_everything_gets_at_most_three_requests() -> None:
+    def reject_all(request: ModelRequest) -> None:
+        raise permanent()
+
+    harness = Harness(text_reply("never reached"))
+    harness.model.before_call = reject_all
+
+    events = harness.run(QUESTION, MANY, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    requests = harness.model.requests
+    assert len(requests) == 3
+    assert len({json.dumps(r.input, sort_keys=True) for r in requests}) == 3  # each sent once
+    assert last_reply(events).outcome == "model_failure"
+
+
+def test_a_conservative_fit_with_no_earlier_turn_is_not_sent_twice(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    # One earlier turn: the likely fit sends it whole, the conservative fit leaves it out,
+    # so the request without earlier turns would only repeat the conservative one.
+    history = just_over_the_conservative_fit([], QUESTION, [NOTES_BLOCK])
+    harness = Harness(permanent(), permanent(), text_reply("never reached"))
+
+    events = harness.run(QUESTION, history, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, retry = harness.model.requests
+    assert first.input == [NOTES_BLOCK, *history, user_item(QUESTION).item]
+    assert retry.input == ALL_LEFT_OUT
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert harness.triggers() == ["model_failure"]
+    assert len(retry_records(caplog)) == 1
+
+
+def test_a_transient_error_on_the_conservative_retry_sends_the_same_request_again() -> None:
+    harness = Harness(permanent(), transient(), text_reply(ANSWER))
+
+    events = harness.run(QUESTION, MANY, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, conservative, again = harness.model.requests
+    assert_three_distinct_fits(first)
+    assert again == conservative != first
+    assert harness.sleep.calls == [1.0]
+    assert last_reply(events).text == ANSWER
+
+
+def test_each_retry_logs_one_line_of_counts(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    history = [
+        item
+        for number in range(14)
+        for item in [
+            user_item(f"{EARLIER} {CUSTOMER_MARKER} {_text(1000, str(number))}").item,
+            message_item("Noted."),
+        ]
+    ]
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    harness.run(f"{QUESTION} {CUSTOMER_MARKER}", history, context_tokens=CONTEXT)
+
+    assert len(harness.model.requests) == 3
+    records = retry_records(caplog)
+    assert len(records) == 2
+    for record in records:
+        message = record.getMessage()
+        assert "purpose=turn" in message
+        assert re.search(r"\bleft_out=\d+\b", message)
+        assert CUSTOMER_MARKER not in message
+        assert EARLIER not in message
+        assert not any(CUSTOMER_MARKER in s or EARLIER in s for s in strings(record.args))
