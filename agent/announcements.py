@@ -36,11 +36,22 @@ _PROGRESSIVE_SUBJECT = r"(?:i\s+am|i'm|i\s+will\s+be|i'll\s+be)"
 _ADVERB = r"(?:now|first|also|just|then|quickly|immediately|go\s+ahead\s+and|right\s+away)"
 _ADVERBS = rf"(?:{_ADVERB}\s+){{0,2}}"
 
-# Each verb as (base form, -ing form). "check back" is a promise to wait, not a lookup.
+# Each verb as (base form, -ing form). The lookaheads leave out phrases that use the same
+# verb but need no tool: waiting ("check back", "checking in"), keeping in touch ("update
+# you"), passing on feedback, and pointing to the policy ("refer you to"). "Check in our
+# system" is still a lookup, so "check in" counts as waiting only when no "our", "the",
+# "your" or "my" follows.
+_NOT_CHECK = r"(?!\s+back\b|\s+in\b(?!\s+(?:our|the|your|my)\b))"
+_NOT_PASS = r"(?!\s+(?:(?:it|this|that)\s+)?(?:on|along)\b)"
+_NOT_FORWARD = r"(?!\s+your\s+(?:feedback|comments)\b)"
+_NOT_REFER = r"(?!\s+you\s+to\b)"
+_NOT_FLAG = r"(?!\s+this\s+for\s+(?:our|the)\s+team\b)"
+_NOT_UPDATE = r"(?!\s+you\b)"
+
 _VERBS: Final[Mapping[ActionKind, tuple[tuple[str, str], ...]]] = MappingProxyType(
     {
         "lookup": (
-            (r"check(?!\s+back\b)", r"checking(?!\s+back\b)"),
+            (rf"check{_NOT_CHECK}", rf"checking{_NOT_CHECK}"),
             (r"look\s+(?:(?:it|that|this)\s+)?up", r"looking\s+(?:(?:it|that|this)\s+)?up"),
             (r"look\s+into", r"looking\s+into"),
             (r"verify", r"verifying"),
@@ -52,18 +63,18 @@ _VERBS: Final[Mapping[ActionKind, tuple[tuple[str, str], ...]]] = MappingProxyTy
         ),
         "escalate": (
             (r"escalate", r"escalating"),
-            (r"pass", r"passing"),
+            (rf"pass{_NOT_PASS}", rf"passing{_NOT_PASS}"),
             (r"hand", r"handing"),
-            (r"forward", r"forwarding"),
+            (rf"forward{_NOT_FORWARD}", rf"forwarding{_NOT_FORWARD}"),
             (r"transfer", r"transferring"),
-            (r"refer", r"referring"),
+            (rf"refer{_NOT_REFER}", rf"referring{_NOT_REFER}"),
             (r"connect\s+you", r"connecting\s+you"),
             (
                 r"(?:open|create|raise)\s+(?:a|an)\s+(?:new\s+)?(?:support\s+)?(?:ticket|case)",
                 r"(?:opening|creating|raising)\s+(?:a|an)\s+(?:new\s+)?(?:support\s+)?"
                 r"(?:ticket|case)",
             ),
-            (r"flag", r"flagging"),
+            (rf"flag{_NOT_FLAG}", rf"flagging{_NOT_FLAG}"),
         ),
         "write": (
             (r"process", r"processing"),
@@ -72,7 +83,7 @@ _VERBS: Final[Mapping[ActionKind, tuple[tuple[str, str], ...]]] = MappingProxyTy
             (r"submit", r"submitting"),
             (r"proceed", r"proceeding"),
             (r"refund", r"refunding"),
-            (r"update", r"updating"),
+            (rf"update{_NOT_UPDATE}", rf"updating{_NOT_UPDATE}"),
             (r"change", r"changing"),
             (r"apply", r"applying"),
             # "create" and "make" alone are too broad; only these objects are a write.
