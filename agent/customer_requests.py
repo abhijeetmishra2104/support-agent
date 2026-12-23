@@ -209,8 +209,13 @@ def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
 def _asks_for_part(sentence: str) -> bool:
     """Whether the sentence's words ask for part of something: "partial", "partly", "part
     of" (each unless negated in its clause), "by $30" or "maybe $20"."""
-    if any(not _negated(sentence, m.start()) for m in _PART_WORD.finditer(sentence)):
-        return True
+    for clause in _CLAUSE_BREAK.split(sentence):
+        # Only a clause's first partial word needs the negation check: a negation before it
+        # comes before every later one in the clause too, and checking each would re-read the
+        # clause once per word.
+        first = _PART_WORD.search(clause)
+        if first and not _NEGATION.search(clause, 0, first.start()):
+            return True
     return _PART_AMOUNT.search(sentence) is not None
 
 
