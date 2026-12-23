@@ -322,9 +322,9 @@ def _sentence_asks_for_full_refund(sentence: str, limit_cents: int) -> bool:
 
 
 def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not conditional, negated, put off or turned down, and not a refund already made
-    ("I already got a full
-    refund", "a full refund was issued", "order 1002 was fully refunded")."""
+    """Not conditional, negated, put off or turned down, and not a refund already made ("I
+    already got a full refund", "a full refund was issued", "order 1002 was fully
+    refunded")."""
     if not _request_stands(sentence, match.start()) or _put_off_or_refused(sentence, match):
         return False
     before = _clause_before(sentence, match.start())
