@@ -9,7 +9,9 @@ non-ASCII character as one token, every other character as 1/CHARS_PER_TOKEN of 
 a fixed overhead per request and per input item for what the chat template adds around
 them. The constants were calibrated against the input tokens Ollama reported in the full
 eval run 20261223T084720Z, so that the estimate is never below the real count for the
-requests logged there (tests/unit/agent/test_context_fit_calibration.py checks it).
+requests logged there (tests/unit/agent/test_context_fit_calibration.py checks it). Text
+unlike those requests can still be undercounted (see estimate_text_tokens), so the loop
+retries a rejected request once with every earlier turn left out.
 
 When a turn's request would not fit, the oldest whole turns of the conversation are left
 out of that request, and one fixed note takes their place. A turn is a customer message
@@ -47,8 +49,11 @@ HANDOFF_ESTIMATE_FACTOR: Final[float] = 1.15
 # requests of the run that could be rebuilt: min 4.09, max 4.64). The constant is the
 # minimum times 0.95, rounded down to 0.01, so the estimate errs high: 1.047 to 1.155
 # times the real count on the fixture, 1.047 to 1.179 on all 2,245 (at most 1.142 on the
-# 466 first calls with no history), never below it. Today's no-notes prompt and tools
-# with a short message and the answer reserve come to 3,437 of the 4,096.
+# 466 first calls with no history), never below it. Part of that margin comes from the
+# instructions and tool definitions, which the estimate overcounts by 360 to 480 tokens;
+# conversation text alone has less, so the margin shrinks if those parts shrink. Today's
+# no-notes prompt and tools with a short message and the answer reserve come to 3,437 of
+# the 4,096.
 CHARS_PER_TOKEN: Final[float] = 3.88
 # The chat template's own text around a request (system header, the tools preamble and
 # the open assistant turn) and around each item (role markers, tool-call tags). Fitted
@@ -69,8 +74,14 @@ _ASCII_DIGITS: Final[bytes] = b"0123456789"
 def estimate_text_tokens(text: str) -> int:
     """Tokens in `text`, rounded up. Digits are counted one each because the model's
     tokenizer splits numbers into single digits, and order numbers, amounts and dates are
-    full of them. A non-ASCII character is at least one token, and at least one per
-    character is what the run supports; such text is rare here."""
+    full of them. Every non-ASCII character is counted as one token.
+
+    The calibration covers what the run sent: English text, JSON tool outputs and a little
+    accented Latin. Text unlike it can be undercounted: rare emoji and combining marks
+    (several tokens for one character), long runs of punctuation, and base64 or other
+    random-looking strings (fewer characters per token than prose). The estimate is not a
+    guarantee; when it lets through a request that is too large, the model rejects it and
+    the loop's retry with every earlier turn left out is the backstop."""
     ascii_only = text.encode("ascii", "ignore")
     non_ascii = len(text) - len(ascii_only)
     digits = sum(ascii_only.count(digit) for digit in _ASCII_DIGITS)
