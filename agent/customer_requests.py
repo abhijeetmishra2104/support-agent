@@ -1,5 +1,5 @@
-"""Two facts read from the customer's own words: a request for a person, and a request for
-a refund above the agent's limit.
+"""Facts read from the customer's own words: a request for a person, a request for a refund
+above the agent's limit, a request for a full refund, and the order numbers a message names.
 
 Both are a fixed, tested phrase list rather than a model, so every phrasing that counts can
 be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
@@ -8,7 +8,8 @@ things as they were before: the model can still escalate on its own.
 
 A request counts only in a sentence that is not negated, conditional or about later, and an
 amount counts only when it is tied to refund wording in the same sentence. A price, or an
-earlier refund, is not a request.
+earlier refund, is not a request. An order number counts only when tied to the word "order":
+an amount, a date or a bare number is never an order.
 
 Standard library and the policy limits only, so the module stays small and easy to test.
 """
@@ -253,6 +254,78 @@ def _amount_cents(amount: str) -> int:
     dollars = int(found.group(1).replace(",", ""))
     cents = int((found.group(2) or "0").ljust(2, "0"))
     return dollars * 100 + cents
+
+
+# A request for a full refund, in words that name no amount
+
+_FULL_REFUND: Final = re.compile(
+    # "a full refund", but not "full refunds", "the full refund policy" or "window"
+    r"\bfull\s+refund\b(?!\s+(?:limit|policy|policies|window|rule|cap)s?\b)"
+    # "fully refund order 1002", "my order fully refunded"
+    r"|\bfully\s+refund(?:ed)?\b"
+    # "refund the order in full", "refund me in full": a few words apart at most, so a long
+    # run of "refund" is read in linear time
+    r"|\brefund\s+(?:\S+\s+){0,4}?in\s+full\b"
+    # "refund me the full amount", "refund my entire order"
+    r"|\brefund\s+(?:me\s+)?(?:the|my)\s+(?:full|whole|entire|total)\s+"
+    r"(?:amount|price|cost|order|purchase)\b"
+)
+# "Order 1002 was fully refunded", "it's been refunded in full", "thanks for the full
+# refund": a description of a refund, not a request for one.
+_PASSIVE_BEFORE: Final = re.compile(
+    r"\b(?:was|were|been|is|are|got)\s+$|\bthank(?:s|\s+you)\s+for\b"
+)
+
+
+def asks_for_full_refund(text: str) -> bool:
+    """Whether the message asks for the whole of an order back ("I want a full refund"),
+    under the same rules as the other requests: not negated in its clause, not under a
+    condition earlier in the sentence, not a refund already made, and in a question only
+    when it asks for something ("Could I get a full refund?")."""
+    return any(_sentence_asks_for_full_refund(sentence) for sentence in _sentences(text))
+
+
+def _sentence_asks_for_full_refund(sentence: str) -> bool:
+    if sentence.endswith("?") and not _ASKING_QUESTION.match(sentence):
+        return False
+    return any(_full_request_counts(sentence, m) for m in _FULL_REFUND.finditer(sentence))
+
+
+def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
+    """Not conditional or negated, and not a refund already made ("I already got a full
+    refund", "a full refund was issued", "order 1002 was fully refunded")."""
+    if not _request_stands(sentence, match.start()):
+        return False
+    before = _clause_before(sentence, match.start())
+    if _EARLIER_BEFORE.search(before) or _PASSIVE_BEFORE.search(before):
+        return False
+    return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
+
+
+# The order numbers a message names
+
+_ORDER_ID: Final = r"\d{1,9}(?!\d|\.\d)"
+# "order 1002", "order #1002", "order number 1002", "order no. 1002", and lists after it:
+# "orders 1002, 1003 and 1004". At most nine digits, and never part of a longer number or
+# of an amount ("order 12.50"), so int() always reads a short number.
+_NAMED_ORDERS: Final = re.compile(
+    rf"\borders?\s+(?:(?:number|no\.?)\s*)?#?\s*(?P<first>{_ORDER_ID})"
+    rf"(?P<more>(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&)\s+)#?{_ORDER_ID})*)",
+    re.IGNORECASE,
+)
+_DIGIT_RUN: Final = re.compile(r"\d+")
+
+
+def named_order_ids(text: str) -> list[int]:
+    """The distinct order numbers the message names, in order of appearance. Only numbers
+    tied to the word "order" count, and only from 1 up."""
+    found: list[int] = []
+    for match in _NAMED_ORDERS.finditer(text):
+        numbers = [match.group("first"), *_DIGIT_RUN.findall(match.group("more"))]
+        for number in map(int, numbers):
+            if number >= 1 and number not in found:
+                found.append(number)
+    return found
 
 
 # The customer's own messages
