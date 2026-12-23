@@ -48,10 +48,11 @@ def follow_through_prompt() -> str:
     return _FOLLOW_THROUGH_FILE.read_text(encoding="utf-8").strip()
 
 
-def follow_through_item() -> dict[str, Any]:
-    """The instruction as one user-role input item. A new dict on every call, because a
-    request list holds the dict itself and must not share it with the next request."""
-    return {"role": "user", "content": follow_through_prompt()}
+def with_follow_through(instructions: str) -> str:
+    """The instructions of the extra request: the turn's own, with the follow-up added to the
+    end. It goes in the instructions, never in the input where customer text lives, so
+    nothing a customer types can pass for it."""
+    return f"{instructions}\n\n{follow_through_prompt()}"
 
 
 def build_instructions(

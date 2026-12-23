@@ -10,8 +10,9 @@ to the conversation is saved through the recorder before the reply is yielded.
 
 A text-only reply that announces an action the turn has not taken ("Let me check your
 order", "I will escalate this") is held back once per turn: the model is called again with
-that reply and a fixed follow-up instruction, and asked to take the action or answer
-without promising it. Neither is saved or sent in any later request.
+that reply added to the input and a fixed follow-up instruction added to the end of the
+instructions, and asked to take the action or answer without promising it. Neither is saved
+or sent in any later request.
 
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
@@ -42,7 +43,7 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
-from agent.prompts import follow_through_item
+from agent.prompts import with_follow_through
 from agent.tools import run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -153,13 +154,21 @@ def run_turn(
     # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
     called: set[str] = set()
     followed_up = False
-    # The held-back reply and the follow-up instruction, sent in the next request only.
-    follow_up: list[dict[str, Any]] = []
+    # The held-back reply, sent in the next request only, whose instructions then also carry
+    # the follow-up.
+    held_back: list[dict[str, Any]] | None = None
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = ModelRequest(instructions, [*context_items, *conversation, *follow_up], offered)
-        follow_up = []
+        if held_back is None:
+            request = ModelRequest(instructions, [*context_items, *conversation], offered)
+        else:
+            request = ModelRequest(
+                with_follow_through(instructions),
+                [*context_items, *conversation, *held_back],
+                offered,
+            )
+        held_back = None
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"
@@ -176,7 +185,7 @@ def run_turn(
                 return
             if _needs_follow_up(response, called, followed_up, round_number):
                 followed_up = True
-                follow_up = [*response.output_items, follow_through_item()]
+                held_back = list(response.output_items)
                 continue
             recorder.add_items(classify_output_items(response.output_items))
             yield ReplyEvent(response.text, "answered")
