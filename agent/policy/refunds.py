@@ -25,10 +25,14 @@ def check_refund(
     amount_cents: int,
     past_refunds: Sequence[PastRefund],
     now: datetime,
+    over_limit_requested: bool = False,
 ) -> PolicyOutcome:
     """Decide whether the agent may refund `amount_cents` on `order` for `customer_id`.
 
-    `past_refunds` are all of the customer's refunds, on any order. Raises ValueError when
+    `past_refunds` are all of the customer's refunds, on any order. `over_limit_requested`
+    is whether the customer has asked, in this conversation, for a refund above the agent's
+    limit; the caller reads that from the customer's words, so this stays a plain fact and
+    can only ever refuse. Raises ValueError when
     `amount_cents` is anything but an int of at least 1 (a bool included): the tool rejects
     those before asking, so one here is a bug.
     """
@@ -44,10 +48,11 @@ def check_refund(
     # Rule 4
     if order.status != "delivered" or order.delivered_at is None:
         return _not_delivered(order)
-    # Rules 5 to 8
+    # Rules 5 to 8, with the split rule (feature 15) after the agent limit
     return (
         _window_passed(order, order.delivered_at, now)
         or _above_agent_limit(order, amount_cents, past_refunds)
+        or _split_after_over_limit_request(order, over_limit_requested)
         or _agent_refund_limit_reached(past_refunds, now)
         or Allowed(
             code="allowed",
@@ -134,6 +139,25 @@ def _above_agent_limit(
         reason=f"A refund of {format_usd(amount_cents)} on order {order.order_id} would take "
         f"the agent-approved refunds on that order above the {limit} the agent may approve "
         f"per order on its own.{already} This refund needs a human's approval.",
+    )
+
+
+def _split_after_over_limit_request(
+    order: OrderFacts, over_limit_requested: bool
+) -> MustEscalate | None:
+    # After the customer asked for more than the limit, a smaller refund on an order that
+    # cost more than the limit may be the first part of that request: "$100 now" after "$250"
+    # would split what only a person may approve. An order paid at most the limit could
+    # never have been what that request was about, so it is left alone.
+    if not over_limit_requested or order.total_cents <= AGENT_REFUND_LIMIT_CENTS:
+        return None
+    limit = format_usd(AGENT_REFUND_LIMIT_CENTS)
+    return MustEscalate(
+        code="refund_split_after_over_limit_request",
+        reason=f"The customer asked in this conversation for a refund above the {limit} the "
+        f"agent may approve on its own. Order {order.order_id} was paid "
+        f"{format_usd(order.total_cents)}, so a smaller refund on it could be part of that "
+        "request, which needs a human's approval.",
     )
 
 
