@@ -14,6 +14,7 @@ from agent.tools.base import (
     ToolResult,
     no_parameters,
 )
+from agent.tools.compact import compact_order
 from agent.tools.store_client import MAX_DB_INT, StoreNotFound, StoreUnavailable
 
 
@@ -34,7 +35,7 @@ def list_orders(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         return CUSTOMER_NOT_FOUND
     except StoreUnavailable:
         return STORE_UNAVAILABLE
-    return ToolResult(ok=True, data=[order.model_dump(mode="json") for order in orders])
+    return ToolResult(ok=True, data=[compact_order(order) for order in orders])
 
 
 def get_order(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
@@ -50,7 +51,7 @@ def get_order(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         return ORDER_NOT_FOUND
     except StoreUnavailable:
         return STORE_UNAVAILABLE
-    return ToolResult(ok=True, data=order.model_dump(mode="json"))
+    return ToolResult(ok=True, data=compact_order(order))
 
 
 LIST_ORDERS = Tool(

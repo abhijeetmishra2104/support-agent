@@ -1,7 +1,9 @@
 """What the tools read from the store, and therefore everything the model can see.
 
 The fields mirror the store's response bodies. Unknown fields are dropped, so a field the
-store adds later never reaches the model until it is listed here on purpose.
+store adds later never reaches the model until it is listed here on purpose. Orders and
+refunds reach the model shorter still, through agent/tools/compact.py; the policy reads
+these full views.
 """
 
 from typing import Literal
