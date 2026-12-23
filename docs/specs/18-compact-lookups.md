@@ -12,14 +12,14 @@ The same recording showed a second problem. When the code hands a conversation t
 
 ## Behaviour
 
-- **Order lookups are compact.** The order data the model sees from `list_orders`, `get_order`, `create_refund` and `change_shipping_address` gives each timestamp as a date (`YYYY-MM-DD`, UTC) and leaves out `customer_id`. Line items keep the name, quantity and line total. Every other field the model needs stays: order id, status, total, refunded amount, placed, shipped and delivered dates, and the shipping address where the tool returned it. The JSON is written without spaces after separators.
+- **Order lookups are compact.** The order data the model sees from `list_orders`, `get_order`, `create_refund` and `change_shipping_address` gives each timestamp as a date (`YYYY-MM-DD`, UTC), leaves out a date that is empty (the status already says the order has not shipped or been delivered) and leaves out `customer_id`. Line items keep the name, quantity and line total, and the unit price when the quantity is more than one. Every other field the model needs stays: order id, status, total, refunded amount, placed, shipped and delivered dates, and the shipping address where the tool returned it. The JSON is written without spaces after separators.
 - **Nothing decided in code changes.** Policy checks, ownership checks, refund windows and the eval's own checks still use the store's full data. Only the text given to the model is shorter.
 - **Handoff replies say why.** When the code opens the ticket because policy requires a person (`policy_requires_escalation`), the reply says the request needs a person from the team and that they will follow up here. When the customer asked for a person (`customer_requested_human`), it says they have been passed to a person who will follow up here. Neither promises an outcome or a time. Failures (`model_failure`, `tool_failures`, `round_limit`) keep today's "Sorry, I couldn't finish this here…" reply.
 - **Data, never instructions.** No customer, order or memory text enters a reply template.
 
 ## Acceptance criteria
 
-- [ ] The tool results of `list_orders`, `get_order`, `create_refund` and `change_shipping_address` give dates as `YYYY-MM-DD`, carry no `customer_id`, keep the fields listed above, and parse as JSON (unit tests per tool).
+- [ ] The tool results of `list_orders`, `get_order`, `create_refund` and `change_shipping_address` give dates as `YYYY-MM-DD`, leave out empty dates, carry no `customer_id`, keep the fields listed above, and parse as JSON (unit tests per tool).
 - [ ] For the demo customer's six seeded orders, the estimated size of the `list_orders` result is at least 40% smaller than before (unit test with the seed data).
 - [ ] The demo turn (current instructions and tools, the pen-refund message, `list_orders` for the six seeded orders, `get_order(1001)`, no notes, no earlier turns) fits the likely rule with at least 300 estimated tokens to spare (unit test).
 - [ ] Policy decisions, ownership checks and the refund window are unchanged for the same store data (the existing policy and tool tests pass unchanged).
