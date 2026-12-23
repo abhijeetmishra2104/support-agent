@@ -12,7 +12,8 @@ A text-only reply that announces an action the turn has not taken ("Let me check
 order", "I will escalate this") is held back once per turn: the model is called again with
 that reply added to the input and a fixed follow-up instruction added to the end of the
 instructions, and asked to take the action or answer without promising it. Neither is saved
-or sent in any later request.
+or sent in any later request, except that an empty answer to that call sends and saves the
+held-back reply as the turn's reply (the follow-up instruction is never saved).
 
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
@@ -154,21 +155,15 @@ def run_turn(
     # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
     called: set[str] = set()
     followed_up = False
-    # The held-back reply, sent in the next request only, whose instructions then also carry
-    # the follow-up.
-    held_back: list[dict[str, Any]] | None = None
+    # The reply held back for the next request only, whose instructions then also carry the
+    # follow-up.
+    draft: ModelResponse | None = None
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        if held_back is None:
-            request = ModelRequest(instructions, [*context_items, *conversation], offered)
-        else:
-            request = ModelRequest(
-                with_follow_through(instructions),
-                [*context_items, *conversation, *held_back],
-                offered,
-            )
-        held_back = None
+        request = _request(instructions, [*context_items, *conversation], offered, draft)
+        # Kept for this round only: an empty answer to the extra call falls back to it.
+        held_back, draft = draft, None
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"
@@ -181,14 +176,13 @@ def run_turn(
 
         if not response.tool_calls:
             if not response.text.strip():
-                yield _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
+                yield _empty_reply(recorder, held_back)
                 return
             if _needs_follow_up(response, called, followed_up, round_number):
                 followed_up = True
-                held_back = list(response.output_items)
+                draft = response
                 continue
-            recorder.add_items(classify_output_items(response.output_items))
-            yield ReplyEvent(response.text, "answered")
+            yield _model_reply(recorder, response)
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -227,6 +221,37 @@ def run_turn(
                 recorder, tool_context, "tool_failures", TOOL_FAILURE_MESSAGE, "tool_failures"
             )
             return
+
+
+def _request(
+    instructions: str,
+    conversation: list[dict[str, Any]],
+    offered: list[dict[str, Any]],
+    draft: ModelResponse | None,
+) -> ModelRequest:
+    """The next request; with a held-back draft, the draft goes after the conversation and
+    the follow-up after the instructions, in this request only."""
+    if draft is None:
+        return ModelRequest(instructions, conversation, offered)
+    return ModelRequest(
+        with_follow_through(instructions), [*conversation, *draft.output_items], offered
+    )
+
+
+def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
+    """Save a text reply the model wrote and return its event."""
+    recorder.add_items(classify_output_items(response.output_items))
+    return ReplyEvent(response.text, "answered")
+
+
+def _empty_reply(recorder: TurnRecorder, held_back: ModelResponse | None) -> ReplyEvent:
+    """The reply to an empty answer. After the extra call, the held-back draft is sent as if
+    no check had run: in the first full eval run, 24 conversations got the generic failure
+    message because the extra call came back empty, and a reply that announces an action
+    still tells the customer more than that message does."""
+    if held_back is None:
+        return _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
+    return _model_reply(recorder, held_back)
 
 
 def _needs_follow_up(
