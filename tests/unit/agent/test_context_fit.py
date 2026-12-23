@@ -19,7 +19,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date
 from typing import Any
 
@@ -88,7 +88,7 @@ def tool_turn(number: int, rounds: int = 3, length: int = 400) -> list[dict[str,
     return [*items, message_item(f"Answer {number}.")]
 
 
-def flatten(groups: Sequence[Sequence[dict[str, Any]]]) -> list[dict[str, Any]]:
+def flatten(groups: Iterable[Sequence[dict[str, Any]]]) -> list[dict[str, Any]]:
     return [item for group in groups for item in group]
 
 
