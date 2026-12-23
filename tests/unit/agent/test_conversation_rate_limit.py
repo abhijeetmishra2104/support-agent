@@ -29,6 +29,7 @@ from agent.config import AgentSettings
 from agent.conversations import ConversationNotFound
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, EndResult
+from agent.tools.base import utc_now
 from tests.agent_fakes import FAKE_MODEL
 from tests.agent_sessions import signed_in_as, signed_out
 from tests.conftest import UNREACHABLE_DATABASE_URL
@@ -62,6 +63,10 @@ class SpyService:
         self.calls: list[tuple[str, Any]] = []
         # The customer each conversation call was made for, as the route passed it.
         self.owners: list[tuple[str, Any]] = []
+
+    def now(self) -> datetime:
+        # The clock create_app reads from every service, as from the real one.
+        return utc_now()
 
     def start_conversation(self, customer_id: int, *args: Any, **kwargs: Any) -> Any:
         self.calls.append(("start_conversation", customer_id))

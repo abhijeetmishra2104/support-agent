@@ -12,6 +12,7 @@ under test here; the stream itself is covered in test_sse.py and test_api.py.
 """
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import cast
 
 import httpx2
@@ -24,6 +25,7 @@ from agent.config import AgentSettings, ConfigError, load_settings
 from agent.db import make_engine, make_sessionmaker
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService
+from agent.tools.base import utc_now
 from tests.agent_fakes import FAKE_MODEL, ScriptedModel, default_store, store_client
 from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
@@ -90,6 +92,10 @@ def test_check_web_origin_never_echoes_the_refused_value() -> None:
 
 class StubService:
     """Answers one message with a reply and nothing else; the only route it serves."""
+
+    def now(self) -> datetime:
+        # The clock create_app reads from every service, as from the real one.
+        return utc_now()
 
     def send_message(
         self, conversation_id: int, text: str, *, customer_id: int | None = None

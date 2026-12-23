@@ -17,6 +17,7 @@ No database is needed: the service is a spy that records what reached it.
 
 import dataclasses
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any, cast
 
 import httpx2
@@ -27,6 +28,7 @@ from agent.config import AgentSettings
 from agent.conversations import ConversationNotFound
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound
+from agent.tools.base import utc_now
 from tests.agent_fakes import FAKE_MODEL
 from tests.agent_sessions import signed_in_as
 from tests.conftest import UNREACHABLE_DATABASE_URL
@@ -47,6 +49,10 @@ class SpyService:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
+
+    def now(self) -> datetime:
+        # The clock create_app reads from every service, as from the real one.
+        return utc_now()
 
     def send_message(self, conversation_id: int, text: str, **_: Any) -> Iterator[TurnEvent]:
         self.calls.append(("send_message", conversation_id))

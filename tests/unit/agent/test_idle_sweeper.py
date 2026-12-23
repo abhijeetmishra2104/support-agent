@@ -20,6 +20,7 @@ from agent.api import create_app
 from agent.config import AgentSettings
 from agent.idle import IdleSweeper
 from agent.service import AgentService
+from agent.tools.base import utc_now
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 WAIT_SECONDS = 2.0
@@ -165,7 +166,7 @@ def recording_sweeper(monkeypatch: pytest.MonkeyPatch) -> type[RecordingSweeper]
 def test_the_app_runs_a_sweeper_for_the_service_it_built(
     monkeypatch: pytest.MonkeyPatch, recording_sweeper: type[RecordingSweeper]
 ) -> None:
-    built_service = SimpleNamespace(name="built")
+    built_service = SimpleNamespace(name="built", now=utc_now)
     monkeypatch.setattr(agent.api, "build_service", lambda _settings: built_service)
 
     with TestClient(create_app(SETTINGS)):
@@ -179,7 +180,7 @@ def test_the_app_runs_a_sweeper_for_the_service_it_built(
 def test_the_app_runs_no_sweeper_for_an_injected_service(
     recording_sweeper: type[RecordingSweeper],
 ) -> None:
-    injected = cast(AgentService, SimpleNamespace(name="injected"))
+    injected = cast(AgentService, SimpleNamespace(name="injected", now=utc_now))
 
     with TestClient(create_app(SETTINGS, service=injected)):
         pass
