@@ -17,6 +17,8 @@ from tests.agent_fakes import FAKE_MODEL, ScriptedModel, default_store, store_cl
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 AGENT_LOGGER = "agent"
+# The HTTP libraries' loggers: at INFO, httpx2 writes every request's full URL, ids included.
+HTTP_LOGGERS = ("httpx2", "httpcore2")
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +33,15 @@ def restore_agent_logger() -> Iterator[None]:
     logger.handlers[:] = handlers
     logger.setLevel(level)
     logger.propagate = propagate
+
+
+@pytest.fixture
+def restore_http_loggers() -> Iterator[None]:
+    """Put the HTTP libraries' logger levels back, so a level set here does not leak."""
+    levels = {name: logging.getLogger(name).level for name in HTTP_LOGGERS}
+    yield
+    for name, level in levels.items():
+        logging.getLogger(name).setLevel(level)
 
 
 def _settings() -> AgentSettings:
@@ -104,3 +115,34 @@ def test_terminal_chat_enables_info_logging_even_when_it_cannot_start(
 
     assert main(["--customer", "1"]) == 1
     assert logging.getLogger("agent.llm").isEnabledFor(logging.INFO)
+
+
+# A store call never writes its URL, ids included, to the log (feature 17 review fix)
+
+
+@pytest.mark.usefixtures("restore_http_loggers")
+def test_a_store_read_writes_no_path_with_ids_when_the_root_logger_is_at_info(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from agent.logs import configure_logging
+
+    caplog.set_level(logging.INFO)
+    configure_logging()
+
+    store_client(default_store().transport).get_customer(1)
+
+    assert [r.getMessage() for r in caplog.records if "/customers/" in r.getMessage()] == []
+
+
+@pytest.mark.usefixtures("restore_http_loggers")
+@pytest.mark.parametrize("name", HTTP_LOGGERS)
+def test_configure_logging_keeps_the_http_libraries_at_warning(
+    name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    from agent.logs import configure_logging
+
+    caplog.set_level(logging.INFO)
+    configure_logging()
+
+    assert not logging.getLogger(name).isEnabledFor(logging.INFO)
+    assert logging.getLogger(name).isEnabledFor(logging.WARNING)
