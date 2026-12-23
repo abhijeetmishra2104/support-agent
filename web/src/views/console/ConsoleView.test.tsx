@@ -287,6 +287,21 @@ describe("ticket transcript snapshots the store kept as sent", () => {
     expect(text).not.toMatch(/#\s*undefined|ticket\s+undefined/i);
     expect(text).not.toMatch(/#\s*null/i);
   });
+
+  it("labels a handoff step opened because policy requires escalation", async () => {
+    const transcript = [
+      { kind: "user", created_at: isoAgo(HOUR), text: SNAPSHOT_USER },
+      { kind: "handoff", trigger: "policy_requires_escalation", action: "created" },
+    ] as Ticket["transcript"];
+    serveTicket(ticket(7, { reason: REASON, transcript }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+
+    await waitFor(() => expect(allContaining(SNAPSHOT_USER, mainRegion()).length).toBeGreaterThan(0));
+    const text = mainRegion().textContent;
+    expect(text).toContain("policy requires escalation");
+    expect(text).not.toContain("policy_requires_escalation");
+  });
 });
 
 describe("polling a closed ticket", () => {
