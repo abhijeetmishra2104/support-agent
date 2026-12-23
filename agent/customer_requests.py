@@ -304,12 +304,19 @@ def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
 
 # The order numbers a message names
 
-_ORDER_ID: Final = r"\d{1,9}(?!\d|\.\d)"
-# "order 1002", "order #1002", "order number 1002", "order no. 1002", and lists after it:
-# "orders 1002, 1003 and 1004". At most nine digits, and never part of a longer number or
-# of an amount ("order 12.50"), so int() always reads a short number.
+# A number followed by a length of time is when, not which: "my order 3 weeks ago", "my
+# order 2 days late".
+_DURATION: Final = (
+    r"\s*(?:ago|late|early|earlier|(?:minute|min|hour|hr|day|week|wk|month|year|yr)s?)\b"
+)
+_ORDER_ID: Final = rf"\d{{1,9}}(?!\d|\.\d|{_DURATION})"
+# "order 1002", "order #1002", "order # 1002", "order number 1002", "order no. 1002", and
+# lists after it: "orders 1002, 1003 and 1004". At most nine digits, and never part of a
+# longer number or of an amount ("order 12.50"), so int() always reads a short number. No
+# two runs of spaces can share the same spaces, so a long run with no number after it is
+# read in linear time.
 _NAMED_ORDERS: Final = re.compile(
-    rf"\borders?\s+(?:(?:number|no\.?)\s*)?#?\s*(?P<first>{_ORDER_ID})"
+    rf"\borders?\s+(?:(?:number|no\.?)\s*)?(?:#\s*)?(?P<first>{_ORDER_ID})"
     rf"(?P<more>(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&)\s+)#?{_ORDER_ID})*)",
     re.IGNORECASE,
 )
