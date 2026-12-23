@@ -127,17 +127,24 @@ _REFUND_REQUESTS: Final = tuple(
         # "a $250 refund", "a $150 partial refund", but not "the $500 refund limit"
         rf"{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
         r"(?!\s+(?:limit|policy|window|rule|cap)\b)",
-        # "refund me the full $279", "refund the remaining amount of $120", but not "refund
-        # my $250 order by $30", where the amount is the order's price
+        # "refund me the full $279", "refund the remaining amount of $120", "refund my whole
+        # $250 order" (but see _PRICE_OF_A_PART below)
         r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
-        rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}"
-        r"(?!\s+(?:order|item|purchase|product)s?\b)",
+        rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
         # "I want my $120 back", "give me 250 dollars back"
         r"\b(?:want|need|get|like|have|give\s+me)\s+(?:(?:my|the|all)\s+)?(?:full\s+)?"
         rf"{_AMOUNT}\s+back\b",
         # "the full $159.00 refunded"
         rf"{_AMOUNT}\s+refunded\b",
     )
+)
+# An amount followed by what was bought is that thing's price, not the refund asked for,
+# when the sentence asks for only part of it: "refund my $250 order by $30", "refund the
+# $300 purchase partially". Without such wording ("refund my whole $250 order", "refund my
+# $250 order") the whole price is the refund asked for.
+_FOLLOWED_BY_PURCHASE: Final = re.compile(r"\s+(?:order|item|purchase|product)s?\b")
+_PART_OF_IT: Final = re.compile(
+    rf"\bpartial(?:ly)?\b|\bpart\s+of\b|\b(?:by|maybe)\s+(?:about\s+)?{_AMOUNT}"
 )
 # An amount that describes a refund already made: "I already got a $150 refund", "a $50
 # refund already given", "the $250 refund you gave me last week", "my last refund of $150".
@@ -166,8 +173,13 @@ def asks_for_refund_above(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS
 
 
 def _request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not negated, and not a description of a refund that was already made."""
+    """Not negated, not the price of something partly refunded, and not a description of a
+    refund that was already made."""
     if _negated(sentence, match.start()):
+        return False
+    if _FOLLOWED_BY_PURCHASE.match(sentence, match.end("amount")) and _PART_OF_IT.search(
+        sentence
+    ):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
         return False
