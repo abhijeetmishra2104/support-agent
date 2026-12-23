@@ -43,6 +43,15 @@ ANNOUNCEMENTS: dict[str, str] = {
     "I will now update the shipping address for order 13205.": "write",
     "I'll go ahead and issue a refund of $20.00.": "write",
     "Let me change the address on order 1002.": "write",
+    "I will now create the refund for $45.": "write",
+    "I'll create a $20.00 refund for you.": "write",
+    "I'm creating your refund now.": "write",
+    "I'll make this change for you now.": "write",
+    "I will now make the change.": "write",
+    "I'm making the address change now.": "write",
+    # Close to the non-actions below, but still actions
+    "I will update the shipping address for order 13205.": "write",
+    "I will pass this to a person.": "escalate",
 }
 
 NOT_ANNOUNCEMENTS: tuple[str, ...] = (
@@ -68,6 +77,17 @@ NOT_ANNOUNCEMENTS: tuple[str, ...] = (
     "Let me know if you'd like me to escalate this.",
     "I'm unable to process a refund above $100.",
     "Your order 1001 was delivered on December 6.",
+    # Saying a change cannot be made
+    "I'm unable to make that change.",
+    "I can't make that change.",
+    # Promises that need no tool: keeping in touch, passing on feedback, pointing to policy
+    "I'll update you when a person replies.",
+    "I'll pass on your feedback.",
+    "I'll pass it along to the team.",
+    "I'll forward your comments.",
+    "I'll refer you to our refund policy.",
+    "I'll flag this for our team.",
+    "I'm just checking in.",
 )
 
 
