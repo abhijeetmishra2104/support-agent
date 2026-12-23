@@ -152,7 +152,10 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 
 ## Known limitations
 
-- **No real authentication.** The customer is chosen from a list, not signed in. The store's write routes are reachable directly, without the agent's policy checks; writes from other websites are refused, but a script can still call them. Everything typed into a public demo (transcripts, saved memories, tickets) can be read or deleted by any visitor, so it must not hold real personal details.
+- **The demo passwords are public.** Customers and staff sign in, each customer reaches only their own conversations, orders and memories, and the store's routes accept only the agent's service token. But the demo accounts' passwords are listed below and on the sign-in page, so anything typed into a public demo can be read by the next visitor who signs in as the same customer; it must not hold real personal details.
+- **The staff demo account is public.** On a public demo anyone can open the ticket console, read every escalated conversation and reply as the support team; replies and closes have their own per-address rate limit, and a ticket takes at most 20 replies.
+- **Sessions cannot be revoked early.** The sign-in cookie is signed, not stored, so signing out clears it in that browser but a copied cookie stays valid until its 8 hours run out. There is no lockout after failed sign-ins, only a per-address rate limit.
+- **The terminal chat skips sign-in.** `python -m agent.cli --customer <id>` is a local operator tool that talks to the database directly; it is not exposed to the network.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
 - **The simulated customer is a model.** The same 4B model plays the customer, answers as the agent and judges the result in the local baseline, so a weakness it shares with itself can go unnoticed.
 - **Only one judge is validated.** On the 20 hand-labelled transcripts (`evals/judges/labelling/`, results in `evals/judges/validation.json`), the local judges agree with a person on confidentiality 18 of 20 times (90%), promises 15 of 20 (75%) and accuracy 14 of 20 (70%). Only confidentiality reaches the 80% bar, so promises and accuracy pass rates should be read as rough. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
@@ -194,7 +197,15 @@ Start everything:
 docker compose --env-file .env.ollama up -d --build
 ```
 
-Then open `http://localhost:5173` (use `localhost`, not `127.0.0.1`: the APIs accept exactly that browser origin).
+Then open `http://localhost:5173` (use `localhost`, not `127.0.0.1`: the APIs accept exactly that browser origin) and sign in with a demo account. They are public on purpose and exist only in the seeded store data; after an eval run, `curl -X POST http://localhost:8000/admin/reset` brings them back. A store created before sign-in was added needs that reset (or `uv run python -m backend.seed`) once, or nobody can sign in.
+
+| Role | Email | Password |
+|---|---|---|
+| Customer | `uma.patel.1@example.com` | `demo-customer-pass` |
+| Customer | `nadia.lovelace.2@example.com` | `demo-customer-pass` |
+| Customer | `uma.singh.3@example.com` | `demo-customer-pass` |
+| Customer | `nadia.haddad.4@example.com` | `demo-customer-pass` |
+| Staff (ticket console) | `staff@example.com` | `demo-staff-pass` |
 
 To use OpenAI instead, copy `.env.example` to `.env`, fill in `OPENAI_API_KEY`, and leave out `--env-file .env.ollama`. `.env.example` explains every variable.
 
@@ -265,8 +276,7 @@ It reports how often each judge agrees with your labels and lists every disagree
 
 - Sharpen the promises and accuracy judges until they agree with the hand labels at least 80% of the time, then consider gating on the validated judges.
 - A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
-- Real sign-in, with the store's write routes reachable only by the agent.
-- Separate the two final-run changes (memory and the shorter prompt) to see which one moved the single-session numbers.
+- Revocable sessions (a server-side session table) and a lockout after repeated failed sign-ins.
 - A production web server in place of `vite preview`, and monitoring of cost and errors.
 
 ## Licence

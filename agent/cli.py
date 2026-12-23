@@ -73,7 +73,9 @@ def chat(
             return conversation.id
         if not line.strip():
             continue
-        for event in service.send_message(conversation.id, line):
+        # An operator's tool with no sign-in: it acts as the --customer it was given, and
+        # the service's owner check still applies to every call.
+        for event in service.send_message(conversation.id, line, customer_id=customer_id):
             rendered = render_event(event)
             if rendered is not None:
                 write(rendered)
@@ -106,7 +108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         conversation_id = chat(service, args.customer)
         # Ended here rather than in chat, so an interrupted chat (Ctrl-C) is left to the
         # agent API's idle sweep instead of extracting from a half-finished exchange.
-        print(describe_end(service.end_conversation(conversation_id)))
+        print(describe_end(service.end_conversation(conversation_id, customer_id=args.customer)))
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 1

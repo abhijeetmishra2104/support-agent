@@ -4,7 +4,16 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import Path
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 
 from agent.loop import Outcome
 from agent.memory import MemoryType
@@ -30,6 +39,25 @@ def _reject_nul(value: str) -> str:
     return value
 
 
+def _check_password(value: SecretStr) -> SecretStr:
+    """The store's rules for a password, so it never answers 422 (a 503 here) for one: no
+    NUL, and no lone UTF-16 surrogate, which has no UTF-8 form to send. Plain str fields
+    refuse those already while the JSON is parsed; a SecretStr does not."""
+    text = value.get_secret_value()
+    _reject_nul(text)
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        raise ValueError("must be valid Unicode text") from None
+    return value
+
+
+def _reject_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
 class InputModel(BaseModel):
     # Unknown fields are refused, so a body like {"content": ..., "role": "system"} cannot
     # look as if it did something.
@@ -41,7 +69,8 @@ class HealthOut(BaseModel):
 
 
 class ConversationCreate(InputModel):
-    customer_id: BodyId
+    # No customer_id: the customer comes from the session cookie, and a body naming one is
+    # refused (extra fields are forbidden) rather than quietly ignored.
     # "full_history" replays the named earlier conversations instead of the saved notes,
     # so the evals can compare the two; "off" uses neither, for the evals' ablation.
     memory_mode: MemoryMode = "memories"
@@ -201,6 +230,57 @@ class ModelUsageOut(BaseModel):
 class UsageOut(BaseModel):
     conversation_id: int
     models: list[ModelUsageOut]  # sorted by model name, then purpose
+
+
+# The store's own limits, so a request the store would refuse never reaches it. Email is
+# RFC 5321's maximum; passwords are capped so hashing one stays cheap.
+MAX_EMAIL_LENGTH = 320
+MAX_PASSWORD_LENGTH = 128
+
+
+class LoginIn(InputModel):
+    # Trimmed as the store trims it, so a blank email is refused here rather than by the
+    # store (which the agent would report as the store failing).
+    email: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_EMAIL_LENGTH),
+        AfterValidator(_reject_nul),
+    ]
+    # SecretStr keeps the password out of every repr, log line and traceback; the schema
+    # marks it write-only.
+    password: Annotated[
+        SecretStr,
+        Field(min_length=1, max_length=MAX_PASSWORD_LENGTH),
+        AfterValidator(_check_password),
+    ]
+
+
+class AccountOut(BaseModel):
+    """Who is signed in. Never an email, a password or a hash."""
+
+    id: int
+    name: str
+    role: Literal["customer", "staff"]
+
+
+class MeOut(BaseModel):
+    """Who is signed in on this browser, as a customer and as staff; null for neither."""
+
+    customer: AccountOut | None
+    staff: AccountOut | None
+
+
+# The store's limit on a reply's length.
+MAX_REPLY_LENGTH = 5000
+
+
+class ConsoleReplyIn(InputModel):
+    body: Annotated[
+        str,
+        Field(min_length=1, max_length=MAX_REPLY_LENGTH),
+        AfterValidator(_reject_nul),
+        AfterValidator(_reject_blank),
+    ]
 
 
 class ErrorBody(BaseModel):

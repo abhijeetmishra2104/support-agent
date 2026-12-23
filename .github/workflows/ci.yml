@@ -85,14 +85,25 @@ jobs:
           persist-credentials: false
       - name: Write a placeholder .env
         # Placeholders only: the agent needs a key and model names to start, and start-up
-        # makes no model call.
+        # makes no model call. The two sign-in secrets are random for this run only.
         run: |
-          cat > .env <<'EOF'
-          POSTGRES_PASSWORD=ci-only-password
-          OPENAI_API_KEY=ci-placeholder-not-a-key
-          AGENT_MODEL=gpt-6-luna
-          EMBEDDING_MODEL=text-embedding-3-small
-          EOF
+          printf '%s\n' \
+            'POSTGRES_PASSWORD=ci-only-password' \
+            'OPENAI_API_KEY=ci-placeholder-not-a-key' \
+            'AGENT_MODEL=gpt-6-luna' \
+            'EMBEDDING_MODEL=text-embedding-3-small' \
+            "SESSION_SECRET=$(openssl rand -hex 32)" \
+            "STORE_SERVICE_TOKEN=$(openssl rand -hex 32)" > .env
+      - name: Check the production stack refuses to start without its secrets
+        run: |
+          set -eu
+          for name in SESSION_SECRET STORE_SERVICE_TOKEN; do
+            grep -v "^$name=" .env > .env.without
+            if docker compose -f docker-compose.prod.yml --env-file .env.without config -q 2>/dev/null; then
+              echo "started without $name"; exit 1
+            fi
+          done
+          rm .env.without
       - name: Start the production stack
         run: docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 300
       - name: Check health and that admin routes and eval modes are off
@@ -108,9 +119,18 @@ jobs:
           expect 200 http://localhost:5173/
           expect 404 -X POST http://localhost:8000/admin/reset
           expect 404 -X POST http://localhost:8000/admin/load -H 'Content-Type: application/json' -d '{}'
+          # Without the service token the store refuses reads and writes alike, before
+          # looking at the body; without a session the agent refuses to start a conversation.
+          expect 401 -X POST http://localhost:8000/orders/1001/refunds -H 'Content-Type: application/json' \
+            -d '{"amount_cents": 100, "reason": "test", "approved_by": "agent"}'
+          expect 401 http://localhost:8000/customers
+          expect 401 -X POST http://localhost:8001/conversations -H 'Content-Type: application/json' -d '{}'
+          # Sign in as a demo customer (listed on the sign-in page and in the README).
+          expect 200 -c cookies.txt -X POST http://localhost:8001/auth/login -H 'Content-Type: application/json' \
+            -d '{"email": "uma.patel.1@example.com", "password": "demo-customer-pass"}'
           # 422 for the right reason: eval modes are off, not a malformed request.
-          body=$(curl -s -X POST http://localhost:8001/conversations -H 'Content-Type: application/json' \
-            -d '{"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [1]}')
+          body=$(curl -s -b cookies.txt -X POST http://localhost:8001/conversations -H 'Content-Type: application/json' \
+            -d '{"memory_mode": "full_history", "history_conversation_ids": [1]}')
           echo "$body"
           echo "$body" | grep -q 'not available on this server'
       - name: Show logs

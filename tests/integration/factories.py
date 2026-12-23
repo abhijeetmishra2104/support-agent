@@ -43,6 +43,8 @@ STORE_TABLES: tuple[str, ...] = (
     "tickets",
     "ticket_replies",
     "ticket_notes",
+    # Staff accounts for the human console (feature 12).
+    "staff",
 )
 
 FIXTURE_KEYS: tuple[str, ...] = STORE_TABLES
@@ -116,15 +118,19 @@ class FixtureBuilder:
         email: str | None = None,
         created_days_ago: float = 365,
         with_address: bool = True,
+        password: str | None = None,
     ) -> FixtureBuilder:
-        self._data["customers"].append(
-            {
-                "id": customer_id,
-                "name": name or f"Customer {customer_id}",
-                "email": email or f"customer{customer_id}@example.com",
-                "created_at": days_before_base(created_days_ago),
-            }
-        )
+        customer: dict[str, Any] = {
+            "id": customer_id,
+            "name": name or f"Customer {customer_id}",
+            "email": email or f"customer{customer_id}@example.com",
+            "created_at": days_before_base(created_days_ago),
+        }
+        # Left out unless a test sets it, so fixtures keep the shape they had before
+        # sign-in existed; a customer without a password cannot sign in.
+        if password is not None:
+            customer["password"] = password
+        self._data["customers"].append(customer)
         if with_address:
             self.address(customer_id, customer_id, line1=f"{customer_id} Home Street")
         return self
@@ -254,6 +260,26 @@ class FixtureBuilder:
         )
         return self
 
+    def staff(
+        self,
+        staff_id: int,
+        *,
+        password: str,
+        name: str | None = None,
+        email: str | None = None,
+        created_days_ago: float = 365,
+    ) -> FixtureBuilder:
+        self._data["staff"].append(
+            {
+                "id": staff_id,
+                "name": name or f"Staff {staff_id}",
+                "email": email or f"staff{staff_id}@example.com",
+                "password": password,
+                "created_at": days_before_base(created_days_ago),
+            }
+        )
+        return self
+
     def build(self) -> dict[str, Any]:
         # A deep copy lets a test mutate the result without changing the builder.
         data = copy.deepcopy(self._data)
@@ -261,6 +287,9 @@ class FixtureBuilder:
         # keeps the shape fixtures had before notes existed.
         if not data["ticket_notes"]:
             del data["ticket_notes"]
+        # The same for staff accounts, which only sign-in tests need.
+        if not data["staff"]:
+            del data["staff"]
         return data
 
 

@@ -222,22 +222,86 @@ input {
   }
 }
 
-/* Customer picker */
+/* Signed-in account in the top bar */
 
-.customer-picker {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
+.signed-in-as {
+  margin: 0;
 }
 
-.customer-picker label {
+/* Sign-in pages */
+
+.status-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.sign-in > .hint {
+  margin-bottom: 0.75rem;
+}
+
+.sign-in-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.sign-in-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.sign-in-form label {
   font-weight: 600;
 }
 
-.picker-error {
-  color: var(--error-text);
-  font-size: 0.875rem;
+.sign-in-form input {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
+
+.sign-in-form button[type="submit"] {
+  align-self: flex-start;
+}
+
+.demo-account-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.demo-account {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.75rem;
+}
+
+/* Labels above values, so a whole email fits on one line in a narrow card. */
+.demo-account .facts {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.demo-account .facts dd {
+  margin-bottom: 0.2rem;
+}
+
+.demo-account-name {
+  margin: 0 0 0.25rem;
+  font-weight: 600;
+}
+
+.demo-account .hint {
+  margin: 0.25rem 0;
+}
+
+@media (max-width: 700px) {
+  .sign-in-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Shared pieces used by the views */

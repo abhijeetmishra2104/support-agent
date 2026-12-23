@@ -21,7 +21,13 @@ from agent.schemas import ToolCallOut, TranscriptOut, UsageOut
 from evals.checks.state import Address, OrderState, RefundState, StoreState, TicketState
 from evals.clients import AdminRoutesDisabled, AgentApi, EvalApiError, StoreApi
 from tests.agent_fakes import CALL_LATENCY_MS, StepClock
-from tests.eval_fakes import AGENT_URL, STORE_ERROR_TEXT, STORE_URL, FakeStoreServer
+from tests.eval_fakes import (
+    AGENT_URL,
+    EVAL_SERVICE_TOKEN,
+    STORE_ERROR_TEXT,
+    STORE_URL,
+    FakeStoreServer,
+)
 
 SECRET_TEXT = "SECRET-RESPONSE-TEXT: c10101@example.test, 12 Oak Lane"
 Handler = Callable[[httpx2.Request], httpx2.Response]
@@ -74,7 +80,8 @@ def _assert_hides_response_text(error: EvalApiError, *texts: str) -> None:
 # AgentApi
 
 
-def test_start_conversation_posts_the_customer_and_returns_the_id() -> None:
+def test_start_conversation_posts_an_empty_body_and_returns_the_id() -> None:
+    # Feature 12: the agent takes the customer from the session cookie, never the body.
     recorder = Recorder(
         201, {"id": 42, "customer_id": 10101, "created_at": "2026-12-11T12:00:00+00:00"}
     )
@@ -83,7 +90,7 @@ def test_start_conversation_posts_the_customer_and_returns_the_id() -> None:
 
     assert conversation_id == 42
     assert (recorder.last.method, recorder.last.url.path) == ("POST", "/conversations")
-    assert recorder.last_json() == {"customer_id": 10101}
+    assert recorder.last_json() == {}
 
 
 def test_send_asks_for_a_non_streaming_reply() -> None:
@@ -385,7 +392,10 @@ def _fake_store() -> FakeStoreServer:
 
 
 def _snapshot_api(store: FakeStoreServer) -> StoreApi:
-    return StoreApi(httpx2.Client(transport=store.transport, base_url=STORE_URL))
+    # The fake store, like the real one, answers its data routes only with the service
+    # token (feature 12); make_store_api sets this header, tested in test_store_token.py.
+    headers = {"Authorization": f"Bearer {EVAL_SERVICE_TOKEN}"}
+    return StoreApi(httpx2.Client(transport=store.transport, base_url=STORE_URL, headers=headers))
 
 
 def _oak(line2: str | None = None) -> Address:

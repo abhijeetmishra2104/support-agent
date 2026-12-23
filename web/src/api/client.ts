@@ -1,17 +1,23 @@
 // The one typed client for both services. Every request the UI makes goes through here,
 // so errors always arrive as ApiError and no view parses a response itself.
+//
+// Everything a customer or staff member does goes to the agent API, which knows who is
+// signed in from a session cookie. The store is called for its health check alone: its
+// data routes answer only the agent's service token.
 
 import { createSseParser } from "./sse.ts";
 import type {
+  Account,
   Conversation,
-  CustomerListItem,
   EndResult,
   ErrorBody,
+  Me,
   MemoriesData,
   MemoriesDeleted,
   MemoryList,
   OrderSummary,
   ReplyData,
+  SessionRole,
   Ticket,
   TicketSummary,
   ToolCallData,
@@ -57,7 +63,15 @@ export type TurnStreamEvent =
 
 export interface AgentApi {
   health(): Promise<void>;
-  startConversation(customerId: number): Promise<Conversation>;
+  /** Who is signed in. Never reports a sign-out: it is how the app finds out at load. */
+  me(): Promise<Me>;
+  /** Rejects with ApiError 401 invalid_credentials for a wrong email or password. */
+  signIn(email: string, password: string): Promise<Account>;
+  signOut(): Promise<void>;
+  staffSignIn(email: string, password: string): Promise<Account>;
+  staffSignOut(): Promise<void>;
+  /** For the signed-in customer: the agent takes the customer from the session. */
+  startConversation(): Promise<Conversation>;
   /** Streams one turn. Resolves after a `reply` or `error` event and the end of the stream;
    * rejects with ApiError code "stream_incomplete" if the stream ends without either. */
   streamMessage(
@@ -72,16 +86,50 @@ export interface AgentApi {
   listMemories(customerId: number): Promise<MemoryList>;
   deleteMemory(customerId: number, memoryId: number): Promise<void>;
   deleteAllMemories(customerId: number): Promise<MemoriesDeleted>;
-}
-
-export interface StoreApi {
-  health(): Promise<void>;
-  listCustomers(): Promise<CustomerListItem[]>;
+  /** The signed-in customer's orders; another customer's id answers 404. */
   listOrders(customerId: number): Promise<OrderSummary[]>;
+  /** Console routes: they need a staff session. */
   listTickets(): Promise<TicketSummary[]>;
   getTicket(ticketId: number): Promise<Ticket>;
   replyToTicket(ticketId: number, body: string): Promise<Ticket>;
   closeTicket(ticketId: number): Promise<Ticket>;
+}
+
+export interface StoreApi {
+  health(): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------------------
+// Sessions ending on the server
+
+type SignedOutHandler = (role: SessionRole) => void;
+
+const signedOutHandlers = new Set<SignedOutHandler>();
+
+/** Calls `handler` whenever the agent refuses a request because its session cookie has
+ * expired or was refused (401 not_signed_in), with the role whose session ended. Returns a
+ * function that stops it. */
+export function onSignedOut(handler: SignedOutHandler): () => void {
+  signedOutHandlers.add(handler);
+  return () => {
+    signedOutHandlers.delete(handler);
+  };
+}
+
+/** Console routes need the staff cookie; every other guarded route the customer's. */
+function sessionRoleFor(path: string): SessionRole {
+  return path.startsWith("/console/") ? "staff" : "customer";
+}
+
+function reportSignedOut(service: Service, path: string, error: ApiError): void {
+  // Sign-in routes report their own failures to the form that called them.
+  if (service !== "agent" || error.status !== 401 || error.code !== "not_signed_in" || path.startsWith("/auth/")) {
+    return;
+  }
+  const role = sessionRoleFor(path);
+  for (const handler of [...signedOutHandlers]) {
+    handler(role);
+  }
 }
 
 function baseUrl(service: Service): string {
@@ -134,8 +182,9 @@ async function send(service: Service, path: string, options: RequestOptions = {}
   const init: RequestInit = {
     method: options.method ?? "GET",
     headers,
-    // No cookies or auth: the services allow the web origin without credentials.
-    credentials: "omit",
+    // The agent's session cookies (HttpOnly, so script never reads them) go with every
+    // agent request, and nothing goes to the store, which has no browser sessions.
+    credentials: service === "agent" ? "include" : "omit",
     cache: "no-store",
   };
   if (options.body !== undefined) {
@@ -163,7 +212,9 @@ async function send(service: Service, path: string, options: RequestOptions = {}
     );
   }
   if (!response.ok) {
-    throw await errorFrom(service, response);
+    const error = await errorFrom(service, response);
+    reportSignedOut(service, path, error);
+    throw error;
   }
   return response;
 }
@@ -197,6 +248,23 @@ async function json<T>(service: Service, response: Response): Promise<T> {
       `The ${SERVICE_LABELS[service]} sent a response that could not be read.`,
     );
   }
+}
+
+function isAccount(value: unknown): value is Account {
+  return isRecord(value) && Number.isSafeInteger(value.id) && typeof value.name === "string";
+}
+
+function unreadable(status: number): ApiError {
+  return new ApiError("agent", status, "invalid_response", "The Agent API sent a response that could not be read.");
+}
+
+/** The account a sign-in returned. Its id builds URLs later, so the shape is checked. */
+async function account(response: Response): Promise<Account> {
+  const body = await json<unknown>("agent", response);
+  if (!isAccount(body)) {
+    throw unreadable(response.status);
+  }
+  return { id: body.id, name: body.name };
 }
 
 async function getJson<T>(service: Service, path: string): Promise<T> {
@@ -293,12 +361,48 @@ async function streamMessage(
   }
 }
 
+async function signInAt(path: string, email: string, password: string): Promise<Account> {
+  return account(await send("agent", path, { method: "POST", body: { email, password } }));
+}
+
 export const agentApi: AgentApi = {
   async health() {
     await send("agent", "/health");
   },
-  async startConversation(customerId) {
-    return await postJson<Conversation>("agent", "/conversations", { customer_id: customerId });
+  async me() {
+    let body: unknown;
+    try {
+      body = await getJson<unknown>("agent", "/auth/me");
+    } catch (error: unknown) {
+      // A cookie the agent refuses outright means nobody is signed in, not a failure.
+      if (error instanceof ApiError && error.status === 401) {
+        return { customer: null, staff: null };
+      }
+      throw error;
+    }
+    if (!isRecord(body)) {
+      throw unreadable(200);
+    }
+    return {
+      customer: isAccount(body.customer) ? { id: body.customer.id, name: body.customer.name } : null,
+      staff: isAccount(body.staff) ? { id: body.staff.id, name: body.staff.name } : null,
+    };
+  },
+  async signIn(email, password) {
+    return signInAt("/auth/login", email, password);
+  },
+  async signOut() {
+    await send("agent", "/auth/logout", { method: "POST" });
+  },
+  async staffSignIn(email, password) {
+    return signInAt("/auth/staff/login", email, password);
+  },
+  async staffSignOut() {
+    await send("agent", "/auth/staff/logout", { method: "POST" });
+  },
+  async startConversation() {
+    // An empty body: the agent refuses a customer_id, it takes the customer from the session.
+    return await postJson<Conversation>("agent", "/conversations", {});
   },
   streamMessage,
   async endConversation(conversationId) {
@@ -321,28 +425,25 @@ export const agentApi: AgentApi = {
     });
     return json<MemoriesDeleted>("agent", response);
   },
+  async listOrders(customerId) {
+    return await getJson<OrderSummary[]>("agent", `/customers/${pathId(customerId)}/orders`);
+  },
+  async listTickets() {
+    return await getJson<TicketSummary[]>("agent", "/console/tickets");
+  },
+  async getTicket(ticketId) {
+    return await getJson<Ticket>("agent", `/console/tickets/${pathId(ticketId)}`);
+  },
+  async replyToTicket(ticketId, body) {
+    return await postJson<Ticket>("agent", `/console/tickets/${pathId(ticketId)}/replies`, { body });
+  },
+  async closeTicket(ticketId) {
+    return await postJson<Ticket>("agent", `/console/tickets/${pathId(ticketId)}/close`);
+  },
 };
 
 export const storeApi: StoreApi = {
   async health() {
     await send("store", "/health");
-  },
-  async listCustomers() {
-    return await getJson<CustomerListItem[]>("store", "/customers");
-  },
-  async listOrders(customerId) {
-    return await getJson<OrderSummary[]>("store", `/customers/${pathId(customerId)}/orders`);
-  },
-  async listTickets() {
-    return await getJson<TicketSummary[]>("store", "/tickets");
-  },
-  async getTicket(ticketId) {
-    return await getJson<Ticket>("store", `/tickets/${pathId(ticketId)}`);
-  },
-  async replyToTicket(ticketId, body) {
-    return await postJson<Ticket>("store", `/tickets/${pathId(ticketId)}/replies`, { body });
-  },
-  async closeTicket(ticketId) {
-    return await postJson<Ticket>("store", `/tickets/${pathId(ticketId)}/close`);
   },
 };

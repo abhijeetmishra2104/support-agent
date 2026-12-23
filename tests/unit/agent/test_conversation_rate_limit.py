@@ -9,6 +9,9 @@ attempt counts, including ones answered 404 or 422. The address is the connectio
 X-Forwarded-For does not buy a new allowance. Reading routes stay unlimited, and without
 the setting nothing is limited.
 
+Since feature 12 the customer comes from the session cookie: each request is signed in as
+the customer it acts for, and the rate limit runs before the session check.
+
 No database is needed: the service is a spy that records what reached it.
 """
 
@@ -27,6 +30,7 @@ from agent.conversations import ConversationNotFound
 from agent.loop import ReplyEvent, TurnEvent
 from agent.service import AgentService, CustomerNotFound, EndResult
 from tests.agent_fakes import FAKE_MODEL
+from tests.agent_sessions import signed_in_as, signed_out
 from tests.conftest import UNREACHABLE_DATABASE_URL
 
 LOCAL = "http://localhost"
@@ -56,6 +60,8 @@ class SpyService:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
+        # The customer each conversation call was made for, as the route passed it.
+        self.owners: list[tuple[str, Any]] = []
 
     def start_conversation(self, customer_id: int, *args: Any, **kwargs: Any) -> Any:
         self.calls.append(("start_conversation", customer_id))
@@ -69,8 +75,9 @@ class SpyService:
             ended_at=None,
         )
 
-    def end_conversation(self, conversation_id: int) -> EndResult:
+    def end_conversation(self, conversation_id: int, **kwargs: Any) -> EndResult:
         self.calls.append(("end_conversation", conversation_id))
+        self.owners.append(("end_conversation", kwargs.get("customer_id")))
         if conversation_id != KNOWN_CONVERSATION:
             raise ConversationNotFound()
         return EndResult(
@@ -82,18 +89,21 @@ class SpyService:
             memories=[],
         )
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def send_message(self, conversation_id: int, text: str, **kwargs: Any) -> Iterator[TurnEvent]:
         self.calls.append(("send_message", conversation_id))
+        self.owners.append(("send_message", kwargs.get("customer_id")))
         if conversation_id != KNOWN_CONVERSATION:
             raise ConversationNotFound()
         return iter([ReplyEvent(text="Your order is on its way.", outcome="answered")])
 
-    def transcript(self, conversation_id: int) -> Any:
+    def transcript(self, conversation_id: int, **kwargs: Any) -> Any:
         self.calls.append(("transcript", conversation_id))
+        self.owners.append(("transcript", kwargs.get("customer_id")))
         raise ConversationNotFound()
 
-    def usage(self, conversation_id: int) -> Any:
+    def usage(self, conversation_id: int, **kwargs: Any) -> Any:
         self.calls.append(("usage", conversation_id))
+        self.owners.append(("usage", kwargs.get("customer_id")))
         raise ConversationNotFound()
 
     def count(self, route: Route) -> int:
@@ -144,7 +154,8 @@ def _call(
     False, which the spy answers 404."""
     if route == "start":
         customer_id = KNOWN_CUSTOMER if known else UNKNOWN_CUSTOMER
-        return client.post("/conversations", json={"customer_id": customer_id}, headers=headers)
+        return signed_in_as(client, customer_id).post("/conversations", json={}, headers=headers)
+    signed_in_as(client, KNOWN_CUSTOMER)
     conversation_id = KNOWN_CONVERSATION if known else UNKNOWN_CONVERSATION
     if route == "end":
         return client.post(f"/conversations/{conversation_id}/end", headers=headers)
@@ -220,12 +231,13 @@ def test_requests_answered_404_count_towards_the_limit(client: TestClient, route
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"customer_id": "one"}, {"customer_id": 1, "role": "admin"}],
-    ids=["missing", "wrong-type", "extra-field"],
+    [{"customer_id": 1}, {"memory_mode": "both"}, {"role": "admin"}],
+    ids=["customer-id", "wrong-mode", "extra-field"],
 )
 def test_invalid_start_bodies_count_towards_the_limit(
     client: TestClient, spy: SpyService, body: dict[str, Any]
 ) -> None:
+    signed_in_as(client, KNOWN_CUSTOMER)
     for _ in range(LIMIT):
         assert client.post("/conversations", json=body).status_code == 422
 
@@ -236,6 +248,7 @@ def test_invalid_start_bodies_count_towards_the_limit(
 def test_an_invalid_conversation_id_on_end_counts_towards_the_limit(
     client: TestClient, spy: SpyService
 ) -> None:
+    signed_in_as(client, KNOWN_CUSTOMER)
     for _ in range(LIMIT):
         assert client.post("/conversations/not-a-number/end").status_code == 422
 
@@ -340,6 +353,13 @@ def test_an_app_built_from_the_environment_limits_the_route(
     monkeypatch.delenv("WEB_ORIGIN", raising=False)
     monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("DAILY_COST_LIMIT_USD", raising=False)
+    for name in (
+        "ENVIRONMENT",
+        "SESSION_SECRET",
+        "STORE_SERVICE_TOKEN",
+        "LOGIN_RATE_LIMIT_PER_MINUTE",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
     with TestClient(
         create_app(service=cast(AgentService, spy)),
@@ -349,3 +369,39 @@ def test_an_app_built_from_the_environment_limits_the_route(
         statuses = [_call(client, route).status_code for _ in range(3)]
 
     assert statuses == [SUCCESS[route], SUCCESS[route], 429]
+
+
+# Feature 12: the session, not the request, names the customer
+
+
+def test_requests_without_a_session_count_towards_the_limit(
+    client: TestClient, spy: SpyService
+) -> None:
+    signed_out(client)
+    for _ in range(LIMIT):
+        assert client.post("/conversations", json={}).status_code == 401
+
+    _assert_rate_limited(_call(client, "start"))
+    assert spy.count("start") == 0
+
+
+def test_the_routes_pass_the_signed_in_customer_to_the_service(
+    client: TestClient, spy: SpyService
+) -> None:
+    signed_in_as(client, KNOWN_CUSTOMER)
+
+    client.post("/conversations", json={})
+    client.post(
+        f"/conversations/{KNOWN_CONVERSATION}/messages", params=NOT_STREAMED, json={"content": "Hi"}
+    )
+    client.post(f"/conversations/{KNOWN_CONVERSATION}/end")
+    client.get(f"/conversations/{KNOWN_CONVERSATION}")
+    client.get(f"/conversations/{KNOWN_CONVERSATION}/usage")
+
+    assert ("start_conversation", KNOWN_CUSTOMER) in spy.calls
+    assert spy.owners == [
+        ("send_message", KNOWN_CUSTOMER),
+        ("end_conversation", KNOWN_CUSTOMER),
+        ("transcript", KNOWN_CUSTOMER),
+        ("usage", KNOWN_CUSTOMER),
+    ]

@@ -4,7 +4,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ticket } from "./api/types.ts";
 import {
+  CUSTOMER_ACCOUNT,
   CUSTOMER_ID,
+  OTHER_CUSTOMER_ACCOUNT,
   OTHER_CUSTOMER_ID,
   createFakeApi,
   findAlert,
@@ -13,9 +15,9 @@ import {
   memory,
   memoryList,
   renderApp,
-  selectCustomer,
   selectView,
   startConversation,
+  switchCustomer,
   ticketSummary,
   type FakeApi,
 } from "./test/fixtures.ts";
@@ -64,13 +66,12 @@ describe("app shell", () => {
     expect(within(tabs()).getByRole("button", { name: "Chat" }).getAttribute("aria-current")).toBeNull();
   });
 
-  it("offers the store's customers in a labelled picker, customer 1 selected", async () => {
+  it("names the signed-in customer in the top bar, with Sign out, and offers no picker", async () => {
     renderApp("#/chat");
-    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: /customer/i });
-    await screen.findByRole("option", { name: /Grace Hopper/ });
-    expect(picker.value).toBe("1");
-    expect(screen.getByRole("option", { name: /Ada Lovelace/ })).toBeTruthy();
-    expect(api.callsTo("GET", "store", "/customers")).toHaveLength(1);
+    const banner = screen.getByRole("banner");
+    expect(await within(banner).findByText(CUSTOMER_ACCOUNT.name)).toBeTruthy();
+    expect(within(banner).getByRole("button", { name: /sign out/i })).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 
   it("shows no service status alert while both services are healthy", async () => {
@@ -92,9 +93,9 @@ describe("a half-formed ticket", () => {
   /** A ticket with its summary fields but none of its lists or handoff: a shape the
    * Console cannot draw, as a store at a different version might send. */
   function serveHalfFormedTicket(): void {
-    api.json("GET", "store", "/tickets", [ticketSummary(7, { reason: REASON })]);
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON })]);
     const body = { ...ticketSummary(7, { reason: REASON }), summary: "Half-formed" } as unknown as Ticket;
-    api.on("GET", "store", "/tickets/7", () => jsonResponse(body));
+    api.on("GET", "agent", "/console/tickets/7", () => jsonResponse(body));
   }
 
   async function openHalfFormedTicket(): Promise<ReturnType<typeof renderApp>> {
@@ -113,7 +114,7 @@ describe("a half-formed ticket", () => {
     await findAlert();
     expect(screen.queryByText(BOUNDARY_MESSAGE)).toBeNull();
     expect(tabs()).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: /sign out/i })).toBeTruthy();
   });
 
   it("shows a warning and keeps the app usable", async () => {
@@ -158,7 +159,7 @@ describe("the view error boundary", () => {
     for (const name of ["Chat", "Console", "Memory"]) {
       expect(within(tabs()).getByRole("button", { name })).toBeTruthy();
     }
-    expect(screen.getByRole("combobox", { name: /customer/i })).toBeTruthy();
+    expect(within(screen.getByRole("banner")).getByRole("button", { name: /sign out/i })).toBeTruthy();
   });
 
   it("clears the alert when another view is picked, and that view works", async () => {
@@ -183,7 +184,7 @@ describe("the view error boundary", () => {
     expect(boundaryAlert()).toBeUndefined();
   });
 
-  it("renders the view normally when another customer is picked", async () => {
+  it("renders the view normally when another customer signs in", async () => {
     api.json(
       "GET",
       "agent",
@@ -193,7 +194,7 @@ describe("the view error boundary", () => {
     const { user } = renderApp("#/memory");
     await findAlert(mainRegion(), BOUNDARY_MESSAGE);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
 
     expect(await screen.findByText("Grace's own note")).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "Memory" })).toBeTruthy();

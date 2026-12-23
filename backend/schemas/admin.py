@@ -48,3 +48,4 @@ class LoadResult(BaseModel):
     tickets: int
     ticket_replies: int
     ticket_notes: int
+    staff: int

@@ -1,6 +1,7 @@
 """Replace all store data with a fixture. Used by /admin/reset, /admin/load and the seed CLI.
 
 Everything runs in the caller's transaction, so a failure leaves the old data in place.
+Passwords become Argon2id hashes here; a plain password is never written anywhere.
 """
 
 from typing import Any
@@ -15,14 +16,16 @@ from backend.models import (
     Order,
     OrderItem,
     Refund,
+    Staff,
     Ticket,
     TicketNote,
     TicketReply,
 )
+from backend.passwords import hash_password
 from backend.schemas.admin import LoadResult
-from backend.schemas.fixtures import FixtureOrder, StoreFixture
+from backend.schemas.fixtures import FixtureCustomer, FixtureOrder, FixtureStaff, StoreFixture
 
-# Parents before children, the order rows must be inserted in.
+# Parents before children, the order rows must be inserted in. Staff stands alone.
 STORE_TABLES: tuple[str, ...] = (
     "customers",
     "addresses",
@@ -32,6 +35,7 @@ STORE_TABLES: tuple[str, ...] = (
     "tickets",
     "ticket_replies",
     "ticket_notes",
+    "staff",
 )
 
 MODELS: dict[str, type[Base]] = {
@@ -43,6 +47,7 @@ MODELS: dict[str, type[Base]] = {
     "tickets": Ticket,
     "ticket_replies": TicketReply,
     "ticket_notes": TicketNote,
+    "staff": Staff,
 }
 
 
@@ -52,9 +57,11 @@ NEVER_REUSED_IDS: tuple[str, ...] = ("tickets",)
 
 
 def load_fixture(session: Session, fixture: StoreFixture) -> LoadResult:
+    # Rows, and with them the password hashes (tens of milliseconds each), are built before
+    # any table is locked, so the store's routes are not held up while Argon2 runs.
+    rows = _rows_by_table(fixture)
     used = _ids_used_so_far(session)
     _truncate_all(session)
-    rows = _rows_by_table(fixture)
     for table in STORE_TABLES:
         if rows[table]:
             session.execute(insert(MODELS[table]), rows[table])
@@ -119,7 +126,23 @@ def _rows_by_table(fixture: StoreFixture) -> dict[str, list[dict[str, Any]]]:
         table: [row.model_dump() for row in getattr(fixture, table)] for table in STORE_TABLES
     }
     rows["orders"] = [_order_row(order) for order in fixture.orders]
+    rows["customers"] = [_customer_row(customer) for customer in fixture.customers]
+    rows["staff"] = [_staff_row(member) for member in fixture.staff]
     return rows
+
+
+def _customer_row(customer: FixtureCustomer) -> dict[str, Any]:
+    # Every row carries password_hash, NULL included, so one multi-row INSERT fits them all.
+    row = customer.model_dump(exclude={"password"})
+    password = customer.password
+    row["password_hash"] = hash_password(password.get_secret_value()) if password else None
+    return row
+
+
+def _staff_row(member: FixtureStaff) -> dict[str, Any]:
+    row = member.model_dump(exclude={"password"})
+    row["password_hash"] = hash_password(member.password.get_secret_value())
+    return row
 
 
 def _order_row(order: FixtureOrder) -> dict[str, Any]:

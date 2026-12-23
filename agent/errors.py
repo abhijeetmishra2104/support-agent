@@ -13,10 +13,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from agent.auth import NOT_SIGNED_IN_MESSAGE, NotSignedIn
 from agent.conversations import ConversationEnded, ConversationNotFound
 from agent.memory import MemoryUnavailable
 from agent.ratelimit import RATE_LIMITED_MESSAGE, RateLimited
-from agent.service import CustomerNotFound, EvalModeDisabled, MemoryNotFound
+from agent.service import (
+    CustomerNotFound,
+    EvalModeDisabled,
+    InvalidCredentials,
+    MemoryNotFound,
+    TicketClosed,
+    TicketFull,
+    TicketNotFound,
+)
 from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
 
@@ -31,7 +40,13 @@ UNREADABLE_BODY_MESSAGE = "The request body could not be read. Send one JSON obj
 # which one it sent.
 _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
     ConversationNotFound: (404, "conversation_not_found", "No conversation with that id."),
+    # Also for another customer's path, so the answer does not reveal that it exists.
     CustomerNotFound: (404, "customer_not_found", "No customer with that id in the store."),
+    # No session cookie, or one that is tampered with, expired or of the other role.
+    NotSignedIn: (401, "not_signed_in", NOT_SIGNED_IN_MESSAGE),
+    # One answer for a wrong email, a wrong password and an account without a password,
+    # so it never tells which emails have accounts.
+    InvalidCredentials: (401, "invalid_credentials", "The email or password is not right."),
     ConversationEnded: (
         409,
         "conversation_ended",
@@ -49,6 +64,15 @@ _SERVICE_ERRORS: dict[type[Exception], tuple[int, str, str]] = {
         422,
         "invalid_input",
         "memory_mode: this mode is not available on this server; use memories.",
+    ),
+    TicketNotFound: (404, "ticket_not_found", "No ticket with that id."),
+    TicketClosed: (409, "ticket_closed", "This ticket is closed, so it takes no more replies."),
+    # A fixed message: the refused reply's text is never echoed.
+    TicketFull: (
+        409,
+        "reply_limit",
+        "This ticket has as many replies as it can hold, so it takes no more. Close it to "
+        "hand the conversation back to the agent.",
     ),
     StoreUnavailable: (
         503,

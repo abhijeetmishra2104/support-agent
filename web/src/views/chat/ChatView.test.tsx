@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate } from "../../lib/time.ts";
 import {
   CONVERSATION_ID,
-  CUSTOMER_ID,
+  CUSTOMER_ACCOUNT,
+  OTHER_CONVERSATION_ID,
+  OTHER_CUSTOMER_ACCOUNT,
   OTHER_CUSTOMER_ID,
   REFUND_REASON,
   type FakeApi,
@@ -32,12 +34,12 @@ import {
   memoryList,
   queryStatus,
   renderApp,
-  selectCustomer,
   selectView,
   sendMessage,
   sseEvent,
   sseResponse,
   startConversation,
+  switchCustomer,
   toolCallEntry,
   toolResultEntry,
   transcript,
@@ -106,19 +108,19 @@ beforeEach(() => {
 });
 
 describe("starting a conversation", () => {
-  it("starts a conversation for the selected customer when New conversation is pressed", async () => {
+  it("starts a conversation without naming a customer when New conversation is pressed", async () => {
     const { user } = renderApp("#/chat");
     await startConversation(user);
-    expect(api.callsTo("POST", "agent", "/conversations")[0]?.body).toEqual({ customer_id: 1 });
+    expect(api.callsTo("POST", "agent", "/conversations")[0]?.body).toEqual({});
   });
 
-  it("starts the conversation for the customer chosen in the picker", async () => {
+  it("starts the conversation for whoever is signed in", async () => {
     const { user } = renderApp("#/chat");
-    await screen.findByRole("option", { name: /Grace Hopper/ });
-    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await screen.findByRole("button", { name: /new conversation/i });
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     await startConversation(user);
-    const calls = api.callsTo("POST", "agent", "/conversations");
-    expect(calls.at(-1)?.body).toEqual({ customer_id: OTHER_CUSTOMER_ID });
+    expect(await screen.findByText(`Conversation #${OTHER_CONVERSATION_ID}`)).toBeTruthy();
+    expect(api.callsTo("POST", "agent", "/conversations").at(-1)?.body).toEqual({});
   });
 
   it("has a labelled composer capped at 4000 characters", async () => {
@@ -399,7 +401,7 @@ describe("orders panel", () => {
     return panel;
   }
 
-  it("shows the selected customer's orders with status and dates", async () => {
+  it("shows the signed-in customer's orders with status and dates", async () => {
     renderApp("#/chat");
     const panel = await ordersPanel();
     await waitFor(() => expect(panel.textContent).toContain("1002"));
@@ -410,13 +412,13 @@ describe("orders panel", () => {
     expect(panel.textContent).toContain(formatDate("2026-12-10T09:30:00Z"));
   });
 
-  it("loads the new customer's orders when the picker changes, with an empty state", async () => {
+  it("loads the new customer's orders after a different customer signs in, with an empty state", async () => {
     const { user } = renderApp("#/chat");
     const panel = await ordersPanel();
     await waitFor(() => expect(panel.textContent).toContain("1002"));
-    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     await waitFor(() => expect(mainRegion().textContent).toMatch(/no orders/i));
-    expect(api.callsTo("GET", "store", `/customers/${OTHER_CUSTOMER_ID}/orders`).length).toBeGreaterThan(0);
+    expect(api.callsTo("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/orders`).length).toBeGreaterThan(0);
     expect(mainRegion().textContent).not.toContain("1003");
   });
 });
@@ -495,13 +497,12 @@ describe("failures", () => {
     const stream = controlledStream();
     api.on("POST", "agent", MESSAGES, stream.handler);
     const { user } = renderApp("#/chat");
-    await screen.findByRole("option", { name: /Grace Hopper/ });
     await startConversation(user);
     await sendMessage(user, QUESTION);
     stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
     await screen.findByText(/Checking get_order/);
 
-    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)[0]?.signal?.aborted).toBe(true));
     stream.push(sseEvent("reply", { text: ANSWER, outcome: "answered" }));
     await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
@@ -514,12 +515,11 @@ describe("failures", () => {
     api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
     api.on("GET", "agent", TRANSCRIPT, () => late.promise);
     const { user } = renderApp("#/chat");
-    await screen.findByRole("option", { name: /Grace Hopper/ });
     await startConversation(user);
     await sendMessage(user, QUESTION);
     await waitFor(() => expect(api.callsTo("GET", "agent", TRANSCRIPT).length).toBeGreaterThan(0));
 
-    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     late.resolve(jsonResponse(transcript([userEntry(QUESTION), assistantEntry(LATE_TEXT)])));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -529,7 +529,7 @@ describe("failures", () => {
   });
 });
 
-describe("switching customer and back", () => {
+describe("signing in as another customer and back", () => {
   const SECOND_QUESTION = "Can you change the address on order 1003?";
   const SECOND_ANSWER = "I have updated the address on order 1003.";
 
@@ -558,9 +558,9 @@ describe("switching customer and back", () => {
     await sendMessage(user, QUESTION);
     await screen.findByText(ANSWER);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     await waitFor(() => expect(screen.queryByText(QUESTION)).toBeNull());
-    await selectCustomer(user, CUSTOMER_ID);
+    await switchCustomer(user, CUSTOMER_ACCOUNT);
 
     await expectFreshStart();
     expect(screen.queryByText(QUESTION)).toBeNull();
@@ -575,8 +575,8 @@ describe("switching customer and back", () => {
     await sendMessage(user, QUESTION);
     await screen.findByText(ANSWER);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
-    await selectCustomer(user, CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
+    await switchCustomer(user, CUSTOMER_ACCOUNT);
     await expectFreshStart();
     expect(api.callsTo("POST", "agent", END)).toHaveLength(0);
   });
@@ -589,8 +589,8 @@ describe("switching customer and back", () => {
     await sendMessage(user, QUESTION);
     await screen.findByText(ANSWER);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
-    await selectCustomer(user, CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
+    await switchCustomer(user, CUSTOMER_ACCOUNT);
     await expectFreshStart();
 
     api.on("POST", "agent", MESSAGES, () => sseResponse(secondTurnStream()));
@@ -613,9 +613,9 @@ describe("switching customer and back", () => {
     stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
     await screen.findByText(/Checking get_order/);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
     await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)[0]?.signal?.aborted).toBe(true));
-    await selectCustomer(user, CUSTOMER_ID);
+    await switchCustomer(user, CUSTOMER_ACCOUNT);
 
     await expectFreshStart();
     expect(screen.queryByText(QUESTION)).toBeNull();
@@ -632,8 +632,8 @@ describe("switching customer and back", () => {
     stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
     await screen.findByText(/Checking get_order/);
 
-    await selectCustomer(user, OTHER_CUSTOMER_ID);
-    await selectCustomer(user, CUSTOMER_ID);
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
+    await switchCustomer(user, CUSTOMER_ACCOUNT);
     // A reply to the aborted request that still arrives must not show up anywhere.
     stream.push(sseEvent("reply", { text: ANSWER, outcome: "answered" }));
 

@@ -3,6 +3,7 @@
 The app is built against an unreachable database: generating the schema must not need one.
 """
 
+import json
 from typing import Any
 
 import pytest
@@ -33,6 +34,9 @@ SPEC_ROUTES: list[tuple[str, str, int, str, bool]] = [
     ("post", "/tickets/{ticket_id}/close", 200, "TicketOut", False),
     ("post", "/admin/reset", 200, "LoadResult", False),
     ("post", "/admin/load", 200, "LoadResult", False),
+    # Feature 12: the agent checks sign-in credentials through the store.
+    ("post", "/auth/customers/verify", 200, "VerifiedAccountOut", False),
+    ("post", "/auth/staff/verify", 200, "VerifiedAccountOut", False),
 ]
 
 # Error statuses each route must document, from the plan's route table.
@@ -50,6 +54,8 @@ DOCUMENTED_ERRORS: list[tuple[str, str, set[str]]] = [
     ("post", "/tickets/{ticket_id}/notes", {"404", "409", "422"}),
     ("post", "/tickets/{ticket_id}/close", {"404", "422"}),
     ("post", "/admin/load", {"422"}),
+    ("post", "/auth/customers/verify", {"401", "422"}),
+    ("post", "/auth/staff/verify", {"401", "422"}),
 ]
 
 REQUEST_BODIES: list[tuple[str, str, str]] = [
@@ -60,6 +66,8 @@ REQUEST_BODIES: list[tuple[str, str, str]] = [
     ("post", "/tickets/{ticket_id}/notes", "NoteCreate"),
     # AdminLoad is StoreFixture plus failing_write_orders (feature 05).
     ("post", "/admin/load", "AdminLoad"),
+    ("post", "/auth/customers/verify", "CredentialsIn"),
+    ("post", "/auth/staff/verify", "CredentialsIn"),
 ]
 
 STORE_FIXTURE_TABLES = {
@@ -71,6 +79,8 @@ STORE_FIXTURE_TABLES = {
     "tickets",
     "ticket_replies",
     "ticket_notes",
+    # Staff accounts for the human console (feature 12).
+    "staff",
 }
 
 MODEL_FIELDS: list[tuple[str, set[str]]] = [
@@ -163,6 +173,8 @@ MODEL_FIELDS: list[tuple[str, set[str]]] = [
     ("CheckedFactIn", {"what", "found"}),
     ("AttemptIn", {"action", "result", "decision", "decision_reason"}),
     ("AdminLoad", STORE_FIXTURE_TABLES | {"failing_write_orders"}),
+    ("CredentialsIn", {"email", "password"}),
+    ("VerifiedAccountOut", {"id", "name", "role"}),
 ]
 
 
@@ -344,3 +356,106 @@ def test_admin_routes_are_absent_from_openapi_when_disabled(
     paths = create_app(offline_settings_admin_disabled).openapi()["paths"]
 
     assert not [path for path in paths if path.startswith("/admin")]
+
+
+# Feature 12: passwords go in, never come out
+
+
+def _refs(value: Any) -> set[str]:
+    """Every component a schema fragment refers to, directly."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        ref = value.get("$ref")
+        if isinstance(ref, str):
+            found.add(ref.rsplit("/", 1)[-1])
+        for item in value.values():
+            found |= _refs(item)
+    elif isinstance(value, list):
+        for item in value:
+            found |= _refs(item)
+    return found
+
+
+def _response_components(openapi: dict[str, Any]) -> set[str]:
+    """Every component reachable from any documented response."""
+    components: dict[str, Any] = openapi["components"]["schemas"]
+    pending = {
+        name
+        for path in openapi["paths"].values()
+        for operation in path.values()
+        for response in operation.get("responses", {}).values()
+        for name in _refs(response)
+    }
+    reached: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name in reached or name not in components:
+            continue
+        reached.add(name)
+        pending |= _refs(components[name]) - reached
+    return reached
+
+
+def _property_names(schema: Any) -> set[str]:
+    names: set[str] = set()
+    if isinstance(schema, dict):
+        names |= set(schema.get("properties", {}))
+        for item in schema.values():
+            names |= _property_names(item)
+    elif isinstance(schema, list):
+        for item in schema:
+            names |= _property_names(item)
+    return names
+
+
+def test_openapi_never_mentions_a_password_hash(openapi: dict[str, Any]) -> None:
+    assert "password_hash" not in json.dumps(openapi)
+
+
+def test_no_response_schema_has_a_password_field(openapi: dict[str, Any]) -> None:
+    components = openapi["components"]["schemas"]
+
+    leaking = {
+        name
+        for name in _response_components(openapi)
+        if {"password", "password_hash"} & _property_names(components[name])
+    }
+
+    assert leaking == set()
+
+
+def test_no_inline_response_schema_has_a_password_field(openapi: dict[str, Any]) -> None:
+    for path, operations in openapi["paths"].items():
+        for method, operation in operations.items():
+            for status, response in operation.get("responses", {}).items():
+                names = _property_names(response)
+                assert "password" not in names, (method, path, status)
+
+
+@pytest.mark.parametrize("model", ["FixtureCustomer", "FixtureStaff"])
+def test_fixture_passwords_are_write_only_secrets(openapi: dict[str, Any], model: str) -> None:
+    password = _component(openapi, model)["properties"]["password"]
+
+    assert '"writeOnly": true' in json.dumps(password), password
+    assert '"format": "password"' in json.dumps(password), password
+
+
+def test_a_fixture_customer_password_is_optional(openapi: dict[str, Any]) -> None:
+    assert "password" not in _component(openapi, "FixtureCustomer").get("required", [])
+
+
+def test_a_fixture_staff_password_is_required(openapi: dict[str, Any]) -> None:
+    assert "password" in _component(openapi, "FixtureStaff")["required"]
+
+
+def test_verified_account_roles_are_customer_or_staff(openapi: dict[str, Any]) -> None:
+    role = _component(openapi, "VerifiedAccountOut")["properties"]["role"]
+
+    assert sorted(role["enum"]) == ["customer", "staff"]
+
+
+def test_credentials_are_bounded(openapi: dict[str, Any]) -> None:
+    properties = _component(openapi, "CredentialsIn")["properties"]
+
+    assert (properties["email"]["minLength"], properties["email"]["maxLength"]) == (1, 320)
+    assert (properties["password"]["minLength"], properties["password"]["maxLength"]) == (1, 128)

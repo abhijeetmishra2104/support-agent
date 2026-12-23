@@ -9,9 +9,15 @@ and StoreUnavailable (anything else that went wrong).
 The write methods are the only way to reach the store's write routes, and each takes the
 policy's Allowed decision, so a write cannot be made without a policy check having passed.
 There is deliberately no generic post or patch method.
+
+Every call carries the agent's service token: the store refuses its data routes without
+it, so its writes can only come through here. The sign-in checks and the human console's
+ticket calls live here too; only the agent's own auth and console routes call them, never a
+tool the model can reach.
 """
 
-from typing import Any, Final
+import logging
+from typing import Any, Final, Literal
 
 import httpx2
 import pydantic_core
@@ -19,6 +25,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from agent.policy.decisions import Action, Allowed
 from agent.tools.schemas import (
+    AccountView,
     AddressView,
     CustomerView,
     OrderDetailView,
@@ -47,6 +54,12 @@ _TICKET_CONFLICTS = frozenset({"order_customer_mismatch"})
 # note_limit: the store keeps at most 20 notes per ticket.
 _NOTE_CONFLICTS = frozenset({"ticket_closed", "note_limit"})
 _NO_CONFLICTS: frozenset[str] = frozenset()
+# reply_limit: the store keeps at most 20 replies per ticket.
+_REPLY_CONFLICTS = frozenset({"ticket_closed", "reply_limit"})
+# The one 401 that is an answer rather than a failure: the email or password is wrong.
+_INVALID_CREDENTIALS = "invalid_credentials"
+
+logger = logging.getLogger(__name__)
 
 _CUSTOMER = TypeAdapter(CustomerView)
 _ORDER_SUMMARIES = TypeAdapter(list[OrderSummaryView])
@@ -55,6 +68,7 @@ _REFUNDS = TypeAdapter(list[RefundView])
 _REFUND = TypeAdapter(RefundView)
 _TICKET = TypeAdapter(TicketView)
 _TICKET_DETAIL = TypeAdapter(TicketDetailView)
+_ACCOUNT = TypeAdapter(AccountView)
 
 
 class StoreUnavailable(Exception):  # noqa: N818 (the plan fixes the name)
@@ -63,6 +77,10 @@ class StoreUnavailable(Exception):  # noqa: N818 (the plan fixes the name)
 
 class StoreNotFound(Exception):  # noqa: N818
     """The store says the customer or order does not exist."""
+
+
+class _WrongCredentials(Exception):  # noqa: N818
+    """The store says the email or password is wrong; verify_* turns it into None."""
 
 
 class StoreConflict(Exception):  # noqa: N818
@@ -192,6 +210,59 @@ class StoreClient:
         response = self._send("POST", path, {"body": body}, 201, _NOTE_CONFLICTS)
         return _validate(_TICKET, _json(response))
 
+    # Sign-in checks: only the agent's auth routes call these.
+
+    def verify_customer(self, email: str, password: str) -> AccountView | None:
+        """The customer these credentials belong to, or None when the email or the
+        password is wrong (the store does not say which)."""
+        return self._verify("/auth/customers/verify", "customer", email, password)
+
+    def verify_staff(self, email: str, password: str) -> AccountView | None:
+        """The staff member these credentials belong to, or None when they are wrong."""
+        return self._verify("/auth/staff/verify", "staff", email, password)
+
+    # The human console's ticket calls: only the agent's console routes call these, after
+    # checking a staff session. The store's JSON is passed through as it is.
+
+    def list_tickets(
+        self, *, status: Literal["open", "closed"] | None = None
+    ) -> list[dict[str, Any]]:
+        """Every ticket, newest first, or only the open or closed ones."""
+        params: dict[str, str] | None = None if status is None else {"status": status}
+        body = _json(self._send("GET", "/tickets", None, 200, _NO_CONFLICTS, params=params))
+        if not isinstance(body, list) or not all(isinstance(item, dict) for item in body):
+            raise StoreUnavailable("response did not match the expected shape")
+        return body
+
+    def get_ticket_for_staff(self, ticket_id: int) -> dict[str, Any]:
+        """Any customer's ticket, with its transcript, replies and notes."""
+        return _object(self._fetch(f"/tickets/{validate_id(ticket_id)}"))
+
+    def reply_to_ticket(self, ticket_id: int, *, body: str) -> dict[str, Any]:
+        """Add a person's reply, which the customer sees. A closed ticket raises
+        StoreConflict("ticket_closed"), a full one StoreConflict("reply_limit"); a missing
+        one, StoreNotFound."""
+        path = f"/tickets/{validate_id(ticket_id)}/replies"
+        return _object(self._send("POST", path, {"body": body}, 201, _REPLY_CONFLICTS))
+
+    def close_ticket(self, ticket_id: int) -> dict[str, Any]:
+        """Close the ticket; closing a closed one changes nothing."""
+        path = f"/tickets/{validate_id(ticket_id)}/close"
+        return _object(self._send("POST", path, None, 200, _NO_CONFLICTS))
+
+    def _verify(
+        self, path: str, role: Literal["customer", "staff"], email: str, password: str
+    ) -> AccountView | None:
+        body = {"email": email, "password": password}
+        try:
+            response = self._send("POST", path, body, 200, _NO_CONFLICTS, credentials=True)
+        except _WrongCredentials:
+            return None
+        account = _validate(_ACCOUNT, _json(response))
+        if account.role != role:
+            raise StoreUnavailable("the store verified an account of another role")
+        return account
+
     def _get[T](self, path: str, adapter: TypeAdapter[T]) -> T:
         return _validate(adapter, _json(self._fetch(path)))
 
@@ -214,17 +285,34 @@ class StoreClient:
         body: dict[str, Any] | None,
         expected_status: int,
         conflicts: frozenset[str],
+        *,
+        params: dict[str, str] | None = None,
+        credentials: bool = False,
     ) -> httpx2.Response:
-        """A response with exactly `expected_status`, or one of the three exceptions."""
+        """A response with exactly `expected_status`, or one of the three exceptions.
+
+        With `credentials`, a 401 invalid_credentials raises _WrongCredentials instead.
+        """
         # Exception text is dropped (`from None`): it names hosts and ports, and the
         # handlers only need to know which case happened.
         try:
-            response = self._http.request(method, path, json=body)
+            response = self._http.request(method, path, json=body, params=params)
         except httpx2.HTTPError:
             raise StoreUnavailable("request failed") from None
         if response.status_code == expected_status:
             return response
         code = _error_code(response)
+        if response.status_code == 401:
+            if credentials and code == _INVALID_CREDENTIALS:
+                raise _WrongCredentials()
+            # Any other 401 is the store refusing the agent itself: a configuration fault,
+            # not something the user did. Logged without the token or the request body.
+            logger.error(
+                "The store refused the agent's service token on %s %s; check that "
+                "STORE_SERVICE_TOKEN is the same for both.",
+                method,
+                path,
+            )
         if response.status_code == 404 and code in _NOT_FOUND_CODES:
             raise StoreNotFound()
         if response.status_code == 409 and isinstance(code, str) and code in conflicts:
@@ -253,6 +341,13 @@ def _parse(response: httpx2.Response) -> object:
     return pydantic_core.from_json(response.content)
 
 
+def _object(response: httpx2.Response) -> dict[str, Any]:
+    body = _json(response)
+    if not isinstance(body, dict):
+        raise StoreUnavailable("response did not match the expected shape")
+    return body
+
+
 def _owner(body: object) -> int:
     """The body's customer_id, read strictly: true, 1.0 and "1" are not owners."""
     owner = body.get("customer_id") if isinstance(body, dict) else None
@@ -276,5 +371,12 @@ def _error_code(response: httpx2.Response) -> object:
     return body.get("code") if isinstance(body, dict) else None
 
 
-def make_store_client(base_url: str) -> StoreClient:
-    return StoreClient(httpx2.Client(base_url=base_url, timeout=STORE_TIMEOUT_SECONDS))
+def make_store_client(base_url: str, service_token: str) -> StoreClient:
+    """A client that sends `service_token` as a bearer token on every call."""
+    return StoreClient(
+        httpx2.Client(
+            base_url=base_url,
+            timeout=STORE_TIMEOUT_SECONDS,
+            headers={"Authorization": f"Bearer {service_token}"},
+        )
+    )

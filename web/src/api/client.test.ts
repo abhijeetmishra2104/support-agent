@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BASE_URLS,
+  CUSTOMER_ACCOUNT,
   FakeApi,
+  NOT_SIGNED_IN,
+  STAFF_ACCOUNT,
   controlledStream,
   createFakeApi,
   errorResponse,
@@ -10,7 +13,16 @@ import {
   sseEvent,
   sseResponse,
 } from "../test/fixtures.ts";
-import { ApiError, agentApi, errorMessage, isAbortError, storeApi, type TurnStreamEvent } from "./client.ts";
+import {
+  ApiError,
+  agentApi,
+  errorMessage,
+  isAbortError,
+  onSignedOut,
+  storeApi,
+  type TurnStreamEvent,
+} from "./client.ts";
+import type { SessionRole } from "./types.ts";
 
 const MESSAGES_PATH = "/conversations/42/messages";
 const REPLY_TEXT = "Your refund of €20 is on its way — merci, café ☕";
@@ -68,7 +80,7 @@ describe("agentApi.streamMessage", () => {
     expect(call?.body).toEqual({ content: "Where is order 1002?" });
     expect(call?.headers.accept).toBe("text/event-stream");
     expect(call?.headers["content-type"]).toBe("application/json");
-    expect(call?.init.credentials).toBe("omit");
+    expect(call?.init.credentials).toBe("include");
   });
 
   it("delivers every event in order and skips ping comments", async () => {
@@ -193,8 +205,8 @@ describe("error handling", () => {
   });
 
   it("gives a generic http_error when the error body is not JSON", async () => {
-    api.on("GET", "store", "/tickets", () => new Response("<html>Bad gateway</html>", { status: 502 }));
-    const error = await rejection(storeApi.listTickets());
+    api.on("GET", "agent", "/console/tickets", () => new Response("<html>Bad gateway</html>", { status: 502 }));
+    const error = await rejection(agentApi.listTickets());
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("http_error");
     expect((error as ApiError).status).toBe(502);
@@ -203,7 +215,7 @@ describe("error handling", () => {
 
   it("marks the store as the failing service when it is down", async () => {
     api.down.store = true;
-    const error = await rejection(storeApi.listOrders(1));
+    const error = await rejection(storeApi.health());
     expect((error as ApiError).service).toBe("store");
     expect((error as ApiError).code).toBe("unreachable");
   });
@@ -215,10 +227,17 @@ describe("error handling", () => {
 });
 
 describe("other routes", () => {
-  it("starts a conversation for the given customer", async () => {
-    const conversation = await agentApi.startConversation(1);
+  it("starts a conversation without naming a customer: the session says who it is for", async () => {
+    const conversation = await agentApi.startConversation();
     expect(conversation.id).toBe(42);
-    expect(api.callsTo("POST", "agent", "/conversations")[0]?.body).toEqual({ customer_id: 1 });
+    expect(api.callsTo("POST", "agent", "/conversations")[0]?.body).toEqual({});
+  });
+
+  it("reads the signed-in customer's orders from the agent API", async () => {
+    const orders = await agentApi.listOrders(1);
+    expect(orders.map((order) => order.id)).toEqual([1003, 1002]);
+    expect(api.callsTo("GET", "agent", "/customers/1/orders")).toHaveLength(1);
+    expect(api.calls.filter((call) => call.service === "store")).toEqual([]);
   });
 
   it("deletes one memory and resolves on 204", async () => {
@@ -232,17 +251,151 @@ describe("other routes", () => {
     await expect(agentApi.deleteAllMemories(1)).resolves.toEqual({ customer_id: 1, deleted: 3 });
   });
 
+  it("lists and reads tickets through the agent's console routes", async () => {
+    api.json("GET", "agent", "/console/tickets/7", { id: 7 });
+    await agentApi.listTickets();
+    await agentApi.getTicket(7);
+    expect(api.callsTo("GET", "agent", "/console/tickets")).toHaveLength(1);
+    expect(api.callsTo("GET", "agent", "/console/tickets/7")).toHaveLength(1);
+  });
+
   it("posts a ticket reply as {body}", async () => {
-    api.on("POST", "store", "/tickets/7/replies", () => jsonResponse({ id: 7 }, 201));
-    await storeApi.replyToTicket(7, "We will refund you today.");
-    expect(api.callsTo("POST", "store", "/tickets/7/replies")[0]?.body).toEqual({
+    api.on("POST", "agent", "/console/tickets/7/replies", () => jsonResponse({ id: 7 }, 201));
+    await agentApi.replyToTicket(7, "We will refund you today.");
+    expect(api.callsTo("POST", "agent", "/console/tickets/7/replies")[0]?.body).toEqual({
       body: "We will refund you today.",
     });
   });
 
   it("closes a ticket with a bodiless POST", async () => {
-    api.json("POST", "store", "/tickets/7/close", { id: 7, status: "closed" });
-    await storeApi.closeTicket(7);
-    expect(api.callsTo("POST", "store", "/tickets/7/close")[0]?.body).toBeNull();
+    api.json("POST", "agent", "/console/tickets/7/close", { id: 7, status: "closed" });
+    await agentApi.closeTicket(7);
+    expect(api.callsTo("POST", "agent", "/console/tickets/7/close")[0]?.body).toBeNull();
+  });
+
+  it("leaves the store API with nothing but a health check", () => {
+    expect(Object.keys(storeApi)).toEqual(["health"]);
+  });
+});
+
+describe("credentials", () => {
+  it("sends cookies with every agent request", async () => {
+    await agentApi.health();
+    await agentApi.me();
+    await agentApi.listMemories(1);
+    for (const call of api.calls) {
+      expect(call.init.credentials, call.path).toBe("include");
+    }
+  });
+
+  it("sends no cookies to the store", async () => {
+    await storeApi.health();
+    expect(api.callsTo("GET", "store", "/health")[0]?.init.credentials).toBe("omit");
+  });
+});
+
+describe("sign-in routes", () => {
+  it("reads who is signed in", async () => {
+    await expect(agentApi.me()).resolves.toEqual({
+      customer: { id: CUSTOMER_ACCOUNT.id, name: CUSTOMER_ACCOUNT.name },
+      staff: { id: STAFF_ACCOUNT.id, name: STAFF_ACCOUNT.name },
+    });
+  });
+
+  it("signs a customer in with {email, password} and returns the account", async () => {
+    api.session.customer = null;
+    const account = await agentApi.signIn(CUSTOMER_ACCOUNT.email, CUSTOMER_ACCOUNT.password);
+    expect(account).toEqual({ id: CUSTOMER_ACCOUNT.id, name: CUSTOMER_ACCOUNT.name });
+    expect(api.callsTo("POST", "agent", "/auth/login")[0]?.body).toEqual({
+      email: CUSTOMER_ACCOUNT.email,
+      password: CUSTOMER_ACCOUNT.password,
+    });
+  });
+
+  it("rejects wrong credentials with the server's code and message", async () => {
+    const error = await rejection(agentApi.signIn(CUSTOMER_ACCOUNT.email, "wrong"));
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe("invalid_credentials");
+    expect(errorMessage(error)).toBe("The email or password is not right.");
+  });
+
+  it("rejects a sign-in answer that is not an account", async () => {
+    api.json("POST", "agent", "/auth/login", { ok: true });
+    const error = await rejection(agentApi.signIn(CUSTOMER_ACCOUNT.email, CUSTOMER_ACCOUNT.password));
+    expect((error as ApiError).code).toBe("invalid_response");
+  });
+
+  it("signs out with a POST to /auth/logout", async () => {
+    await agentApi.signOut();
+    expect(api.callsTo("POST", "agent", "/auth/logout")).toHaveLength(1);
+    expect(api.session.customer).toBeNull();
+  });
+
+  it("uses the staff routes for staff", async () => {
+    api.session.staff = null;
+    await expect(agentApi.staffSignIn(STAFF_ACCOUNT.email, STAFF_ACCOUNT.password)).resolves.toEqual({
+      id: STAFF_ACCOUNT.id,
+      name: STAFF_ACCOUNT.name,
+    });
+    await agentApi.staffSignOut();
+    expect(api.callsTo("POST", "agent", "/auth/staff/login")).toHaveLength(1);
+    expect(api.callsTo("POST", "agent", "/auth/staff/logout")).toHaveLength(1);
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(0);
+  });
+});
+
+describe("onSignedOut", () => {
+  let roles: SessionRole[];
+  let unsubscribe: () => void;
+
+  beforeEach(() => {
+    roles = [];
+    unsubscribe = onSignedOut((role) => roles.push(role));
+  });
+
+  afterEach(() => {
+    unsubscribe();
+  });
+
+  it("reports the customer session when a conversation route answers 401 not_signed_in", async () => {
+    api.session.customer = null;
+    const error = await rejection(agentApi.streamMessage(42, "hi", () => undefined));
+    expect((error as ApiError).code).toBe(NOT_SIGNED_IN.code);
+    expect(roles).toEqual(["customer"]);
+  });
+
+  it("reports the customer session for memory and order routes", async () => {
+    api.session.customer = null;
+    await rejection(agentApi.listMemories(1));
+    await rejection(agentApi.listOrders(1));
+    expect(roles).toEqual(["customer", "customer"]);
+  });
+
+  it("reports the staff session for console routes", async () => {
+    api.session.staff = null;
+    await rejection(agentApi.listTickets());
+    await rejection(agentApi.replyToTicket(7, "hello"));
+    expect(roles).toEqual(["staff", "staff"]);
+  });
+
+  it("stays quiet for wrong credentials, other 401 codes and other errors", async () => {
+    await rejection(agentApi.signIn(CUSTOMER_ACCOUNT.email, "wrong"));
+    api.error("GET", "agent", "/customers/1/memories", 401, "something_else", "No.");
+    await rejection(agentApi.listMemories(1));
+    api.error("GET", "agent", "/conversations/42", 404, "conversation_not_found", "Not found.");
+    await rejection(agentApi.getTranscript(42));
+    api.down.agent = true;
+    await rejection(agentApi.listTickets());
+    expect(roles).toEqual([]);
+  });
+
+  it("stops calling a handler once it unsubscribes", async () => {
+    const other = vi.fn();
+    const stop = onSignedOut(other);
+    stop();
+    api.session.customer = null;
+    await rejection(agentApi.startConversation());
+    expect(other).not.toHaveBeenCalled();
+    expect(roles).toEqual(["customer"]);
   });
 });

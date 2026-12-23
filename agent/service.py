@@ -31,6 +31,7 @@ from typing import Any, Literal, cast
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from agent.auth import Account, Role
 from agent.config import AgentSettings, ConfigError
 from agent.conversations import (
     IDLE_BATCH,
@@ -90,7 +91,13 @@ from agent.tools.base import (
     utc_now,
 )
 from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
-from agent.tools.store_client import StoreClient, StoreNotFound, make_store_client
+from agent.tools.schemas import AccountView, OrderSummaryView
+from agent.tools.store_client import (
+    StoreClient,
+    StoreConflict,
+    StoreNotFound,
+    make_store_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +113,23 @@ class CustomerNotFound(Exception):  # noqa: N818 (the plan fixes the name)
 
 class MemoryNotFound(Exception):  # noqa: N818 (the plan fixes the name)
     """No memory with that id belongs to the customer: missing, or someone else's."""
+
+
+class InvalidCredentials(Exception):  # noqa: N818 (named like the other service errors)
+    """The email or the password is wrong, or the account has no password: the store does
+    not say which, and neither does the answer."""
+
+
+class TicketNotFound(Exception):  # noqa: N818
+    pass
+
+
+class TicketClosed(Exception):  # noqa: N818
+    """A reply to a closed ticket."""
+
+
+class TicketFull(Exception):  # noqa: N818
+    """A reply to a ticket that already has as many replies as the store keeps."""
 
 
 class EvalModeDisabled(Exception):  # noqa: N818 (named like the other service errors)
@@ -246,18 +270,76 @@ class AgentService:
                 session, customer_id, memory_mode=memory_mode, history_conversation_ids=owned
             )
 
-    def send_message(self, conversation_id: int, text: str) -> Iterator[TurnEvent]:
+    def sign_in(self, role: Role, email: str, password: str) -> Account:
+        """The account these credentials belong to, checked by the store. Raises
+        InvalidCredentials, the same for a wrong email as for a wrong password, or
+        StoreUnavailable."""
+        account: AccountView | None
+        if role == "customer":
+            account = self.store.verify_customer(email, password)
+        else:
+            account = self.store.verify_staff(email, password)
+        if account is None:
+            raise InvalidCredentials()
+        return Account(id=account.id, name=account.name, role=account.role)
+
+    def list_orders(self, customer_id: int) -> list[OrderSummaryView]:
+        """The customer's orders, as the store lists them. Raises CustomerNotFound when the
+        store no longer has the customer (a session outlives a reseed), or StoreUnavailable.
+        """
+        try:
+            return self.store.list_orders(customer_id)
+        except StoreNotFound:
+            # The same answer as another customer's id, so neither case shows through.
+            raise CustomerNotFound() from None
+
+    # The human console. Its routes check for a staff session before calling these; the
+    # store's ticket JSON is passed through as it is.
+
+    def staff_tickets(self, status: Literal["open", "closed"] | None) -> list[dict[str, Any]]:
+        """Every customer's tickets, newest first. Raises StoreUnavailable."""
+        return self.store.list_tickets(status=status)
+
+    def staff_ticket(self, ticket_id: int) -> dict[str, Any]:
+        """Any ticket with its transcript, replies and notes. Raises TicketNotFound."""
+        try:
+            return self.store.get_ticket_for_staff(ticket_id)
+        except StoreNotFound:
+            raise TicketNotFound() from None
+
+    def reply_to_ticket(self, ticket_id: int, body: str) -> dict[str, Any]:
+        """Add a person's reply, which the customer sees in their conversation. Raises
+        TicketNotFound, TicketClosed or TicketFull."""
+        try:
+            return self.store.reply_to_ticket(ticket_id, body=body)
+        except StoreNotFound:
+            raise TicketNotFound() from None
+        except StoreConflict as conflict:
+            # The client lets through only ticket_closed and reply_limit here.
+            if conflict.code == "reply_limit":
+                raise TicketFull() from None
+            raise TicketClosed() from None
+
+    def close_ticket(self, ticket_id: int) -> dict[str, Any]:
+        """Close the ticket, which hands the conversation back to the agent. Closing a
+        closed one changes nothing. Raises TicketNotFound."""
+        try:
+            return self.store.close_ticket(ticket_id)
+        except StoreNotFound:
+            raise TicketNotFound() from None
+
+    def send_message(
+        self, conversation_id: int, text: str, *, customer_id: int
+    ) -> Iterator[TurnEvent]:
         """Check the conversation now, then return the turn's events to be run lazily.
 
-        Not a generator itself, so a missing or ended conversation raises here, before a
-        streamed response has started and can no longer become a 404 or 409. So does a day
-        over the spending limit (DemoPaused), before anything is saved or any model or store
-        call is made.
+        Not a generator itself, so a missing, someone else's or ended conversation raises
+        here, before a streamed response has started and can no longer become a 404 or 409.
+        So does a day over the spending limit (DemoPaused), before anything is saved or any
+        model or store call is made.
         """
         with self.sessions() as session:
-            conversation = get_conversation(session, conversation_id)
-            if conversation is None:
-                raise ConversationNotFound()
+            conversation = _owned(session, conversation_id, customer_id)
         if conversation.ended_at is not None:
             raise ConversationEnded()
         if self.spending is not None:
@@ -318,15 +400,18 @@ class AgentService:
                 with self.sessions.begin() as session:
                     cut_off_conversation(session, memory.conversation_id)
 
-    def end_conversation(self, conversation_id: int) -> EndResult:
+    def end_conversation(self, conversation_id: int, *, customer_id: int) -> EndResult:
         """End the conversation at the customer's request and extract memories from it,
         once.
 
         Ending again reports the first end and extracts nothing. A failed extraction is
         reported as "failed"; the conversation stays ended either way. While the demo is
         paused for the spending limit it still ends, with extraction "skipped".
-        Raises ConversationNotFound.
+        Raises ConversationNotFound, also when it is not `customer_id`'s, before anything
+        changes.
         """
+        with self.sessions() as session:
+            _owned(session, conversation_id, customer_id)
         result = self._end(conversation_id, "requested", IDLE_MINUTES)
         assert result is not None  # only an idle end can find the conversation still open
         return result
@@ -486,16 +571,15 @@ class AgentService:
         Raises MemoryUnavailable."""
         return forget_memories(self._require_memories(), self.sessions, customer_id, None)
 
-    def transcript(self, conversation_id: int) -> TranscriptOut:
+    def transcript(self, conversation_id: int, *, customer_id: int) -> TranscriptOut:
         """The conversation with human replies merged in by time, agent steps first on a tie.
 
         If the store cannot be read, the agent's own steps are still returned, marked as
-        possibly missing human replies.
+        possibly missing human replies. Raises ConversationNotFound, also when it is not
+        `customer_id`'s.
         """
         with self.sessions() as session:
-            conversation = get_conversation(session, conversation_id)
-            if conversation is None:
-                raise ConversationNotFound()
+            conversation = _owned(session, conversation_id, customer_id)
             messages = list_transcript(session, conversation_id)
         handoff = self._handoff(conversation)
         handoff.sync()
@@ -513,11 +597,11 @@ class AgentService:
             messages=list(heapq.merge(messages, replies, key=lambda entry: entry.created_at)),
         )
 
-    def usage(self, conversation_id: int) -> UsageOut:
-        """Tokens, attempts and latency per model, for cost reports. No message content."""
+    def usage(self, conversation_id: int, *, customer_id: int) -> UsageOut:
+        """Tokens, attempts and latency per model, for cost reports. No message content.
+        Raises ConversationNotFound, also when it is not `customer_id`'s."""
         with self.sessions() as session:
-            if get_conversation(session, conversation_id) is None:
-                raise ConversationNotFound()
+            _owned(session, conversation_id, customer_id)
             return UsageOut(
                 conversation_id=conversation_id,
                 models=usage_by_model(session, conversation_id),
@@ -675,6 +759,16 @@ class AgentService:
         )
 
 
+def _owned(session: Session, conversation_id: int, customer_id: int) -> Conversation:
+    """The conversation, if it is `customer_id`'s. Another customer's raises
+    ConversationNotFound exactly as a missing one does, so the answer does not reveal that
+    it exists."""
+    conversation = get_conversation(session, conversation_id)
+    if conversation is None or conversation.customer_id != customer_id:
+        raise ConversationNotFound()
+    return conversation
+
+
 def forget_memories(
     memories: Memories,
     sessions: sessionmaker[Session],
@@ -737,7 +831,7 @@ def build_service(settings: AgentSettings) -> AgentService:
     return AgentService(
         sessions=sessions,
         model=model,
-        store=make_store_client(settings.backend_url),
+        store=make_store_client(settings.backend_url, settings.store_service_token),
         memories=Memories(
             sessions=sessions,
             model=model,

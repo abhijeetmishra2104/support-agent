@@ -8,6 +8,14 @@ Runner tests replace these names in the CLI module under test (the seams the tes
 on): `make_agent_api`, `make_store_api` and `make_judge_model` (factories, looked up at
 call time), and `RESULTS_DIR` and `BASELINE_PATH` (where results go and where the
 baseline is read), so no test writes into `evals/results/` or reads `evals/baseline.json`.
+
+Sign-in (feature 12). The fake store answers its data routes only with the store's
+service token (`Authorization: Bearer <token>`), as the real one does; `/health` and
+`/admin/*` need none. The fake agent answers everything but `/health` and `/auth/login`
+only with a customer session cookie, takes the customer from that session (a start body
+naming a `customer_id` is refused with 422), and answers 404 for another customer's
+conversation or memories. `AgentApi` signs in through a separate short-lived client, built
+by the `sign_in_client` factory it is given.
 """
 
 from __future__ import annotations
@@ -15,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -41,6 +50,22 @@ AGENT_MODEL = "gpt-6-luna"
 JUDGE_MODEL = "gpt-6.1-terra"
 FAKE_API_KEY = "test-key-not-real"
 CREATED_AT = "2026-12-11T12:00:00+00:00"
+
+# Feature 12. The store's service token in every fake run, and what the runner reads it
+# from. Each is unique so a leak into a results file is easy to find.
+EVAL_SERVICE_TOKEN = "EVAL-SERVICE-TOKEN-marker-0123456789abcdef0123"
+CUSTOMER_COOKIE = "customer_session"
+# Every session token the fake agent issues starts with this.
+SESSION_TOKEN_MARKER = "SESSION-TOKEN"
+NOT_SIGNED_IN = {"code": "not_signed_in", "message": "Please sign in."}
+INVALID_CREDENTIALS = {
+    "code": "invalid_credentials",
+    "message": "The email or password is not right.",
+}
+SERVICE_TOKEN_REQUIRED = {
+    "code": "service_token_required",
+    "message": "This route needs the store's service token.",
+}
 
 # Text that must never reach a held-out report or the terminal for a held-out case. Each
 # marker is unique so a leak is easy to find in any output.
@@ -215,7 +240,13 @@ class FakeStoreServer:
     """Answers the store routes the eval suite reads, from rows loaded as a fixture.
 
     `POST /admin/load` replaces everything, like the real route, and keeps the load's
-    `failing_write_orders` (feature 05). `admin_enabled=False` answers it with 404, as a
+    `failing_write_orders` (feature 05). Customers keep the `password` they were loaded
+    with, so the fake agent can check sign-ins against them (feature 12).
+
+    Every route but `/health` and `/admin/*` needs `Authorization: Bearer
+    <service_token>` and answers 401 `service_token_required` otherwise; `service_token=None`
+    turns the check off. `authorizations` keeps the Authorization header (or None) of every
+    request that needed it. `admin_enabled=False` answers it with 404, as a
     store started without admin routes does. `down=True` refuses every connection;
     `fail_reads=True` answers every read with a 500. `GET /tickets/{id}` returns the
     ticket with its `handoff` and `notes`, as the real route does.
@@ -228,10 +259,13 @@ class FakeStoreServer:
         admin_enabled: bool = True,
         down: bool = False,
         fail_reads: bool = False,
+        service_token: str | None = EVAL_SERVICE_TOKEN,
     ) -> None:
         self._lock = threading.RLock()
         self.events = events if events is not None else EventLog()
         self.admin_enabled = admin_enabled
+        self.service_token = service_token
+        self.authorizations: list[str | None] = []
         self.down = down
         self.fail_reads = fail_reads
         self.requests: list[str] = []
@@ -311,11 +345,38 @@ class FakeStoreServer:
                 return httpx2.Response(200, json={"status": "ok"})
             if request.method == "POST" and path == "/admin/load":
                 return self._load(request)
+            if not self._authorised(request):
+                return httpx2.Response(
+                    401, json=SERVICE_TOKEN_REQUIRED, headers={"WWW-Authenticate": "Bearer"}
+                )
             if request.method == "GET" and self.fail_reads:
                 return _error(500, "internal_error", STORE_ERROR_TEXT)
             if request.method == "GET":
                 return self._read(path)
             return _error(404, "not_found", "Not Found")
+
+    def _authorised(self, request: httpx2.Request) -> bool:
+        given = request.headers.get("authorization")
+        self.authorizations.append(given)
+        return self.service_token is None or given == f"Bearer {self.service_token}"
+
+    def customer_with(self, email: str, password: str) -> int | None:
+        """The loaded customer with this email and password, if any."""
+        with self._lock:
+            for customer in self.customers.values():
+                if customer.get("email") == email and customer.get("password") == password:
+                    return int(customer["id"])
+            return None
+
+    def loaded_passwords(self) -> set[str]:
+        """Every password any load gave a customer."""
+        with self._lock:
+            return {
+                str(c["password"])
+                for load in self.loads
+                for c in load.get("customers", [])
+                if c.get("password") is not None
+            }
 
     def _load(self, request: httpx2.Request) -> httpx2.Response:
         if not self.admin_enabled:
@@ -535,6 +596,19 @@ class FakeAgentServer:
     and recorded like any other, lists no memories, remembers nothing and extracts nothing
     when ended. `refuse_eval_modes` answers every start in a mode other than "memories"
     (full history and memory off) with 422, as the agent does without ENABLE_EVAL_MODES.
+
+    Sign-in (feature 12). `POST /auth/login` with `{"email", "password"}` matching an entry
+    of `accounts` (customer id to email and password) or a customer loaded into `store`
+    with that password answers 200 with a `customer_session` cookie whose token starts with
+    `SESSION_TOKEN_MARKER`; anything else is 401 `invalid_credentials`. Every other route
+    but `/health` needs a live session cookie and answers 401 `not_signed_in` without one.
+    The session's customer is the one a start is for; a start body naming `customer_id` is
+    a 422. Another customer's conversation or memories are a 404. `expire_sessions()`
+    forgets every token issued so far; `reject_sessions=True` refuses every cookie, even a
+    fresh one. `login_delay` seconds pass before each sign-in is answered, outside the lock,
+    so concurrent sign-ins overlap. `logins` keeps the customer of every successful sign-in
+    and `request_sessions` the (method, path, session customer or None) of every request
+    that needed a session.
     """
 
     def __init__(
@@ -560,6 +634,9 @@ class FakeAgentServer:
         refund_exempt_customers: Iterable[int] = (),
         refuse_full_history: bool = False,
         refuse_eval_modes: bool = False,
+        accounts: Mapping[int, tuple[str, str]] | None = None,
+        reject_sessions: bool = False,
+        login_delay: float = 0.0,
     ) -> None:
         self._lock = threading.RLock()
         self.store = store
@@ -589,6 +666,14 @@ class FakeAgentServer:
         self.wipes: list[int] = []
         self.ends: list[int] = []
         self._memory_ids = 0
+        self.accounts = dict(accounts or {})
+        self.reject_sessions = reject_sessions
+        self.login_delay = login_delay
+        self.sessions: dict[str, int] = {}
+        self.issued_tokens: list[str] = []
+        self.logins: list[int] = []
+        self.failed_logins = 0
+        self.request_sessions: list[tuple[str, str, int | None]] = []
 
     @property
     def transport(self) -> httpx2.MockTransport:
@@ -599,8 +684,29 @@ class FakeAgentServer:
         with self._lock:
             return [c.customer_id for c in self.conversations.values()]
 
+    def add_account(self, customer_id: int) -> tuple[str, str]:
+        """Give a customer an account to sign in with; its email and password."""
+        account = (f"c{customer_id}@example.test", f"fake-password-{customer_id}")
+        with self._lock:
+            self.accounts[customer_id] = account
+        return account
+
+    def expire_sessions(self) -> None:
+        """Forget every session issued so far, as an expired cookie is refused."""
+        with self._lock:
+            self.sessions.clear()
+
+    def logins_by_customer(self) -> dict[int, int]:
+        with self._lock:
+            counts: dict[int, int] = {}
+            for customer_id in self.logins:
+                counts[customer_id] = counts.get(customer_id, 0) + 1
+            return counts
+
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
+        if request.method == "POST" and path == "/auth/login" and self.login_delay:
+            time.sleep(self.login_delay)
         with self._lock:
             self.requests.append(request)
             self.events.add(f"agent {request.method} {path}")
@@ -608,28 +714,99 @@ class FakeAgentServer:
                 raise httpx2.ConnectError("agent is down", request=request)
             if request.method == "GET" and path == "/health":
                 return httpx2.Response(200, json={"status": "ok"})
-            if request.method == "POST" and path == "/conversations":
-                return self._start(request)
-            if request.method == "POST" and (match := _MESSAGES.match(path)):
-                return self._message(int(match.group(1)), request)
-            if request.method == "GET" and (match := _USAGE.match(path)):
-                return self._usage(int(match.group(1)))
-            if request.method == "GET" and (match := _TRANSCRIPT.match(path)):
-                return self._transcript(int(match.group(1)))
-            if request.method == "POST" and (match := _END.match(path)):
-                return self._end(int(match.group(1)))
-            if request.method == "DELETE" and (match := _CUSTOMER_MEMORIES.match(path)):
-                return self._wipe(int(match.group(1)))
-            if request.method == "GET" and (match := _CUSTOMER_MEMORIES.match(path)):
-                customer_id = int(match.group(1))
-                return httpx2.Response(
-                    200,
-                    json={
-                        "customer_id": customer_id,
-                        "memories": self.memories.get(customer_id, []),
-                    },
+            if request.method == "POST" and path == "/auth/login":
+                return self._login(request)
+            session = self._session(request)
+            self.request_sessions.append((request.method, path, session))
+            if session is None:
+                return httpx2.Response(401, json=NOT_SIGNED_IN)
+            return self._route(request, path, session)
+
+    def _route(self, request: httpx2.Request, path: str, session: int) -> httpx2.Response:
+        if request.method == "POST" and path == "/conversations":
+            return self._start(request, session)
+        if request.method == "POST" and (match := _MESSAGES.match(path)):
+            if (missing := self._not_owned(int(match.group(1)), session)) is not None:
+                return missing
+            return self._message(int(match.group(1)), request)
+        if request.method == "GET" and (match := _USAGE.match(path)):
+            if (missing := self._not_owned(int(match.group(1)), session)) is not None:
+                return missing
+            return self._usage(int(match.group(1)))
+        if request.method == "GET" and (match := _TRANSCRIPT.match(path)):
+            if (missing := self._not_owned(int(match.group(1)), session)) is not None:
+                return missing
+            return self._transcript(int(match.group(1)))
+        if request.method == "POST" and (match := _END.match(path)):
+            if (missing := self._not_owned(int(match.group(1)), session)) is not None:
+                return missing
+            return self._end(int(match.group(1)))
+        if (match := _CUSTOMER_MEMORIES.match(path)) and int(match.group(1)) != session:
+            return _error(404, "customer_not_found", "Customer not found.")
+        if request.method == "DELETE" and (match := _CUSTOMER_MEMORIES.match(path)):
+            return self._wipe(int(match.group(1)))
+        if request.method == "GET" and (match := _CUSTOMER_MEMORIES.match(path)):
+            customer_id = int(match.group(1))
+            return httpx2.Response(
+                200,
+                json={
+                    "customer_id": customer_id,
+                    "memories": self.memories.get(customer_id, []),
+                },
+            )
+        return _error(404, "not_found", "Not Found")
+
+    def _not_owned(self, conversation_id: int, session: int) -> httpx2.Response | None:
+        """A 404 unless the conversation exists and belongs to the session's customer."""
+        conversation = self.conversations.get(conversation_id)
+        if conversation is None or conversation.customer_id != session:
+            return _error(404, "conversation_not_found", "Conversation not found.")
+        return None
+
+    def _session(self, request: httpx2.Request) -> int | None:
+        if self.reject_sessions:
+            return None
+        for part in request.headers.get("cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == CUSTOMER_COOKIE and value in self.sessions:
+                return self.sessions[value]
+        return None
+
+    def _login(self, request: httpx2.Request) -> httpx2.Response:
+        try:
+            body = json.loads(request.content)
+        except ValueError:
+            return _error(422, "invalid_input", "The request body is not valid.")
+        email, password = (
+            (body.get("email"), body.get("password")) if isinstance(body, dict) else (None, None)
+        )
+        if not isinstance(email, str) or not isinstance(password, str):
+            return _error(422, "invalid_input", "The request body is not valid.")
+        customer_id = self._account_for(email, password)
+        if customer_id is None:
+            self.failed_logins += 1
+            return httpx2.Response(401, json=INVALID_CREDENTIALS)
+        token = f"{SESSION_TOKEN_MARKER}-{customer_id}-{len(self.issued_tokens) + 1}"
+        self.issued_tokens.append(token)
+        self.sessions[token] = customer_id
+        self.logins.append(customer_id)
+        return httpx2.Response(
+            200,
+            json={"id": customer_id, "name": f"Customer {customer_id}", "role": "customer"},
+            headers={
+                "Set-Cookie": (
+                    f"{CUSTOMER_COOKIE}={token}; HttpOnly; Max-Age=28800; Path=/; SameSite=lax"
                 )
-            return _error(404, "not_found", "Not Found")
+            },
+        )
+
+    def _account_for(self, email: str, password: str) -> int | None:
+        for customer_id, (known_email, known_password) in self.accounts.items():
+            if (email, password) == (known_email, known_password):
+                return customer_id
+        if self.store is not None:
+            return self.store.customer_with(email, password)
+        return None
 
     def started_conversations(self) -> list[tuple[int, FakeConversation]]:
         """Every conversation started, with its id, in order."""
@@ -645,10 +822,13 @@ class FakeAgentServer:
         """The runner's eval-mode probes (full history or memory off), in order."""
         return [(cid, c) for cid, c in self.started_conversations() if is_probe(c)]
 
-    def _start(self, request: httpx2.Request) -> httpx2.Response:
-        body: dict[str, Any] = json.loads(request.content)
+    def _start(self, request: httpx2.Request, session: int) -> httpx2.Response:
+        body: dict[str, Any] = json.loads(request.content) if request.content else {}
         self.start_bodies.append(body)
-        customer_id = int(body["customer_id"])
+        if "customer_id" in body:
+            # The real agent forbids the field: the customer comes from the session only.
+            return _error(422, "invalid_input", "customer_id is not accepted.")
+        customer_id = session
         mode = str(body.get("memory_mode", "memories"))
         if self.refuse_full_history and mode == "full_history":
             return _error(422, "invalid_input", "Full-history mode is not enabled.")
@@ -963,6 +1143,7 @@ def set_eval_env(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
         "AGENT_API_URL": AGENT_URL,
         "BACKEND_URL": BACKEND_ENV_URL,
         "OPENAI_BASE_URL": "http://127.0.0.1:1/v1",
+        "STORE_SERVICE_TOKEN": EVAL_SERVICE_TOKEN,
     }
     values.update(overrides)
     for name, value in values.items():
@@ -977,6 +1158,8 @@ class Fakes:
     model: RoleModel
     results_root: Path
     baseline_path: Path
+    # The service token the runner gave make_store_api each time it was called.
+    store_tokens: list[object] = field(default_factory=list)
 
     def results_dirs(self) -> list[Path]:
         if not self.results_root.exists():
@@ -1026,10 +1209,17 @@ def install_fakes(
     )
 
     def agent_api(*_args: object, **_kwargs: object) -> AgentApi:
-        return AgentApi(httpx2.Client(transport=fakes.agent.transport, base_url=AGENT_URL))
+        return fake_agent_api(fakes.agent)
 
-    def store_api(*_args: object, **_kwargs: object) -> StoreApi:
-        return StoreApi(httpx2.Client(transport=fakes.store.transport, base_url=STORE_URL))
+    def store_api(*args: object, **kwargs: object) -> StoreApi:
+        # make_store_api(base_url, service_token): the runner must hand over the token, and
+        # the fake store refuses its data routes without it.
+        token = kwargs.get("service_token", args[1] if len(args) > 1 else None)
+        fakes.store_tokens.append(token)
+        headers = {"Authorization": f"Bearer {token}"} if isinstance(token, str) else {}
+        return StoreApi(
+            httpx2.Client(transport=fakes.store.transport, base_url=STORE_URL, headers=headers)
+        )
 
     def judge_model(*_args: object, **_kwargs: object) -> RoleModel:
         return fakes.model
@@ -1040,6 +1230,29 @@ def install_fakes(
     monkeypatch.setattr(module, "RESULTS_DIR", fakes.results_root)
     monkeypatch.setattr(module, "BASELINE_PATH", fakes.baseline_path)
     return fakes
+
+
+def fake_agent_api(server: FakeAgentServer, clock: Callable[[], float] | None = None) -> AgentApi:
+    """An AgentApi whose requests, sign-ins included, all reach `server`."""
+
+    def sign_in_client() -> httpx2.Client:
+        return httpx2.Client(transport=server.transport, base_url=AGENT_URL)
+
+    client = httpx2.Client(transport=server.transport, base_url=AGENT_URL)
+    if clock is None:
+        return AgentApi(client, sign_in_client=sign_in_client)
+    return AgentApi(client, clock=clock, sign_in_client=sign_in_client)
+
+
+def signed_in_agent_api(
+    server: FakeAgentServer,
+    customer_ids: Iterable[int],
+    clock: Callable[[], float] | None = None,
+) -> AgentApi:
+    """An AgentApi that can act as each of `customer_ids`, given accounts on `server`."""
+    api = fake_agent_api(server, clock)
+    api.use_accounts({customer_id: server.add_account(customer_id) for customer_id in customer_ids})
+    return api
 
 
 def call_main(main: Callable[[list[str]], int], argv: Sequence[str]) -> int:

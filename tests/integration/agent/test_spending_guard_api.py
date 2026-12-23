@@ -42,6 +42,7 @@ from tests.agent_fakes import (
     extraction_reply,
     text_reply,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AGENT_BASE_URL, build_agent_service
 from tests.integration.agent.memory_helpers import (
     conversation_end_state,
@@ -163,7 +164,7 @@ def guarded_client(
 
 
 def _start(client: TestClient, customer_id: int = 1) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id})
+    response = signed_in_as(client, customer_id).post("/conversations", json={})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id
@@ -363,7 +364,7 @@ def test_a_missing_conversation_is_still_404_while_paused(
     agent_migrated_engine: Engine,
     params: dict[str, str],
 ) -> None:
-    client = guarded_client()
+    client = signed_in_as(guarded_client(), 1)
     _spend(agent_migrated_engine, input_tokens=2 * MILLION)
 
     response = _send(client, 999_999, params)

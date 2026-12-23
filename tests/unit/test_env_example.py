@@ -40,6 +40,14 @@ FEATURE_08_VARIABLES = (
     "POSTGRES_PASSWORD",
 )
 
+# Variables feature 12 (sign-in) adds.
+FEATURE_12_VARIABLES = (
+    "SESSION_SECRET",
+    "STORE_SERVICE_TOKEN",
+    "LOGIN_RATE_LIMIT_PER_MINUTE",
+    "ENVIRONMENT",
+)
+
 _NAME = r"([A-Z][A-Z0-9_]*)"
 PYTHON_READS = (
     re.compile(rf"os\.environ\.get\(\s*[\"']{_NAME}[\"']"),
@@ -134,3 +142,24 @@ def test_every_variable_the_app_reads_is_in_the_env_example(name: str) -> None:
 def test_the_new_deployment_variables_are_read_and_documented(name: str) -> None:
     assert name in _read_names(), f"{name} is not read anywhere the scan looks"
     assert _documented(name), f"{name} is not listed in .env.example"
+
+
+@pytest.mark.parametrize("name", FEATURE_12_VARIABLES)
+def test_the_sign_in_variables_are_read_and_documented(name: str) -> None:
+    assert name in _read_names(), f"{name} is not read anywhere the scan looks"
+    assert _documented(name), f"{name} is not listed in .env.example"
+
+
+@pytest.mark.parametrize("name", ["SESSION_SECRET", "STORE_SERVICE_TOKEN"])
+def test_the_sign_in_secrets_are_read_by_the_python_code(name: str) -> None:
+    # Compose passing them on is not enough: the services must read them.
+    assert name in _python_names(), f"{name} is not read by agent/, backend/ or evals/"
+
+
+@pytest.mark.parametrize("name", ["SESSION_SECRET", "STORE_SERVICE_TOKEN"])
+def test_the_env_example_holds_no_value_for_a_sign_in_secret(name: str) -> None:
+    # An example value would be copied into real .env files and used in production.
+    text = ENV_EXAMPLE.read_text(encoding="utf-8")
+    values = re.findall(rf"^(?:#\s*)?{name}=(.*)$", text, re.MULTILINE)
+    assert values
+    assert all(value.strip() == "" for value in values), f"{name} has a value in .env.example"

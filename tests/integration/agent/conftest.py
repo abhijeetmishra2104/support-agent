@@ -45,6 +45,8 @@ from tests.agent_fakes import (
     default_store,
     store_client,
 )
+from tests.agent_sessions import TEST_SESSION_SECRET
+from tests.conftest import STORE_TEST_SERVICE_TOKEN
 from tests.integration.databases import ensure_database_exists, make_alembic_config
 
 if TYPE_CHECKING:
@@ -125,11 +127,15 @@ def agent_sessions(agent_app_engine: Engine) -> sessionmaker[Session]:
 
 @pytest.fixture
 def agent_settings(agent_test_db_url: str) -> AgentSettings:
+    # Feature 12: the routes take the customer from a session cookie signed with this
+    # secret; tests sign in with `tests.agent_sessions.signed_in_as`.
     return AgentSettings(
         database_url=agent_test_db_url,
         backend_url=STORE_BASE_URL,
         agent_model=FAKE_MODEL,
         openai_api_key="test-key-not-real",
+        session_secret=TEST_SESSION_SECRET,
+        store_service_token=STORE_TEST_SERVICE_TOKEN,
     )
 
 

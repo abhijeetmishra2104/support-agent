@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.config import Settings
 from backend.main import create_app
-from tests.conftest import STORE_TEST_URL
+from tests.conftest import STORE_TEST_SERVICE_TOKEN, STORE_TEST_URL, store_auth_headers
 from tests.integration.factories import (
     FixtureBuilder,
     address_fields,
@@ -118,16 +118,25 @@ def test_error_responses_are_json(client: TestClient) -> None:
 
 
 def test_unhandled_exception_returns_500_without_details(test_db_url: str) -> None:
-    app = create_app(Settings(database_url=test_db_url, enable_admin_routes=False))
+    app = create_app(
+        Settings(
+            database_url=test_db_url,
+            enable_admin_routes=False,
+            service_token=STORE_TEST_SERVICE_TOKEN,
+        )
+    )
 
     def explode() -> None:
         raise RuntimeError("secret internal detail: password=hunter2")
 
     app.add_api_route("/__test_explode", explode, methods=["GET"])
     # The server error middleware re-raises after responding; we want the response.
-    response = TestClient(app, base_url=STORE_TEST_URL, raise_server_exceptions=False).get(
-        "/__test_explode"
-    )
+    response = TestClient(
+        app,
+        base_url=STORE_TEST_URL,
+        raise_server_exceptions=False,
+        headers=store_auth_headers(),
+    ).get("/__test_explode")
 
     assert response.status_code == 500
     assert response.json() == INTERNAL_ERROR_BODY
@@ -138,11 +147,20 @@ def test_unhandled_exception_returns_500_without_details(test_db_url: str) -> No
 def test_database_down_returns_500_internal_error_without_connection_details(
     unreachable_database_url: str,
 ) -> None:
-    app = create_app(Settings(database_url=unreachable_database_url, enable_admin_routes=False))
-
-    response = TestClient(app, base_url=STORE_TEST_URL, raise_server_exceptions=False).get(
-        "/customers/1"
+    app = create_app(
+        Settings(
+            database_url=unreachable_database_url,
+            enable_admin_routes=False,
+            service_token=STORE_TEST_SERVICE_TOKEN,
+        )
     )
+
+    response = TestClient(
+        app,
+        base_url=STORE_TEST_URL,
+        raise_server_exceptions=False,
+        headers=store_auth_headers(),
+    ).get("/customers/1")
 
     assert response.status_code == 500
     assert response.json() == INTERNAL_ERROR_BODY

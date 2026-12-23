@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { storeApi } from "../../api/client.ts";
+import { agentApi } from "../../api/client.ts";
 import { Empty, ErrorMessage, Loading } from "../../components/Status.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
@@ -14,6 +14,7 @@ import type { ChatSession, EndState } from "./useChatSession.ts";
 
 interface ChatViewProps {
   focusHeading: boolean;
+  /** The signed-in customer. */
   customerId: number;
   /** Owned by App, so the thread outlives this view. */
   session: ChatSession;
@@ -21,8 +22,8 @@ interface ChatViewProps {
 
 export function ChatView({ focusHeading, customerId, session }: ChatViewProps) {
   // Orders are read once per customer and again after each turn, since a turn can refund
-  // or change an order.
-  const orders = usePolling(() => storeApi.listOrders(customerId), null, String(customerId));
+  // or change an order. The agent serves them, for the signed-in customer only.
+  const orders = usePolling(() => agentApi.listOrders(customerId), null, String(customerId));
   const { refresh: refreshOrders } = orders;
   const turnsFinished = session.turnsFinished;
   const seenTurns = useRef(turnsFinished);

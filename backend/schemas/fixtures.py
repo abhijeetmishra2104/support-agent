@@ -16,10 +16,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictInt,
     model_validator,
 )
 
+from backend.passwords import MAX_PASSWORD_LENGTH
 from backend.schemas.common import (
     MAX_DB_INT,
     CountryCode,
@@ -27,6 +29,7 @@ from backend.schemas.common import (
     Locality,
     NoNul,
     OptionalLine,
+    PasswordText,
     PostalCode,
 )
 from backend.schemas.orders import OrderStatus
@@ -46,6 +49,10 @@ MAX_FIXTURE_ID = MAX_DB_INT - 1
 # The consistency report lists problems up to this many characters, then counts the rest,
 # so a fixture with thousands of problems still gets a short, readable error.
 MAX_PROBLEMS_REPORT_LENGTH = 1500
+
+# Fixture passwords are chosen by whoever writes the fixture (the seed, the eval runner),
+# so a minimum keeps an obviously weak one out; the maximum bounds the Argon2 work.
+MIN_FIXTURE_PASSWORD_LENGTH = 8
 
 RowId = Annotated[StrictInt, Field(ge=1, le=MAX_FIXTURE_ID)]
 Cents = Annotated[StrictInt, Field(ge=0, le=MAX_DB_INT)]
@@ -70,15 +77,39 @@ def check_utc_year_range(value: datetime) -> datetime:
 FixtureTime = Annotated[AwareDatetime, AfterValidator(check_utc_year_range)]
 
 
+# A SecretStr, so a fixture's repr, string, JSON dump and validation errors never show it;
+# OpenAPI documents it as writeOnly with format "password". Only the hash is stored.
+FixturePassword = Annotated[
+    SecretStr,
+    Field(min_length=MIN_FIXTURE_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH),
+    PasswordText,
+]
+FixtureEmail = Annotated[str, Field(min_length=1, max_length=320), NoNul]
+
+
 class FixtureModel(BaseModel):
     # No whitespace stripping: reads after a load must return exactly what was loaded.
-    model_config = ConfigDict(extra="forbid")
+    # Inputs are left out of validation errors, so an error about any part of a fixture
+    # (the whole-fixture checks see every row) can never repeat a password.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class FixtureCustomer(FixtureModel):
     id: RowId
     name: Annotated[str, Field(min_length=1, max_length=200), NoNul]
-    email: Annotated[str, Field(min_length=1, max_length=320), NoNul]
+    email: FixtureEmail
+    created_at: FixtureTime
+    # Without one the customer cannot sign in, as for every seed customer but the demo ones.
+    password: FixturePassword | None = None
+
+
+class FixtureStaff(FixtureModel):
+    """A console account. No role field: every staff row is `staff`."""
+
+    id: RowId
+    name: Annotated[str, Field(min_length=1, max_length=200), NoNul]
+    email: FixtureEmail
+    password: FixturePassword
     created_at: FixtureTime
 
 
@@ -178,6 +209,7 @@ class StoreFixture(FixtureModel):
     tickets: list[FixtureTicket] = Field(default_factory=list)
     ticket_replies: list[FixtureTicketReply] = Field(default_factory=list)
     ticket_notes: list[FixtureTicketNote] = Field(default_factory=list)
+    staff: list[FixtureStaff] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def rows_are_consistent(self) -> Self:
@@ -204,6 +236,7 @@ class StoreFixture(FixtureModel):
             "tickets": self.tickets,
             "ticket_replies": self.ticket_replies,
             "ticket_notes": self.ticket_notes,
+            "staff": self.staff,
         }
         return [
             f"{table} id {row_id} is used more than once"
@@ -213,8 +246,16 @@ class StoreFixture(FixtureModel):
 
     def _repeated_emails(self) -> list[str]:
         # Emails are free text, so the message counts them instead of echoing them back.
-        repeats = len(_repeated(c.email for c in self.customers))
-        return [f"{repeats} customer email(s) are used more than once"] if repeats else []
+        # Customers and staff are separate accounts, so each table is checked on its own.
+        problems: list[str] = []
+        for kind, emails in (
+            ("customer", (c.email for c in self.customers)),
+            ("staff", (s.email for s in self.staff)),
+        ):
+            repeats = len(_repeated(emails))
+            if repeats:
+                problems.append(f"{repeats} {kind} email(s) are used more than once")
+        return problems
 
     def _unresolved_references(self) -> list[str]:
         customers = {c.id for c in self.customers}

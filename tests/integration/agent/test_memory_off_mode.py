@@ -35,6 +35,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     MEMORY_BLOCK_HEADER,
@@ -129,7 +130,7 @@ def test_memory_off_is_refused_without_eval_modes(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=False)
 
-    response = client.post("/conversations", json={"customer_id": 1, **OFF})
+    response = signed_in_as(client, 1).post("/conversations", json={**OFF})
 
     assert response.status_code == 422
     assert response.json()["code"] == "invalid_input"
@@ -142,8 +143,8 @@ def test_an_eval_mode_is_refused_before_the_customer_is_looked_up(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=False)
 
-    response = client.post(
-        "/conversations", json={"customer_id": UNKNOWN_CUSTOMER, "memory_mode": mode}
+    response = signed_in_as(client, UNKNOWN_CUSTOMER).post(
+        "/conversations", json={"memory_mode": mode}
     )
 
     # A 404 would mean the store was asked first, and would tell a caller which customer
@@ -158,10 +159,10 @@ def test_the_refusal_does_not_say_which_mode_was_asked_for(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=False)
 
-    off = client.post("/conversations", json={"customer_id": 1, **OFF}).json()
-    full = client.post(
-        "/conversations", json={"customer_id": 1, "memory_mode": "full_history"}
-    ).json()
+    off = signed_in_as(client, 1).post("/conversations", json={**OFF}).json()
+    full = (
+        signed_in_as(client, 1).post("/conversations", json={"memory_mode": "full_history"}).json()
+    )
 
     assert off["message"] == full["message"]
 
@@ -169,7 +170,7 @@ def test_the_refusal_does_not_say_which_mode_was_asked_for(
 def test_memory_off_is_accepted_with_eval_modes(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
-    response = agent_client.post("/conversations", json={"customer_id": 1, **OFF})
+    response = signed_in_as(agent_client, 1).post("/conversations", json={**OFF})
 
     assert response.status_code == 201
     body = response.json()
@@ -179,9 +180,9 @@ def test_memory_off_is_accepted_with_eval_modes(
 
 def test_memory_off_with_an_empty_history_list_is_accepted(agent_client: TestClient) -> None:
     # The eval client sends `history_conversation_ids: []` with every non-default mode.
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={"customer_id": 1, "memory_mode": "off", "history_conversation_ids": []},
+        json={"memory_mode": "off", "history_conversation_ids": []},
     )
 
     assert response.status_code == 201
@@ -191,9 +192,9 @@ def test_memory_off_with_an_empty_history_list_is_accepted(agent_client: TestCli
 def test_memory_off_naming_earlier_conversations_is_422(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={"customer_id": 1, "memory_mode": "off", "history_conversation_ids": [1]},
+        json={"memory_mode": "off", "history_conversation_ids": [1]},
     )
 
     assert response.status_code == 422
@@ -204,7 +205,7 @@ def test_memory_off_naming_earlier_conversations_is_422(
 def test_memory_off_for_an_unknown_customer_is_404_with_eval_modes(
     agent_client: TestClient,
 ) -> None:
-    response = agent_client.post("/conversations", json={"customer_id": UNKNOWN_CUSTOMER, **OFF})
+    response = signed_in_as(agent_client, UNKNOWN_CUSTOMER).post("/conversations", json={**OFF})
 
     assert response.status_code == 404
     assert response.json()["code"] == "customer_not_found"
@@ -219,7 +220,7 @@ def test_a_start_without_a_mode_is_still_memories_mode(
 ) -> None:
     client = agent_client_factory(fake_store.transport, enable_eval_modes=enable_eval_modes)
 
-    response = client.post("/conversations", json={"customer_id": 1})
+    response = signed_in_as(client, 1).post("/conversations", json={})
 
     assert response.status_code == 201
     assert response.json()["memory_mode"] == "memories"
@@ -228,7 +229,7 @@ def test_a_start_without_a_mode_is_still_memories_mode(
 
 @pytest.mark.parametrize("mode", ["OFF", "none", "memory_off", ""])
 def test_an_unknown_mode_is_still_422(agent_client: TestClient, mode: str) -> None:
-    response = agent_client.post("/conversations", json={"customer_id": 1, "memory_mode": mode})
+    response = signed_in_as(agent_client, 1).post("/conversations", json={"memory_mode": mode})
 
     assert response.status_code == 422
     assert response.json()["code"] == "invalid_input"

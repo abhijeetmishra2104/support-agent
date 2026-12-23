@@ -7,6 +7,7 @@ import type { Memory } from "../../api/types.ts";
 import { formatDate } from "../../lib/time.ts";
 import {
   CUSTOMER_ID,
+  OTHER_CUSTOMER_ACCOUNT,
   OTHER_CUSTOMER_ID,
   type FakeApi,
   createFakeApi,
@@ -18,6 +19,7 @@ import {
   memoryList,
   noContent,
   renderApp,
+  switchCustomer,
 } from "../../test/fixtures.ts";
 
 const LIST = `/customers/${CUSTOMER_ID}/memories`;
@@ -67,7 +69,7 @@ describe("memory list", () => {
     expect(broken.textContent).toMatch(/conversation\s*#?\s*40\b/i);
   });
 
-  it("asks for the selected customer's memories only", async () => {
+  it("asks for the signed-in customer's memories only", async () => {
     const { user } = renderApp("#/memory");
     await screen.findByText(EMAIL.text);
     api.json(
@@ -76,8 +78,7 @@ describe("memory list", () => {
       `/customers/${OTHER_CUSTOMER_ID}/memories`,
       memoryList(OTHER_CUSTOMER_ID, [memory(9, { text: "Grace's own note" })]),
     );
-    await screen.findByRole("option", { name: /Grace Hopper/ });
-    await user.selectOptions(screen.getByRole("combobox", { name: /customer/i }), String(OTHER_CUSTOMER_ID));
+    await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
 
     expect(await screen.findByText("Grace's own note")).toBeTruthy();
     expect(screen.queryByText(EMAIL.text)).toBeNull();

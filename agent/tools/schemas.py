@@ -85,3 +85,12 @@ class TicketReplyView(View):
 
 class TicketDetailView(TicketView):
     replies: list[TicketReplyView]
+
+
+class AccountView(View):
+    """Who the store says a correct email and password belong to. Never includes the
+    email, the password or its hash."""
+
+    id: int
+    name: str
+    role: Literal["customer", "staff"]

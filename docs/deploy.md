@@ -32,9 +32,11 @@ POSTGRES_PASSWORD=choose-a-long-random-password
 OPENAI_API_KEY=sk-...
 AGENT_MODEL=gpt-6-luna
 EMBEDDING_MODEL=text-embedding-3-small
+SESSION_SECRET=paste-the-output-of-openssl-rand-hex-32
+STORE_SERVICE_TOKEN=paste-another-output-of-openssl-rand-hex-32
 ```
 
-The production compose file refuses to start if any of these four is missing.
+Generate each of the last two with `openssl rand -hex 32`. The production compose file refuses to start if any of these six is missing, and the agent and store refuse a secret shorter than 32 bytes or equal to the development value.
 
 ### Every variable the production stack reads
 
@@ -44,7 +46,10 @@ The production compose file refuses to start if any of these four is missing.
 | `OPENAI_API_KEY` | yes | none | Key for the model API. Only the agent container receives it |
 | `AGENT_MODEL` | yes | none | Model that answers customers |
 | `EMBEDDING_MODEL` | yes | none | Model that embeds customer memories (768-dimension vectors with `nomic-embed-text`; see step 6) |
-| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end. More get HTTP 429 |
+| `SESSION_SECRET` | yes | none | Signs the sign-in cookies. Only the agent receives it. Changing it signs everyone out |
+| `STORE_SERVICE_TOKEN` | yes | none | The token the agent sends to the store; every store data route refuses requests without it. Both services receive it |
+| `LOGIN_RATE_LIMIT_PER_MINUTE` | no | `10` | Most sign-in attempts (customer and staff together) one client address may make per minute. More get HTTP 429 |
+| `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end, and the most console replies and closes. More get HTTP 429 |
 | `DAILY_COST_LIMIT_USD` | no | `1.00` | Once the day's recorded model cost passes this, the agent replies that the demo is paused until midnight UTC (HTTP 503) |
 | `BIND_ADDRESS` | no | `127.0.0.1` | Address the three ports listen on. `0.0.0.0` serves other machines |
 | `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1` |
@@ -83,6 +88,8 @@ To put the demo data back as it was (this deletes everything in the store):
 ```sh
 docker compose -f docker-compose.prod.yml exec backend python -m backend.seed
 ```
+
+A store created before sign-in was added has no passwords: after upgrading, run the command above once, or nobody can sign in. Signed-in browsers keep their session across a reseed, and a session names a customer by id, so after a reseed it acts as whoever now has that id.
 
 The agent's database (conversations, tickets, memories, model calls) is kept separately. To wipe everything, including both databases:
 
@@ -131,14 +138,19 @@ By default every port listens only on `127.0.0.1`, so only the machine itself ca
    docker compose -f docker-compose.prod.yml up -d --build
    ```
 
-Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address.
+The sign-in cookie is sent only to the site that set it, so the web page and the agent API must be on the same site: the same host on different ports, or subdomains of one domain as above, both work; two unrelated domains do not. With subdomains, every other subdomain of that domain must be yours too: a page on a sibling subdomain can set a cookie that the agent API would accept as a sign-in. When `WEB_ORIGIN` starts with `https://` the cookie is marked `Secure` and is sent over HTTPS only, so serve the agent API over HTTPS too.
+
+Behind a reverse proxy every request arrives from the proxy's address, so the per-address rate limit becomes one limit shared by all visitors. That still caps the cost, but one script sending messages at the limit then locks every other visitor out with 429s. Rate limit each client at the proxy as well (nginx's `limit_req`, or the third-party `caddy-ratelimit` module for Caddy), keyed on the visitor's real address, and then raise `MESSAGE_RATE_LIMIT_PER_MINUTE` so the shared count only stops floods: every visitor's conversation starts count against it too, and switching demo customers starts a new conversation. The agent deliberately ignores `X-Forwarded-For`, so a client cannot pick its own address. The sign-in limit (`LOGIN_RATE_LIMIT_PER_MINUTE`, 10 by default) is shared the same way, so one script can stop every visitor signing in for the rest of the minute: limit sign-in per visitor at the proxy too, then raise it.
 
 ## 8. What this setup does not do
 
 Read these before putting it on the internet:
 
-- **There is no sign-in.** Anyone who can open the page can choose any demo customer. The store's write routes (refunds, address changes, ticket replies) are reachable directly, without going through the agent's policy checks. Writes from other websites are refused, but a script can still call them. The store's data is fake; reseed it if it gets messed up (step 5).
-- **Everything typed into the demo is public.** Transcripts, saved memories and tickets can be read or deleted by any visitor, so do not enter real personal details, and say so on any page that links to the demo.
+- **The demo passwords are public.** Customers and staff sign in, and each customer reaches only their own conversations, orders and memories, but the demo accounts' passwords are listed on the sign-in page so that visitors can try it. Anything typed while signed in to a demo account can be read by the next visitor who uses it, so do not enter real personal details. The store's data is fake; reseed it if it gets messed up (step 5).
+- **The staff demo account is public too.** Anyone who signs in with it can read every escalated conversation, post replies that appear in a customer's chat as the support team, and close tickets. Replies and closes share a per-address allowance of their own, sized by `MESSAGE_RATE_LIMIT_PER_MINUTE`, and a ticket takes at most 20 replies, but on a public demo treat the console as open to everyone.
+- **Only this compose file turns the production rules on.** The images themselves default to development, which uses fixed, public development values for `SESSION_SECRET` and `STORE_SERVICE_TOKEN`. Run them through `docker-compose.prod.yml`, or with `ENVIRONMENT=production` and your own secrets; otherwise anyone can forge a sign-in cookie or call the store directly.
+- **A session cannot be cut short.** Sign-in cookies are signed, not stored, so signing out clears the cookie in that browser but a copied cookie stays valid until its 8 hours run out. Changing `SESSION_SECRET` signs everyone out.
+- **No lockout after failed sign-ins.** Sign-in is rate limited per address, which slows guessing from one machine but not from many.
 - The rate limit and the spending guard are kept in the agent's memory and database on one machine. Do not run more than one agent container or worker.
 - The web UI is served by `vite preview`, which is fine for a demo but is not a hardened web server. Put a reverse proxy in front of it for public traffic.
 - There is no monitoring, alerting or backup.

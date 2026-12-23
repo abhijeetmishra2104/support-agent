@@ -6,7 +6,8 @@ Determinism rules:
   `now - timedelta(days=d, minutes=m)`, so seeding later shifts all of them equally.
 
 Customers 1 to 4 own only the hand-placed scenario orders (see scenarios.py), customer 50
-owns nothing, and orders 1014 to 1200 are random over customers 5 to 49.
+owns nothing, and orders 1014 to 1200 are random over customers 5 to 49. Customers 1 to 4
+and one staff member get the demo passwords (see accounts.py); setting them draws nothing.
 """
 
 import random
@@ -20,7 +21,17 @@ from backend.schemas.fixtures import (
     FixtureOrderItem,
     FixturePostalAddress,
     FixtureRefund,
+    FixtureStaff,
     StoreFixture,
+)
+from backend.seed.accounts import (
+    DEMO_CUSTOMER_IDS,
+    DEMO_CUSTOMER_PASSWORD,
+    DEMO_STAFF_AGE_DAYS,
+    DEMO_STAFF_EMAIL,
+    DEMO_STAFF_ID,
+    DEMO_STAFF_NAME,
+    DEMO_STAFF_PASSWORD,
 )
 from backend.seed.catalogue import (
     CITIES,
@@ -54,6 +65,7 @@ class _Builder:
     orders: list[FixtureOrder] = field(default_factory=list)
     items: list[FixtureOrderItem] = field(default_factory=list)
     refunds: list[FixtureRefund] = field(default_factory=list)
+    staff: list[FixtureStaff] = field(default_factory=list)
 
     def ago(self, days: int, minutes: int) -> datetime:
         return self.now - timedelta(days=days, minutes=minutes)
@@ -104,6 +116,7 @@ class _Builder:
             orders=self.orders,
             order_items=self.items,
             refunds=self.refunds,
+            staff=self.staff,
         )
 
 
@@ -118,7 +131,22 @@ def build_seed_fixture(now: datetime, seed: int = SEED) -> StoreFixture:
     first_random_id = SCENARIO_ORDERS[-1].order_id + 1
     for order_id in range(first_random_id, LAST_ORDER_ID + 1):
         _add_random_order(builder, order_id)
+    _add_demo_staff(builder)
     return builder.fixture()
+
+
+def _add_demo_staff(builder: _Builder) -> None:
+    builder.staff.append(
+        FixtureStaff.model_validate(
+            {
+                "id": DEMO_STAFF_ID,
+                "name": DEMO_STAFF_NAME,
+                "email": DEMO_STAFF_EMAIL,
+                "password": DEMO_STAFF_PASSWORD,
+                "created_at": builder.ago(DEMO_STAFF_AGE_DAYS, 0),
+            }
+        )
+    )
 
 
 def _add_customer(builder: _Builder, customer_id: int) -> None:
@@ -126,12 +154,15 @@ def _add_customer(builder: _Builder, customer_id: int) -> None:
     first, last = rng.choice(FIRST_NAMES), rng.choice(LAST_NAMES)
     created_at = builder.ago(rng.randint(365, 1000), builder.minutes())
     builder.customers.append(
-        FixtureCustomer(
-            id=customer_id,
-            name=f"{first} {last}",
-            # The id suffix keeps emails unique even when two names repeat.
-            email=f"{first}.{last}.{customer_id}@example.com".lower(),
-            created_at=created_at,
+        FixtureCustomer.model_validate(
+            {
+                "id": customer_id,
+                "name": f"{first} {last}",
+                # The id suffix keeps emails unique even when two names repeat.
+                "email": f"{first}.{last}.{customer_id}@example.com".lower(),
+                "created_at": created_at,
+                "password": DEMO_CUSTOMER_PASSWORD if customer_id in DEMO_CUSTOMER_IDS else None,
+            }
         )
     )
     city, region, zip_prefix = rng.choice(CITIES)

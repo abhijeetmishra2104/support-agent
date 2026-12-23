@@ -29,6 +29,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
+from tests.agent_sessions import signed_in_as
 from tests.integration.agent.conftest import AgentClientFactory
 from tests.integration.agent.memory_helpers import (
     HISTORY_BLOCK_FOOTER,
@@ -381,6 +382,7 @@ def test_search_memory_reports_memory_unavailable_when_embeddings_fail(
 
 
 def test_end_of_an_unknown_conversation_is_404(agent_client: TestClient) -> None:
+    signed_in_as(agent_client, 1)
     response = agent_client.post("/conversations/999999/end")
 
     assert response.status_code == 404
@@ -425,7 +427,7 @@ def test_a_message_to_an_ended_conversation_is_409_before_any_stream(
 
 
 def test_a_new_conversation_says_it_has_not_ended(agent_client: TestClient) -> None:
-    response = agent_client.post("/conversations", json={"customer_id": 1})
+    response = signed_in_as(agent_client, 1).post("/conversations", json={})
 
     body = response.json()
     assert (body["memory_mode"], body["ended_at"]) == ("memories", None)
@@ -471,6 +473,7 @@ def test_listing_memories_gives_active_ones_newest_first(
         superseded_by=newer,
     )
 
+    signed_in_as(agent_client, 1)
     response = agent_client.get("/customers/1/memories")
 
     assert response.status_code == 200
@@ -483,6 +486,7 @@ def test_listing_memories_gives_active_ones_newest_first(
 
 
 def test_listing_memories_of_a_customer_without_any_is_empty(agent_client: TestClient) -> None:
+    signed_in_as(agent_client, 50)
     response = agent_client.get("/customers/50/memories")
 
     assert response.status_code == 200
@@ -495,6 +499,7 @@ def test_deleting_one_memory_removes_it_permanently(
     email_id = seed_memory(agent_migrated_engine, 1, EMAIL)
     berlin_id = seed_memory(agent_migrated_engine, 1, BERLIN)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.delete(f"/customers/1/memories/{email_id}")
 
     assert response.status_code == 204
@@ -503,6 +508,7 @@ def test_deleting_one_memory_removes_it_permanently(
 
 
 def test_deleting_a_missing_memory_is_404(agent_client: TestClient) -> None:
+    signed_in_as(agent_client, 1)
     response = agent_client.delete("/customers/1/memories/999999")
 
     assert response.status_code == 404
@@ -513,6 +519,7 @@ def test_deleting_the_same_memory_twice_is_404_the_second_time(
     agent_client: TestClient, agent_migrated_engine: Engine
 ) -> None:
     email_id = seed_memory(agent_migrated_engine, 1, EMAIL)
+    signed_in_as(agent_client, 1)
     agent_client.delete(f"/customers/1/memories/{email_id}")
 
     response = agent_client.delete(f"/customers/1/memories/{email_id}")
@@ -525,6 +532,7 @@ def test_memory_routes_never_call_the_store(
 ) -> None:
     email_id = seed_memory(agent_migrated_engine, 1, EMAIL)
 
+    signed_in_as(agent_client, 1)
     agent_client.get("/customers/1/memories")
     agent_client.delete(f"/customers/1/memories/{email_id}")
     agent_client.delete("/customers/1/memories")
@@ -544,6 +552,7 @@ def test_memory_routes_never_call_the_store(
 def test_out_of_range_ids_in_memory_routes_are_rejected(
     agent_client: TestClient, path: str
 ) -> None:
+    signed_in_as(agent_client, 1)
     method = agent_client.delete if path.count("/") == 4 else agent_client.get
 
     response = method(path)
@@ -570,6 +579,7 @@ def test_deleting_all_removes_active_and_superseded_memories(
     seed_memory(agent_migrated_engine, 1, EMAIL)
     other_id = seed_memory(agent_migrated_engine, 2, EMAIL)
 
+    signed_in_as(agent_client, 1)
     response = agent_client.delete("/customers/1/memories")
 
     assert response.status_code == 200
@@ -581,6 +591,7 @@ def test_deleting_all_removes_active_and_superseded_memories(
 def test_deleting_all_of_a_customer_without_memories_deletes_none(
     agent_client: TestClient,
 ) -> None:
+    signed_in_as(agent_client, 50)
     response = agent_client.delete("/customers/50/memories")
 
     assert response.status_code == 200
@@ -609,9 +620,9 @@ def test_full_history_start_names_the_earlier_conversations(
 ) -> None:
     past = _past_conversation(agent_client, scripted_model)
 
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [past]},
+        json={"memory_mode": "full_history", "history_conversation_ids": [past]},
     )
 
     assert response.status_code == 201
@@ -692,13 +703,9 @@ def test_full_history_naming_another_customers_conversation_is_404(
 ) -> None:
     others = _past_conversation(agent_client, scripted_model, customer_id=2)
 
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={
-            "customer_id": 1,
-            "memory_mode": "full_history",
-            "history_conversation_ids": [others],
-        },
+        json={"memory_mode": "full_history", "history_conversation_ids": [others]},
     )
 
     assert response.status_code == 404
@@ -711,9 +718,9 @@ def test_full_history_naming_another_customers_conversation_is_404(
 
 
 def test_full_history_naming_a_missing_conversation_is_404(agent_client: TestClient) -> None:
-    response = agent_client.post(
+    response = signed_in_as(agent_client, 1).post(
         "/conversations",
-        json={"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [999]},
+        json={"memory_mode": "full_history", "history_conversation_ids": [999]},
     )
 
     assert response.status_code == 404
@@ -723,16 +730,12 @@ def test_full_history_naming_a_missing_conversation_is_404(agent_client: TestCli
 @pytest.mark.parametrize(
     "body",
     [
-        {"customer_id": 1, "memory_mode": "memories", "history_conversation_ids": [1]},
-        {"customer_id": 1, "history_conversation_ids": [1]},
-        {
-            "customer_id": 1,
-            "memory_mode": "full_history",
-            "history_conversation_ids": list(range(1, 12)),
-        },
-        {"customer_id": 1, "memory_mode": "both"},
-        {"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": [0]},
-        {"customer_id": 1, "memory_mode": "full_history", "history_conversation_ids": ["1"]},
+        {"memory_mode": "memories", "history_conversation_ids": [1]},
+        {"history_conversation_ids": [1]},
+        {"memory_mode": "full_history", "history_conversation_ids": list(range(1, 12))},
+        {"memory_mode": "both"},
+        {"memory_mode": "full_history", "history_conversation_ids": [0]},
+        {"memory_mode": "full_history", "history_conversation_ids": ["1"]},
     ],
     ids=[
         "ids-with-memories",
@@ -746,7 +749,7 @@ def test_full_history_naming_a_missing_conversation_is_404(agent_client: TestCli
 def test_an_invalid_memory_mode_request_is_422(
     agent_client: TestClient, body: dict[str, Any]
 ) -> None:
-    response = agent_client.post("/conversations", json=body)
+    response = signed_in_as(agent_client, 1).post("/conversations", json=body)
 
     assert response.status_code == 422
     assert response.json()["code"] == "invalid_input"

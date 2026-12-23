@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-import httpx2
 import pytest
 
 from agent.llm import ModelCallRecord, ModelRequest, ModelResponse, ModelUnavailable
@@ -47,6 +46,7 @@ from tests.eval_fakes import (
     FakeAgentServer,
     agent_reply_text,
     set_eval_env,
+    signed_in_agent_api,
 )
 
 OPENING_ITEM = {"role": "user", "content": "The support chat has opened. Write your first message."}
@@ -279,8 +279,8 @@ def test_model_failure_stops_the_simulator() -> None:
 
 
 def _agent_api(server: FakeAgentServer, clock: StepClock | None = None) -> AgentApi:
-    client = httpx2.Client(transport=server.transport, base_url=AGENT_URL)
-    return AgentApi(client) if clock is None else AgentApi(client, clock=clock)
+    # Signed in as the case's customer, as the runner does (feature 12).
+    return signed_in_agent_api(server, [CUSTOMER_ID], clock=clock)
 
 
 def _sent(server: FakeAgentServer) -> list[str]:

@@ -71,12 +71,19 @@ accepts that mode only with ENABLE_EVAL_MODES=true, so the runner probes it once
 playing anything, as it does for full history; refused, nothing is played and it exits
 3. Neither kind of run can become a baseline (`evals.baseline` refuses a memory-off run
 outright and treats a `--cases-from` run as partial).
+
+Sign-in (feature 12): the store client sends STORE_SERVICE_TOKEN (the development value
+when unset) on every request, and the agent client signs in as each case's customer. Each
+load gives every fixture customer one fresh random password, which the agent client then
+signs in with. Neither the token, the passwords nor the session cookies are ever written to
+the results folder or printed.
 """
 
 import argparse
 import contextlib
 import dataclasses
 import math
+import secrets
 import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -138,7 +145,7 @@ from evals.cost import (
     estimate_run,
     load_prices,
 )
-from evals.fixtures import customer_ids, merge_fixtures, resolve_times
+from evals.fixtures import accounts, customer_ids, merge_fixtures, resolve_times, with_password
 from evals.judges.judge import (
     JudgeInput,
     JudgeTurn,
@@ -228,6 +235,9 @@ HANDOFF_SOURCES: Final[tuple[HandoffSource, ...]] = ("model", "fallback")
 
 # The runner loads fixtures into the store; only these hosts can be a developer's own.
 LOCAL_STORE_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "backend"})
+# Random bytes in each load's customer password: 32 URL-safe characters, well inside the
+# store's 8 to 128.
+LOAD_PASSWORD_BYTES: Final = 24
 
 EXIT_OK: Final = 0
 EXIT_REGRESSION: Final = 1
@@ -515,7 +525,7 @@ def _run(
     baseline: dict[str, Any] | None,
 ) -> int:
     agent_api = make_agent_api(settings.agent_api_url)
-    store_api = make_store_api(settings.backend_url)
+    store_api = make_store_api(settings.backend_url, settings.store_service_token)
     for name, url, check in (
         ("agent API", settings.agent_api_url, agent_api.health),
         ("store", settings.backend_url, store_api.health),
@@ -538,7 +548,7 @@ def _run(
     # records then belong with the full-history pass rather than the gated ones.
     replay = plan.memory == "full-history"
     for run_index in range(plan.runs):
-        resolved = _load_run(store_api, plan.cases)
+        resolved = _load_run(store_api, agent_api, plan.cases)
         if not isinstance(resolved, dict):
             if run_index == 0:
                 print(resolved)
@@ -616,7 +626,7 @@ def _full_history_pass(
     """One more play of the memory cases with full transcripts instead of memories, to
     compare tokens and accuracy. Its records are reported only, never gated."""
     cases = plan.memory_cases
-    resolved = _load_run(store_api, cases)
+    resolved = _load_run(store_api, agent_api, cases)
     if not isinstance(resolved, dict):
         print(f"{resolved} The full-history pass was not started.")
         return
@@ -667,13 +677,22 @@ def _eval_mode_allowed(agent_api: AgentApi, customer_id: int, mode: MemoryMode) 
     return True
 
 
-def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str, Any]] | str:
+def _load_run(
+    store_api: StoreApi, agent_api: AgentApi, cases: Sequence[Case]
+) -> dict[str, dict[str, Any]] | str:
     """Every case's fixture, resolved against now and loaded in one request, or the reason
-    loading failed."""
+    loading failed.
+
+    Every customer of the load gets the same fresh random password, and the agent client
+    signs in with it. The password lives only in the load's body and the client's memory:
+    the fixtures returned, which records are built from, never hold it.
+    """
     now = datetime.now(UTC)
     resolved = {case.id: resolve_times(case.fixture, now) for case in cases}
+    merged = merge_fixtures(list(resolved.values()))
+    password = secrets.token_urlsafe(LOAD_PASSWORD_BYTES)
     try:
-        store_api.load(merge_fixtures(list(resolved.values())))
+        store_api.load(with_password(merged, password))
     except AdminRoutesDisabled:
         return (
             "Cannot load the case fixtures: the store's admin routes are off. Start the "
@@ -681,6 +700,7 @@ def _load_run(store_api: StoreApi, cases: Sequence[Case]) -> dict[str, dict[str,
         )
     except EvalApiError as error:
         return f"Cannot load the case fixtures: {error}."
+    agent_api.use_accounts(accounts(merged, password))
     return resolved
 
 

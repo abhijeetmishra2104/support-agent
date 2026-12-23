@@ -8,6 +8,9 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+# Imported, never copied, so the runner's fallback cannot drift from the agent's.
+from agent.config import DEV_STORE_SERVICE_TOKEN
+
 # Local defaults for runs from the host, matching the ports docker compose publishes.
 DEFAULT_AGENT_API_URL = "http://127.0.0.1:8001"
 DEFAULT_BACKEND_URL = "http://localhost:8000"
@@ -29,6 +32,9 @@ class EvalSettings:
     # None sends no reasoning setting, so OpenAI calls are unchanged. Not validated here:
     # the dry run must still print its estimate; make_judge_model checks it before a run.
     reasoning_effort: str | None = None
+    # The bearer token the store's data routes need (feature 12). Excluded from repr like
+    # the key: it lets anyone who holds it write to the store.
+    store_service_token: str = field(default="", repr=False)
 
 
 def load_settings() -> EvalSettings:
@@ -40,6 +46,9 @@ def load_settings() -> EvalSettings:
         openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
         openai_base_url=_optional("OPENAI_BASE_URL"),
         reasoning_effort=_optional("MODEL_REASONING_EFFORT"),
+        # Unset, the fixed development token docker compose gives the store; a production
+        # store refuses that value, so the fallback can only ever reach a development one.
+        store_service_token=_optional("STORE_SERVICE_TOKEN") or DEV_STORE_SERVICE_TOKEN,
     )
 
 

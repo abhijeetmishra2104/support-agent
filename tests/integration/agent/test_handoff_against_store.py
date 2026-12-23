@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from agent.llm import ModelResponse
 from agent.loop import ToolResultEvent, TurnEvent
+from agent.schemas import TranscriptOut
 from agent.service import AgentService
 from agent.tools.store_client import StoreClient
 from tests.agent_fakes import (
@@ -65,6 +66,7 @@ class Agent:
     def __init__(self, store: TestClient, sessions: sessionmaker[Session]) -> None:
         self.store = store
         self.model = ScriptedModel()
+        self.owners: dict[int, int] = {}
         self.service = AgentService(
             sessions=sessions,
             model=self.model,
@@ -76,13 +78,23 @@ class Agent:
         )
 
     def start(self, customer_id: int = 1) -> int:
-        return self.service.start_conversation(customer_id).id
+        conversation_id = self.service.start_conversation(customer_id).id
+        # Since feature 12 the service checks the caller owns the conversation.
+        self.owners[conversation_id] = customer_id
+        return conversation_id
+
+    def transcript(self, conversation_id: int) -> TranscriptOut:
+        return self.service.transcript(conversation_id, customer_id=self.owners[conversation_id])
 
     def turn(
         self, conversation_id: int, text: str, *steps: ModelResponse | Exception
     ) -> list[TurnEvent]:
         self.model.extend(steps)
-        return list(self.service.send_message(conversation_id, text))
+        return list(
+            self.service.send_message(
+                conversation_id, text, customer_id=self.owners[conversation_id]
+            )
+        )
 
     @staticmethod
     def outputs(events: list[TurnEvent]) -> list[tuple[str, str | None]]:
@@ -261,7 +273,7 @@ def test_a_human_reply_shows_in_the_transcript_as_human_in_time_order(
     store.post(f"/tickets/{ticket_id}/replies", json={"body": HUMAN_REPLY}).raise_for_status()
     agent.turn(conversation_id, "Thanks!", text_reply("You're welcome."))
 
-    transcript = agent.service.transcript(conversation_id)
+    transcript = agent.transcript(conversation_id)
 
     kinds = [m.kind for m in transcript.messages]
     human = [m for m in transcript.messages if m.kind == "human"]
@@ -278,7 +290,7 @@ def test_human_reply_text_never_reaches_the_model(agent: Agent, store: TestClien
     agent.escalate(conversation_id)
     ticket_id = _only_ticket(store)["id"]
     store.post(f"/tickets/{ticket_id}/replies", json={"body": HUMAN_REPLY}).raise_for_status()
-    agent.service.transcript(conversation_id)
+    agent.transcript(conversation_id)
 
     agent.turn(conversation_id, "What did they say?", text_reply("Your case is being reviewed."))
 
@@ -306,17 +318,17 @@ def test_closing_the_ticket_lets_create_refund_act_again(agent: Agent, store: Te
     assert [(r["order_id"], r["amount_cents"], r["approved_by"]) for r in _refunds(store)] == [
         (1001, 1000, "agent")
     ]
-    assert agent.service.transcript(conversation_id).status == "open"
+    assert agent.transcript(conversation_id).status == "open"
 
 
 def test_a_closed_ticket_is_seen_by_the_transcript_too(agent: Agent, store: TestClient) -> None:
     conversation_id = agent.start()
     agent.escalate(conversation_id)
-    before = agent.service.transcript(conversation_id).status
+    before = agent.transcript(conversation_id).status
     ticket_id = _only_ticket(store)["id"]
     store.post(f"/tickets/{ticket_id}/close").raise_for_status()
 
-    after = agent.service.transcript(conversation_id).status
+    after = agent.transcript(conversation_id).status
 
     assert (before, after) == ("escalated", "open")
 

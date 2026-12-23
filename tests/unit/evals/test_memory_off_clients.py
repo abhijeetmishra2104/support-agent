@@ -56,7 +56,8 @@ def test_a_memory_off_start_sends_the_mode_and_no_earlier_conversations() -> Non
 
     assert conversation_id == 42
     body = recorder.last_json()
-    assert (body["customer_id"], body["memory_mode"]) == (60101, "off")
+    assert body["memory_mode"] == "off"
+    assert "customer_id" not in body  # feature 12: the session names the customer
     assert body.get("history_conversation_ids", []) == []
 
 

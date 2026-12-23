@@ -11,6 +11,9 @@ from backend.services.orders import get_order
 
 # Each repeated escalation adds a note, so without a cap one ticket could grow forever.
 MAX_NOTES_PER_TICKET = 20
+# The staff demo account is public, and every reply is shown to the customer and sent to
+# the agent on each poll, so replies are capped the same way.
+MAX_REPLIES_PER_TICKET = 20
 
 
 def ticket_not_found(ticket_id: int) -> NotFound:
@@ -85,6 +88,7 @@ def _require_open(ticket: Ticket, what: str) -> None:
 def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
     ticket = _lock_ticket(session, ticket_id)
     _require_open(ticket, "replies")
+    _require_reply_room(session, ticket)
     ticket.replies.append(TicketReply(body=data.body))
     ticket.updated_at = func.now()
     session.flush()
@@ -95,13 +99,26 @@ def add_reply(session: Session, ticket_id: int, data: ReplyCreate) -> Ticket:
     return ticket
 
 
-def _require_note_room(session: Session, ticket: Ticket) -> None:
-    # Counted in SQL after the ticket lock is taken, so two concurrent notes cannot both
+def _count(session: Session, model: type[TicketNote] | type[TicketReply], ticket_id: int) -> int:
+    # Counted in SQL after the ticket lock is taken, so two concurrent writes cannot both
     # see 19 and make 21.
     count = session.scalar(
-        select(func.count()).select_from(TicketNote).where(TicketNote.ticket_id == ticket.id)
+        select(func.count()).select_from(model).where(model.ticket_id == ticket_id)
     )
-    if (count or 0) >= MAX_NOTES_PER_TICKET:
+    return count or 0
+
+
+def _require_reply_room(session: Session, ticket: Ticket) -> None:
+    if _count(session, TicketReply, ticket.id) >= MAX_REPLIES_PER_TICKET:
+        raise Conflict(
+            "reply_limit",
+            f"Ticket {ticket.id} already has the maximum of {MAX_REPLIES_PER_TICKET} replies, "
+            "so no more can be added. The ticket can still be closed.",
+        )
+
+
+def _require_note_room(session: Session, ticket: Ticket) -> None:
+    if _count(session, TicketNote, ticket.id) >= MAX_NOTES_PER_TICKET:
         raise Conflict(
             "note_limit",
             f"Ticket {ticket.id} already has the maximum of {MAX_NOTES_PER_TICKET} notes, so "

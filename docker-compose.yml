@@ -44,6 +44,9 @@ services:
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:5173}
       # Extra host names the store answers to, beyond localhost and its service name.
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      # Every data route needs this token (feature 12); only the agent holds it. The
+      # default is a fixed development value, refused in production.
+      STORE_SERVICE_TOKEN: ${STORE_SERVICE_TOKEN:-dev-store-service-token-not-for-production-0001} # gitleaks:allow
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
@@ -97,6 +100,13 @@ services:
       # sends many messages from one address and would be refused or paused.
       MESSAGE_RATE_LIMIT_PER_MINUTE: ${MESSAGE_RATE_LIMIT_PER_MINUTE:-}
       DAILY_COST_LIMIT_USD: ${DAILY_COST_LIMIT_USD:-}
+      # Sign-in (feature 12). Fixed development values, refused in production; the same
+      # store token as the backend's above.
+      SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-not-for-production-use-0001} # gitleaks:allow
+      STORE_SERVICE_TOKEN: ${STORE_SERVICE_TOKEN:-dev-store-service-token-not-for-production-0001} # gitleaks:allow
+      # Off when empty, like the message limit: the eval runner signs in every fixture
+      # customer from one address.
+      LOGIN_RATE_LIMIT_PER_MINUTE: ${LOGIN_RATE_LIMIT_PER_MINUTE:-}
     # Lets AGENT_OPENAI_BASE_URL reach Ollama on the host on Linux too; Docker Desktop
     # provides host.docker.internal on its own.
     extra_hosts:

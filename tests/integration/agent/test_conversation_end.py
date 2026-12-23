@@ -212,7 +212,7 @@ def test_end_conversation_through_the_service_matches_the_route(
     conversation_id = _with_one_turn(agent_client, scripted_model)
     scripted_model.extend([extraction_reply()])
 
-    result = agent_service.end_conversation(conversation_id)
+    result = agent_service.end_conversation(conversation_id, customer_id=1)
 
     assert (result.conversation_id, result.reason) == (conversation_id, "requested")
     assert (result.already_ended, result.extraction, result.memories) == (False, "ok", [])

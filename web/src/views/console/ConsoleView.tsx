@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { storeApi } from "../../api/client.ts";
+import { agentApi } from "../../api/client.ts";
 import { Empty } from "../../components/Status.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
@@ -12,10 +12,10 @@ interface ConsoleViewProps {
   focusHeading: boolean;
 }
 
-/** Where a person answers escalated tickets. Talks only to the store, so it keeps working
- * when the agent API is down. */
+/** Where a staff member answers escalated tickets. It reads and writes them through the
+ * agent's console routes, which need a staff session; the store answers only the agent. */
 export function ConsoleView({ focusHeading }: ConsoleViewProps) {
-  const tickets = usePolling(() => storeApi.listTickets(), TICKET_LIST_POLL_MS);
+  const tickets = usePolling(() => agentApi.listTickets(), TICKET_LIST_POLL_MS);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const hasTickets = (tickets.data?.length ?? 0) > 0;
 

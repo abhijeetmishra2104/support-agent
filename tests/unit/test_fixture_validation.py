@@ -32,6 +32,7 @@ FRESH_IDS: dict[str, int] = {
     "tickets": 3,
     "ticket_replies": 2,
     "ticket_notes": 2,
+    "staff": 2,
 }
 EXISTING_IDS: dict[str, int] = {
     "customers": 1,
@@ -42,6 +43,7 @@ EXISTING_IDS: dict[str, int] = {
     "tickets": 1,
     "ticket_replies": 1,
     "ticket_notes": 1,
+    "staff": 1,
 }
 
 
@@ -59,6 +61,7 @@ def valid_fixture() -> dict[str, Any]:
         .ticket(2, 2, status="closed")
         .reply(1, 1, "We are looking into it.")
         .note(1, 1, "Escalated again (model_requested): customer_asked")
+        .staff(1, password="staff-pass-123")
         .build()
     )
 
@@ -122,6 +125,13 @@ def extra_row(table: str, row_id: int) -> dict[str, Any]:
             "body": "Escalated again (round_limit): round_limit",
             "created_at": DELIVERED,
         },
+        "staff": {
+            "id": row_id,
+            "name": "Extra Staff",
+            "email": "extra-staff@example.com",
+            "password": "extra-staff-pass",
+            "created_at": PLACED,
+        },
     }
     return rows[table]
 
@@ -168,7 +178,10 @@ def test_empty_fixture_is_accepted_with_every_table_empty() -> None:
 
 
 def test_fixture_round_trips_through_json() -> None:
+    # Passwords are write-only (feature 12): a JSON dump masks them, so they cannot come
+    # back from one. test_fixture_passwords covers that; the rest must round-trip.
     data = valid_fixture()
+    del data["staff"]
 
     dumped = accepted(data).model_dump(mode="json")
 

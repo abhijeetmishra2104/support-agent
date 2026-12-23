@@ -9,6 +9,7 @@ import { formatDate } from "../../lib/time.ts";
 
 interface MemoryViewProps {
   focusHeading: boolean;
+  /** The signed-in customer: the agent answers 404 for anyone else's memories. */
   customerId: number;
 }
 
@@ -16,7 +17,7 @@ export function MemoryView({ focusHeading, customerId }: MemoryViewProps) {
   return (
     <section className="view" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading}>Memory</ViewHeading>
-      <p className="hint">What the agent remembers about customer #{customerId} across conversations.</p>
+      <p className="hint">What the agent remembers about you across conversations.</p>
       {/* Keyed by customer, so a pending confirmation or error never carries over. */}
       <CustomerMemories key={customerId} customerId={customerId} />
     </section>

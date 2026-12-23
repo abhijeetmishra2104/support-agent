@@ -615,6 +615,42 @@ _SHIPPING_ADDRESS_PATH = re.compile(r"/orders/(\d+)/shipping-address")
 _TICKETS_PATH = "/tickets"
 _TICKET_PATH = re.compile(r"/tickets/(\d+)")
 _TICKET_NOTES_PATH = re.compile(r"/tickets/(\d+)/notes")
+_TICKET_REPLIES_PATH = re.compile(r"/tickets/(\d+)/replies")
+_TICKET_CLOSE_PATH = re.compile(r"/tickets/(\d+)/close")
+_VERIFY_PATHS: dict[str, Literal["customer", "staff"]] = {
+    "/auth/customers/verify": "customer",
+    "/auth/staff/verify": "staff",
+}
+TICKET_SUMMARY_FIELDS = (
+    "id",
+    "customer_id",
+    "order_id",
+    "status",
+    "reason",
+    "created_at",
+    "updated_at",
+    "closed_at",
+)
+# Sign-in (feature 12). Customers 1 and 2 of the default store can sign in with these;
+# customer 50 has no password, as the seed's customers past the demo ones.
+CUSTOMER_PASSWORDS: dict[str, str] = {
+    "ada@example.com": "ada-password-123",  # gitleaks:allow
+    "grace@example.com": "grace-password-456",  # gitleaks:allow
+}
+STAFF_ACCOUNT: dict[str, Any] = {
+    "id": 7,
+    "name": "Sam Staff",
+    "email": "staff@example.com",
+    "password": "staff-password-789",  # gitleaks:allow
+}
+INVALID_CREDENTIALS = {
+    "code": "invalid_credentials",
+    "message": "The email or password is not right.",
+}
+SERVICE_TOKEN_REQUIRED = {
+    "code": "service_token_required",
+    "message": "This route needs the store's service token.",
+}
 HANDOFF_FIELDS = frozenset(
     {
         "source",
@@ -638,6 +674,11 @@ RouteName = Literal[
     "change_address",
     "create_ticket",
     "add_note",
+    "verify_customer",
+    "verify_staff",
+    "list_tickets",
+    "reply_ticket",
+    "close_ticket",
 ]
 
 # The message a fake store conflict carries. It names an order and an amount so a test can
@@ -683,6 +724,12 @@ class FakeStore:
     `write_failure` to make every write fail as a store outage would. Reads still work.
     `failures` makes single routes fail, by route name, as an outage of that kind would.
     `add_reply` and `close_ticket` act as a person working the ticket would.
+
+    Since feature 12 it also answers the sign-in checks (`passwords` maps a customer's email
+    to their password; `staff` holds staff accounts with theirs) and the console's ticket
+    routes. Set `service_token` to make every route answer 401 without that exact bearer
+    token, as the store does; `authorizations` keeps the Authorization header of every
+    request, None when there was none.
     """
 
     def __init__(
@@ -705,6 +752,12 @@ class FakeStore:
         self.next_ticket_id = 1
         # The store refuses notes past this many per ticket with 409 note_limit.
         self.note_limit = 20
+        # The store refuses replies past this many per ticket with 409 reply_limit.
+        self.reply_limit = 20
+        self.passwords: dict[str, str] = {}
+        self.staff: list[dict[str, Any]] = []
+        self.service_token: str | None = None
+        self.authorizations: list[str | None] = []
         self._reply_ids = itertools.count(1)
         self._note_ids = itertools.count(1)
         self.transport = httpx2.MockTransport(self._handle)
@@ -748,12 +801,79 @@ class FakeStore:
         body = json.loads(request.content) if request.content else None
         self.requests.append(path)
         self.calls.append(RecordedRequest(request.method, path, body))
+        authorization = request.headers.get("authorization")
+        self.authorizations.append(authorization)
+        if self.service_token is not None and authorization != f"Bearer {self.service_token}":
+            return httpx2.Response(
+                401, json=SERVICE_TOKEN_REQUIRED, headers={"WWW-Authenticate": "Bearer"}
+            )
         route = _route_name(request.method, path)
         if route is not None and route in self.failures:
             return _failing(self.failures[route], request)
+        if request.method == "POST" and path in _VERIFY_PATHS:
+            return self._verify(_VERIFY_PATHS[path], body)
+        if request.method == "GET" and path == _TICKETS_PATH:
+            return self._list_tickets(request.url.params.get("status"))
+        if request.method == "POST" and (match := _TICKET_REPLIES_PATH.fullmatch(path)):
+            return self._reply(int(match.group(1)), body)
+        if request.method == "POST" and (match := _TICKET_CLOSE_PATH.fullmatch(path)):
+            return self._close(int(match.group(1)))
         if request.method == "GET":
             return self._read(path)
         return self._write(request, path, body)
+
+    # Sign-in and the console's ticket routes
+
+    def _verify(self, role: Literal["customer", "staff"], body: Any) -> httpx2.Response:
+        if not (
+            isinstance(body, dict)
+            and set(body) == {"email", "password"}
+            and _is_text(body["email"], 320)
+            and _is_text(body["password"], 128)
+        ):
+            return _invalid()
+        email, password = body["email"].strip(), body["password"]
+        if role == "customer":
+            found = [c for c in self.customers.values() if c["email"] == email]
+            if found and self.passwords.get(email) == password:
+                return httpx2.Response(
+                    200, json={"id": found[0]["id"], "name": found[0]["name"], "role": role}
+                )
+        else:
+            for staff in self.staff:
+                if staff["email"] == email and staff["password"] == password:
+                    return httpx2.Response(
+                        200, json={"id": staff["id"], "name": staff["name"], "role": role}
+                    )
+        return httpx2.Response(401, json=INVALID_CREDENTIALS)
+
+    def _list_tickets(self, status: str | None) -> httpx2.Response:
+        if status not in (None, "open", "closed"):
+            return _invalid()
+        found = [t for t in self.tickets if status is None or t["status"] == status]
+        found.sort(key=lambda t: t["id"], reverse=True)
+        return httpx2.Response(200, json=[{k: t[k] for k in TICKET_SUMMARY_FIELDS} for t in found])
+
+    def _reply(self, ticket_id: int, body: Any) -> httpx2.Response:
+        found = [t for t in self.tickets if t["id"] == ticket_id]
+        if not found:
+            return _not_found("ticket_not_found", f"Ticket {ticket_id} does not exist.")
+        if not (isinstance(body, dict) and set(body) == {"body"} and _is_text(body["body"], 5000)):
+            return _invalid()
+        if found[0]["status"] == "closed":
+            return _error(409, "ticket_closed", f"Ticket {ticket_id} is closed.")
+        if len(found[0]["replies"]) >= self.reply_limit:
+            return _error(409, "reply_limit", f"Ticket {ticket_id} has too many replies.")
+        self.add_reply(ticket_id, body["body"])
+        return httpx2.Response(201, json=found[0])
+
+    def _close(self, ticket_id: int) -> httpx2.Response:
+        found = [t for t in self.tickets if t["id"] == ticket_id]
+        if not found:
+            return _not_found("ticket_not_found", f"Ticket {ticket_id} does not exist.")
+        if found[0]["status"] == "open":
+            self.close_ticket(ticket_id)
+        return httpx2.Response(200, json=found[0])
 
     def _read(self, path: str) -> httpx2.Response:
         if match := _TICKET_PATH.fullmatch(path):
@@ -951,6 +1071,14 @@ class FakeStore:
 
 
 def _route_name(method: str, path: str) -> RouteName | None:
+    if method == "POST" and path in _VERIFY_PATHS:
+        return "verify_customer" if _VERIFY_PATHS[path] == "customer" else "verify_staff"
+    if method == "GET" and path == _TICKETS_PATH:
+        return "list_tickets"
+    if method == "POST" and _TICKET_REPLIES_PATH.fullmatch(path):
+        return "reply_ticket"
+    if method == "POST" and _TICKET_CLOSE_PATH.fullmatch(path):
+        return "close_ticket"
     if method == "GET":
         reads: list[tuple[re.Pattern[str], RouteName]] = [
             (_TICKET_PATH, "get_ticket"),
@@ -992,7 +1120,7 @@ OTHER_CUSTOMERS_TOTAL_CENTS = 8000
 
 
 def default_store() -> FakeStore:
-    return FakeStore(
+    store = FakeStore(
         customers=[
             customer_body(1, "Ada Lovelace", "ada@example.com"),
             customer_body(2, "Grace Hopper", "grace@example.com"),
@@ -1011,6 +1139,9 @@ def default_store() -> FakeStore:
         ],
         refunds=[refund_body(1, 1007, 2000, approved_by="human", days_ago=3)],
     )
+    store.passwords = dict(CUSTOMER_PASSWORDS)
+    store.staff = [dict(STAFF_ACCOUNT)]
+    return store
 
 
 UnavailableKind = Literal["connect", "timeout", "500", "bad_json"]

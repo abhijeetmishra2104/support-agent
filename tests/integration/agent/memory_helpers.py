@@ -19,6 +19,7 @@ from sqlalchemy import Engine, text
 
 from agent.llm import ModelRequest
 from tests.agent_fakes import ScriptedModel, embedding_vector, vector_literal
+from tests.agent_sessions import signed_in_as
 
 NOT_STREAMED = {"stream": "false"}
 EXTRACTION_MARKER = "Conversation data (JSON):"
@@ -118,7 +119,7 @@ def conversation_end_state(engine: Engine, conversation_id: int) -> tuple[Any, A
 
 
 def start(client: TestClient, customer_id: int = 1, **body: Any) -> int:
-    response = client.post("/conversations", json={"customer_id": customer_id, **body})
+    response = signed_in_as(client, customer_id).post("/conversations", json={**body})
     assert response.status_code == 201, response.text
     conversation_id: int = response.json()["id"]
     return conversation_id

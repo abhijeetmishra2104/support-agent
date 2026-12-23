@@ -22,7 +22,7 @@ from sqlalchemy.pool import NullPool
 
 from backend.config import Settings
 from backend.main import create_app
-from tests.conftest import STORE_TEST_URL
+from tests.conftest import STORE_TEST_SERVICE_TOKEN, STORE_TEST_URL, store_auth_headers
 from tests.integration.databases import (
     ensure_database_exists,
     make_alembic_config,
@@ -130,18 +130,36 @@ def _dispose_app_engine(app: FastAPI) -> None:
         engine.dispose()
 
 
-def _client_for(settings: Settings) -> Iterator[TestClient]:
+def store_settings(test_db_url: str, *, enable_admin_routes: bool = True) -> Settings:
+    """Settings for a store app on the test database with the tests' service token."""
+    return Settings(
+        database_url=test_db_url,
+        enable_admin_routes=enable_admin_routes,
+        service_token=STORE_TEST_SERVICE_TOKEN,
+    )
+
+
+def _client_for(settings: Settings, *, with_token: bool = True) -> Iterator[TestClient]:
     app = create_app(settings)
-    with TestClient(app, base_url=STORE_TEST_URL) as test_client:
+    # The agent sends the service token on every store call (feature 12), so the default
+    # client does too; `anonymous_client` is the same store reached without it.
+    headers = store_auth_headers() if with_token else None
+    with TestClient(app, base_url=STORE_TEST_URL, headers=headers) as test_client:
         yield test_client
     _dispose_app_engine(app)
 
 
 @pytest.fixture
 def client(test_db_url: str) -> Iterator[TestClient]:
-    yield from _client_for(Settings(database_url=test_db_url, enable_admin_routes=True))
+    yield from _client_for(store_settings(test_db_url))
+
+
+@pytest.fixture
+def anonymous_client(test_db_url: str) -> Iterator[TestClient]:
+    """The store with admin routes on, called without the service token."""
+    yield from _client_for(store_settings(test_db_url), with_token=False)
 
 
 @pytest.fixture
 def client_admin_disabled(test_db_url: str) -> Iterator[TestClient]:
-    yield from _client_for(Settings(database_url=test_db_url, enable_admin_routes=False))
+    yield from _client_for(store_settings(test_db_url, enable_admin_routes=False))
