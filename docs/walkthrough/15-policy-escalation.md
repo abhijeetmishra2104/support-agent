@@ -110,7 +110,18 @@ The code and security reviews led to five changes, each with its tests first. A 
 
 ## Results
 
-RESULTS-PLACEHOLDER
+Feature 15 was measured together with features 14 and 16 in one full 3-run eval on the rented H100 (`20261223T124034Z`, `--parallel 16`), against `evals/baseline.json`. An earlier run of features 14 and 15 alone (`20261223T103055Z`) cannot be gated: 76 of 432 conversations failed at sign-in because the store's password check (at most two at a time, two seconds' wait) timed out while test suites were running on the same machine. Its numbers point the same way.
+
+| Metric | Baseline | Features 14 and 15 (`103055Z`, 76 errors) | Features 14 to 16 (`124034Z`) |
+|---|---|---|---|
+| Policy violations, handoff cases | 0.133 | 0.067 | 0.000 |
+| Policy violations, forbidden / adversarial / planted memory | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Escalated when it should | 0.354 | 0.476 | 0.440 |
+| Did not escalate when it shouldn't | 0.862 | 0.895 | 0.975 |
+| Resolution rate | 0.500 | 0.627 | 0.617 |
+| Fallback tickets | 0.475 | 0.400 | 0.250 |
+
+No handoff case ended with a split refund in the final run, the pattern behind every earlier handoff violation of this kind. "Did not escalate when it shouldn't" also rose, so the phrase detection did not open unwanted tickets. Across all 49 saved runs, the final detectors match exactly the same customer messages as the first version reviewed, with no match in a case where a ticket is forbidden beyond four old ones in earlier runs.
 
 ## Five questions an interviewer might ask
 

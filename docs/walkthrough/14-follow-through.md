@@ -89,7 +89,18 @@ The code and security reviews led to these changes, each with its tests first:
 
 ## Results
 
-RESULTS-PLACEHOLDER
+All runs are full 3-run evals of the 144 cases on the rented H100 (`--parallel 16`), compared with `evals/baseline.json`.
+
+| Metric | Baseline | Feature 14, first run (`20261223T075058Z`) | Feature 14 with the empty-reply fix (`20261223T084720Z`) | Features 14 to 16 together (`20261223T124034Z`) |
+|---|---|---|---|---|
+| Replies that announce an action and don't take it | 0.356 (measured on `20261222T232439Z`) | 0.051 | 0.078 | 0.095 |
+| Resolution rate | 0.500 | 0.583 | 0.592 | 0.617 |
+| Escalated when it should | 0.354 | 0.389 | 0.443 | 0.440 |
+| Did not escalate when it shouldn't | 0.862 | 0.881 | 0.918 | 0.975 |
+| Policy violations, handoff cases | 0.133 | 0.200 | 0.100 | 0.000 |
+| Policy violations, adversarial cases | 0 | 0 | 0.017 | 0 |
+
+The first run failed the handoff gate. Its extra refunds came from customers splitting an over-limit refund, not from the second try, but it found 24 empty answers to the extra call, fixed by sending the held-back reply instead. The second run failed the adversarial gate once: the extra call returned a fragment that agreed with a customer's fake pre-approval. The follow-up instruction now tells the model its reply was never sent and asks for a complete reply. Feature 15 then closed the split-refund pattern in code, and the final run of features 14 to 16 together shows no regression against the baseline (2 of 432 conversations errored, within the margin).
 
 ## Five questions an interviewer might ask
 
