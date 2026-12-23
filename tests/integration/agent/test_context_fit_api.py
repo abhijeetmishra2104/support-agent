@@ -126,7 +126,9 @@ def saved_items(engine: Engine, conversation_id: int, kind: str) -> list[dict[st
 def test_the_last_turns_request_leaves_out_the_first_turn(
     fitted_client: TestClient, scripted_model: ScriptedModel
 ) -> None:
-    from agent.context_fit import TURN_ANSWER_RESERVE_TOKENS, estimate_request_tokens
+    import math
+
+    from agent.context_fit import ESTIMATE_MIN_OVERCOUNT, estimate_request_tokens
 
     four_long_turns(fitted_client, scripted_model)
 
@@ -134,7 +136,8 @@ def test_the_last_turns_request_leaves_out_the_first_turn(
     assert not holds(last, marker(1))
     assert NOTE in last.input
     assert last.input[-1] == user_item(long_message(4)).item
-    assert estimate_request_tokens(last) + TURN_ANSWER_RESERVE_TOKENS <= CONTEXT
+    # The first request is the likely fit; the conservative fit is sent only after a rejection.
+    assert math.ceil(estimate_request_tokens(last) / ESTIMATE_MIN_OVERCOUNT) <= CONTEXT
 
 
 def test_every_message_is_still_saved(
