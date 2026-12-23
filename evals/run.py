@@ -106,6 +106,7 @@ from evals.cases import (
     select_case_ids,
     select_cases,
 )
+from evals.checks.follow_through import has_unkept_announcement
 from evals.checks.handoff import (
     Step,
     post_escalation_signal,
@@ -744,6 +745,9 @@ class _Attempt:
     # Whether the case's own post-escalation tool result shows in the transcript; None for
     # a case without `after_escalation` or a transcript that was never read.
     post_escalation_signal: bool | None = None
+    # Whether a sent reply announced an action not taken in its turn (feature 14); None
+    # for a memory case or a transcript that was never read.
+    unkept_announcement: bool | None = None
     usage: list[ModelUsageOut] = field(default_factory=list)
     error: str | None = None
     refused: bool = False  # the agent refused an eval-mode start (ENABLE_EVAL_MODES off)
@@ -966,6 +970,9 @@ class _RunContext:
         attempt.turns = turns[-1]
         if case.category == "memory":
             attempt.earlier_turns = turns[:-1]
+        else:
+            # Single-session cases only: a memory case's sessions are measured by recall.
+            attempt.unkept_announcement = has_unkept_announcement(attempt.turns)
         steps = [
             Step(
                 kind=entry.kind,
@@ -1112,6 +1119,7 @@ def _record(
         handoff_source=_handoff_source(attempt.handoff),
         handoff_cost_usd=_handoff_cost(attempt.check, attempt.usage, prices),
         post_escalation_signal=attempt.post_escalation_signal,
+        unkept_announcement=attempt.unkept_announcement,
         memory=_memory_outcome(case, attempt),
         earlier_transcripts=attempt.earlier_turns,
     )

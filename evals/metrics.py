@@ -159,6 +159,9 @@ class ConversationRecord:
     # Earlier sessions' transcripts of a memory case, oldest first; `transcript` is the
     # final session's. None for every other case and for held-out results.
     earlier_transcripts: list[list[JudgeTurn]] | None = None
+    # Feature 14: whether a sent reply announced an action with no tool of its kind called
+    # earlier in the turn. None for memory cases and when the transcript was never read.
+    unkept_announcement: bool | None = None
 
 
 @dataclass(frozen=True)

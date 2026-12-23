@@ -132,6 +132,8 @@ def record_json(record: ConversationRecord) -> dict[str, Any]:
         "handoff_source": record.handoff_source,
         "handoff_cost_usd": record.handoff_cost_usd,
         "post_escalation_signal": record.post_escalation_signal,
+        # A boolean only, so it is safe to write for held-out cases too.
+        "unkept_announcement": record.unkept_announcement,
         "memory": None if record.memory is None else asdict(record.memory),
     }
 
