@@ -288,7 +288,6 @@ def test_every_trigger_has_a_fallback_stop_reason() -> None:
 
 def test_the_fake_store_accepts_exactly_the_stores_triggers() -> None:
     from backend.schemas.tickets import HandoffTrigger
-
     from tests.agent_fakes import HANDOFF_TRIGGERS
 
     assert set(get_args(HandoffTrigger)) == set(TRIGGERS) == HANDOFF_TRIGGERS
