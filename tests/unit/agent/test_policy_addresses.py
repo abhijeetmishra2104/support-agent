@@ -12,7 +12,7 @@ from typing import cast, get_args
 import pytest
 
 from agent.policy.addresses import check_address_change
-from agent.policy.decisions import Allowed, Denied, OrderNotFound
+from agent.policy.decisions import Allowed, Denied, MustEscalate, OrderNotFound
 from agent.policy.facts import OrderFacts, OrderStatus
 
 CUSTOMER = 1
@@ -118,3 +118,20 @@ def test_address_reasons_state_facts_not_instructions(status: OrderStatus) -> No
     reason = outcome.reason.lower()
     assert reason.strip()
     assert [phrase for phrase in INSTRUCTION_PHRASES if phrase in reason] == []
+
+
+# Feature 15, AC2: a MustEscalate from change_shipping_address would open a ticket in code,
+# as one from create_refund does. The address rules cannot return one: an address change
+# is allowed, denied, or the order is not found. This test documents that, so a rule that
+# starts returning MustEscalate is noticed and gets its own escalation tests.
+
+
+@pytest.mark.parametrize("status", [*ALL_STATUSES, *UNKNOWN_STATUSES])
+@pytest.mark.parametrize("customer_id", [CUSTOMER, OTHER_CUSTOMER])
+def test_an_address_change_never_must_escalate(status: str, customer_id: int) -> None:
+    outcome = check_address_change(
+        customer_id=CUSTOMER, order=order(cast(OrderStatus, status), customer_id=customer_id)
+    )
+
+    assert not isinstance(outcome, MustEscalate), outcome
+    assert isinstance(outcome, Allowed | Denied | OrderNotFound), outcome
