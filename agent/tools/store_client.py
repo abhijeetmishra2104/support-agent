@@ -14,9 +14,22 @@ Every call carries the agent's service token: the store refuses its data routes 
 it, so its writes can only come through here. The sign-in checks and the human console's
 ticket calls live here too; only the agent's own auth and console routes call them, never a
 tool the model can reach.
+
+A read (GET) whose connection broke or could not be made is sent once more, which opens a
+fresh connection: a kept-alive connection the store or the network closed between two calls
+fails at once on reuse. A write is never sent twice, since the first may have reached the
+store, and neither is a timeout (the store may be busy, and a second wait doubles the
+customer's) or an HTTP error answer.
+
+Every failed attempt, and every call slower than SLOW_STORE_CALL_MS, writes one log line:
+the method, the route with its ids replaced, the error's class and its underlying cause,
+whether a new connection was opened, the last connection step reached and the time taken.
+Never the host, the port, an id, a header, the token, a body or an exception's message.
 """
 
 import logging
+import re
+import time
 from typing import Any, Final, Literal
 
 import httpx2
@@ -38,6 +51,22 @@ from agent.tools.schemas import (
 # Postgres INTEGER upper bound: the store answers 422 above it, so it is rejected here first.
 MAX_DB_INT = 2_147_483_647
 STORE_TIMEOUT_SECONDS = 5.0
+# The failures a read is sent again after: the connection broke or could not be made. Not the
+# timeouts, which are a separate branch of httpx2's exceptions.
+_RETRIED_READ_ERRORS: Final = (
+    httpx2.ConnectError,
+    httpx2.RemoteProtocolError,
+    httpx2.ReadError,
+    httpx2.WriteError,
+)
+# A successful call at least this slow is logged, so a stalling store shows in the log
+# before calls start to time out.
+SLOW_STORE_CALL_MS: Final = 1_000
+# How far down an exception's chain of causes to look; a chain is a handful long.
+_MAX_CAUSE_DEPTH: Final = 10
+_ID_SEGMENT: Final = re.compile(r"/\d+(?=/|$)")
+# httpcore2's trace events for opening a connection.
+_CONNECT_EVENTS: Final = ("connection.connect_tcp.", "connection.connect_unix_socket.")
 # Every refund the agent writes is recorded as approved by the agent. It is set here, never
 # taken from tool arguments, so the model cannot pass a refund off as a human's.
 AGENT_APPROVER: Final = "agent"
@@ -296,7 +325,7 @@ class StoreClient:
         # Exception text is dropped (`from None`): it names hosts and ports, and the
         # handlers only need to know which case happened.
         try:
-            response = self._http.request(method, path, json=body, params=params)
+            response = self._request(method, path, body, params)
         except httpx2.HTTPError:
             raise StoreUnavailable("request failed") from None
         if response.status_code == expected_status:
@@ -306,12 +335,12 @@ class StoreClient:
             if credentials and code == _INVALID_CREDENTIALS:
                 raise _WrongCredentials()
             # Any other 401 is the store refusing the agent itself: a configuration fault,
-            # not something the user did. Logged without the token or the request body.
+            # not something the user did. Logged with the route only: no token, body or ids.
             logger.error(
                 "The store refused the agent's service token on %s %s; check that "
                 "STORE_SERVICE_TOKEN is the same for both.",
                 method,
-                path,
+                _route_template(path),
             )
         if response.status_code == 404 and code in _NOT_FOUND_CODES:
             raise StoreNotFound()
@@ -320,6 +349,140 @@ class StoreClient:
         # 422 included: our own validation should have caught it, so the store and the
         # agent disagree about the rules, and retrying the same request will not help.
         raise StoreUnavailable(f"status {response.status_code}")
+
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None, params: dict[str, str] | None
+    ) -> httpx2.Response:
+        """The store's response, sending a read once more after a broken connection (the
+        pool has dropped that connection, so the second attempt opens a fresh one). Each
+        failed attempt and each slow call is logged."""
+        attempts = 2 if method == "GET" else 1
+        attempt = 1
+        while True:
+            trace = _CallTrace()
+            try:
+                response = self._http.request(
+                    method, path, json=body, params=params, extensions={"trace": trace}
+                )
+            except httpx2.HTTPError as error:
+                retry = attempt < attempts and isinstance(error, _RETRIED_READ_ERRORS)
+                _log_failure(method, path, attempt, error, trace, retry=retry)
+                if not retry:
+                    raise
+                attempt += 1
+                continue
+            if trace.elapsed_ms() >= SLOW_STORE_CALL_MS:
+                _log_slow(method, path, attempt, trace)
+            return response
+
+
+class _CallTrace:
+    """httpcore2's "trace" extension for one attempt: records each event's name and when it
+    happened. The event's details are never read: they hold the host, the port and the
+    request's headers."""
+
+    def __init__(self) -> None:
+        self.started = time.monotonic()
+        self.events: list[tuple[str, float]] = []
+
+    def __call__(self, event: str, info: dict[str, Any]) -> None:
+        self.events.append((event, time.monotonic()))
+
+    def elapsed_ms(self) -> int:
+        return round((time.monotonic() - self.started) * 1000)
+
+    def new_connection(self) -> bool:
+        return any(name.startswith(_CONNECT_EVENTS) for name, _ in self.events)
+
+    def last_step(self) -> str:
+        return self.events[-1][0] if self.events else "none"
+
+    def connect_ms(self) -> str:
+        """From the start of opening a connection to the last connection step that
+        completed (TCP, or TLS after it); "none" when no connection was opened."""
+        opened = [at for name, at in self.events if name.startswith(_CONNECT_EVENTS)]
+        done = [
+            at
+            for name, at in self.events
+            if name.startswith("connection.") and name.endswith(".complete")
+        ]
+        if not opened or not done:
+            return "none"
+        return str(round((max(done) - min(opened)) * 1000))
+
+
+def _route_template(path: str) -> str:
+    """The route with every id replaced: "/customers/1/orders" is "/customers/{id}/orders"."""
+    return _ID_SEGMENT.sub("/{id}", path)
+
+
+def _log_failure(
+    method: str,
+    path: str,
+    attempt: int,
+    error: httpx2.HTTPError,
+    trace: _CallTrace,
+    *,
+    retry: bool,
+) -> None:
+    """One warning for a failed attempt, with class names and counts only."""
+    cause = _deepest_cause(error)
+    logger.warning(
+        "store call failed method=%s route=%s attempt=%d error=%s cause=%s errno=%s "
+        "new_connection=%s last_step=%s elapsed_ms=%d retry=%s",
+        method,
+        _route_template(path),
+        attempt,
+        type(error).__name__,
+        "none" if cause is None else type(cause).__name__,
+        _errno(error),
+        _flag(trace.new_connection()),
+        trace.last_step(),
+        trace.elapsed_ms(),
+        _flag(retry),
+    )
+
+
+def _log_slow(method: str, path: str, attempt: int, trace: _CallTrace) -> None:
+    logger.info(
+        "store call slow method=%s route=%s attempt=%d new_connection=%s connect_ms=%s "
+        "elapsed_ms=%d",
+        method,
+        _route_template(path),
+        attempt,
+        _flag(trace.new_connection()),
+        trace.connect_ms(),
+        trace.elapsed_ms(),
+    )
+
+
+def _causes(error: BaseException) -> list[BaseException]:
+    """The exceptions behind `error`, nearest first, following __cause__ and else
+    __context__ (httpx2 raises its own errors from httpcore2's, which wrap the OSError)."""
+    chain: list[BaseException] = []
+    current = error.__cause__ or error.__context__
+    while current is not None and len(chain) < _MAX_CAUSE_DEPTH and current not in chain:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _deepest_cause(error: BaseException) -> BaseException | None:
+    chain = _causes(error)
+    return chain[-1] if chain else None
+
+
+def _errno(error: BaseException) -> str:
+    """The operating system's error number behind `error`, if any: a number says what went
+    wrong (reset, refused, unreachable) without the message, which names the host."""
+    for cause in _causes(error):
+        if isinstance(cause, OSError) and isinstance(cause.errno, int):
+            return str(cause.errno)
+    return "none"
+
+
+def _flag(value: bool) -> str:
+    return "true" if value else "false"
 
 
 def _json(response: httpx2.Response) -> object:

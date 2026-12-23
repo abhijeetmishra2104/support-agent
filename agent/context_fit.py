@@ -16,14 +16,17 @@ A turn request is fitted two ways. The likely fit, sent first, keeps as much his
 the model will most likely accept: the estimate divided by the smallest overcount measured
 in calibration, with no room kept for the answer, within the context. The conservative fit,
 sent only after the model rejected the likely one, keeps the estimate plus room for the
-answer within the context. The loop's last resort is every earlier turn left out.
+answer within the context. The loop's last resorts are every earlier turn left out, and
+then every recalled memory note too.
 
 When a turn's request would not fit, the oldest whole turns of the conversation are left
 out of that request, and one fixed note takes their place. A turn is a customer message
-and everything up to the next one, so a tool call always goes with its result. The
-instructions, the tools, the context items and the current turn are never left out. Only
-the request changes: nothing saved is touched, and every rule the code enforces still reads
-the whole conversation.
+and everything up to the next one, so a tool call always goes with its result. When even
+every earlier turn left out is too large, the recalled memory notes give way next, the
+lowest-ranked first (only when the caller offers smaller memory blocks; see fit_turn). The
+instructions, the tools, any other context item and the current turn are never left out.
+Only the request changes: nothing saved is touched, and every rule the code enforces still
+reads the whole conversation.
 """
 
 import json
@@ -155,10 +158,12 @@ def split_turns(items: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 
 class TurnFit(NamedTuple):
-    """A fitted turn input and how many earlier turns it leaves out."""
+    """A fitted turn input, how many earlier turns it leaves out and how many of the
+    lowest-ranked memory notes."""
 
     items: list[dict[str, Any]]
     left_out: int
+    notes_left_out: int = 0
 
 
 def fit_turn_input(
@@ -170,6 +175,7 @@ def fit_turn_input(
     current: Sequence[dict[str, Any]],
     context_tokens: int,
     likely: bool = False,
+    fewer_notes: Sequence[Sequence[dict[str, Any]]] = (),
 ) -> list[dict[str, Any]]:
     """The input of a turn request; see fit_turn."""
     return fit_turn(
@@ -180,6 +186,7 @@ def fit_turn_input(
         current=current,
         context_tokens=context_tokens,
         likely=likely,
+        fewer_notes=fewer_notes,
     ).items
 
 
@@ -192,16 +199,22 @@ def fit_turn(
     current: Sequence[dict[str, Any]],
     context_tokens: int,
     likely: bool = False,
+    fewer_notes: Sequence[Sequence[dict[str, Any]]] = (),
 ) -> TurnFit:
     """The input of a turn request: the context items, the earlier turns and the current
-    turn, leaving out the fewest oldest earlier turns that make it fit. When anything is
+    turn, leaving out the fewest oldest earlier turns that make it fit. When any turn is
     left out, the note goes right after the context items. `likely` picks the likely fit,
     otherwise the conservative fit (see turn_fits).
 
-    If it does not fit with every earlier turn left out, it is sent that way anyway: that
-    is the request most likely to be accepted, and if the model rejects it the loop hands
-    off as for any model failure. The given items are returned as they are, never changed
-    or copied.
+    `fewer_notes` are smaller stand-ins for the context items, smallest last: entry i has
+    the i+1 lowest-ranked memory notes left out, and the last entry has none (no memory
+    block at all). Only when the request does not fit even with every earlier turn left
+    out is the first entry that fits used in place of the context items, or else the last.
+    Empty (the default), the context items are never left out.
+
+    If it still does not fit, it is sent the smallest way anyway: that is the request most
+    likely to be accepted, and if the model rejects it the loop hands off as for any model
+    failure. The given items are returned as they are, never changed or copied.
     """
     everything = [*context_items, *earlier, *current]
     if context_tokens == 0:
@@ -217,20 +230,30 @@ def fit_turn(
     before = fixed + sum(sizes)
     if turn_fits(before, context_tokens, rule):
         return TurnFit(everything, 0)
-    if not turns:
+    # The note stands in for earlier turns, so a first turn never carries it.
+    tail = [trimmed_note_item()] if turns else []
+    left_out, after = len(turns), before
+    if turns:
+        left_out, after = _fewest_to_leave_out(
+            fixed + estimate_item_tokens(tail[0]), sizes, context_tokens, rule
+        )
+    if turn_fits(after, context_tokens, rule) or not fewer_notes:
         log_fit(
             "turn",
-            left_out=0,
+            left_out=left_out,
             estimated_before=before,
-            estimated_after=before,
+            estimated_after=after,
             context_tokens=context_tokens,
-            fitted=False,
+            fitted=turn_fits(after, context_tokens, rule),
             rule=rule,
         )
-        return TurnFit(everything, 0)
-    note = trimmed_note_item()
-    left_out, after = _fewest_to_leave_out(
-        fixed + estimate_item_tokens(note), sizes, context_tokens, rule
+        kept = [item for turn in turns[left_out:] for item in turn]
+        return TurnFit([*context_items, *tail, *kept, *current], left_out)
+    notes_left_out, after = _fewest_notes_to_leave_out(
+        estimate_request_tokens(ModelRequest(instructions, [*tail, *current], [*tools])),
+        fewer_notes,
+        context_tokens,
+        rule,
     )
     log_fit(
         "turn",
@@ -240,9 +263,10 @@ def fit_turn(
         context_tokens=context_tokens,
         fitted=turn_fits(after, context_tokens, rule),
         rule=rule,
+        notes_left_out=notes_left_out,
     )
-    kept = [item for turn in turns[left_out:] for item in turn]
-    return TurnFit([*context_items, note, *kept, *current], left_out)
+    smaller = fewer_notes[notes_left_out - 1]
+    return TurnFit([*smaller, *tail, *current], left_out, notes_left_out)
 
 
 def turn_fits(estimated: int, context_tokens: int, rule: FitRule) -> bool:
@@ -256,12 +280,15 @@ def turn_fits(estimated: int, context_tokens: int, rule: FitRule) -> bool:
 
 
 def without_earlier_turns(
-    context_items: Sequence[dict[str, Any]], current: Sequence[dict[str, Any]]
+    context_items: Sequence[dict[str, Any]],
+    current: Sequence[dict[str, Any]],
+    *,
+    had_earlier: bool = True,
 ) -> list[dict[str, Any]]:
-    """The smallest input a turn request can have: every earlier turn left out and the note
-    in their place. The loop's last retry when the model rejects a request that kept an
-    earlier turn, in case even the conservative fit was too large for the context."""
-    return [*context_items, trimmed_note_item(), *current]
+    """A turn input with every earlier turn left out and, when there were any
+    (`had_earlier`), the note in their place. The loop retries with it when the model
+    rejects a request, in case even the conservative fit was too large for the context."""
+    return [*context_items, *([trimmed_note_item()] if had_earlier else []), *current]
 
 
 def _fewest_to_leave_out(
@@ -276,6 +303,19 @@ def _fewest_to_leave_out(
     return left_out, base + remaining
 
 
+def _fewest_notes_to_leave_out(
+    base: int, fewer_notes: Sequence[Sequence[dict[str, Any]]], context_tokens: int, rule: FitRule
+) -> tuple[int, int]:
+    """How many notes to leave out (at least one) so that `base` plus that entry of
+    `fewer_notes` fits by `rule`, all of them if none does; and the resulting size."""
+    after = base
+    for notes_left_out, items in enumerate(fewer_notes, start=1):
+        after = base + sum(estimate_item_tokens(item) for item in items)
+        if turn_fits(after, context_tokens, rule):
+            return notes_left_out, after
+    return len(fewer_notes), after
+
+
 def log_fit(
     purpose: FitPurpose,
     *,
@@ -285,15 +325,17 @@ def log_fit(
     context_tokens: int,
     fitted: bool,
     rule: FitRule = "conservative",
+    notes_left_out: int = 0,
 ) -> None:
     """One line for a request that was trimmed or still does not fit. Counts only, never
     any text of the request: `left_out` is turns for a turn request, steps for a handoff
-    summary; `rule` is which fit (a handoff summary always uses the conservative one). A
-    warning when it does not fit, since the model will probably reject it."""
+    summary; `notes_left_out` how many memory notes were left out; `rule` is which fit (a
+    handoff summary always uses the conservative one). A warning when it does not fit,
+    since the model will probably reject it."""
     logger.log(
         logging.INFO if fitted else logging.WARNING,
         "context fit purpose=%s rule=%s left_out=%d estimated_before=%d estimated_after=%d "
-        "context_tokens=%d fits=%s",
+        "context_tokens=%d fits=%s notes_left_out=%d",
         purpose,
         rule,
         left_out,
@@ -301,27 +343,37 @@ def log_fit(
         estimated_after,
         context_tokens,
         fitted,
+        notes_left_out,
     )
 
 
-RetryKind = Literal["conservative", "no_earlier_turns"]
+RetryKind = Literal["conservative", "no_earlier_turns", "no_notes"]
 
 
 def log_retry(
-    *, attempt: int, kind: RetryKind, left_out: int, estimated: int, context_tokens: int
+    *,
+    attempt: int,
+    kind: RetryKind,
+    left_out: int,
+    estimated: int,
+    context_tokens: int,
+    notes_left_out: int = 0,
 ) -> None:
     """One line for a rejected turn request sent again smaller. Counts only, like log_fit:
-    `attempt` is the request's number within the round (2 or 3; 2 when the conservative fit
-    was skipped), `kind` whether it is the conservative fit or every earlier turn left out,
-    `left_out` how many earlier turns it leaves out and `estimated` its estimate."""
+    `attempt` is the request's number within the round (2 to 4; lower when a retry was
+    skipped as already sent), `kind` which retry it is (the conservative fit, every earlier
+    turn left out, or every earlier turn and every note left out), `left_out` how many
+    earlier turns it leaves out, `notes_left_out` how many notes and `estimated` its
+    estimate."""
     logger.warning(
         "context fit retry purpose=turn attempt=%d kind=%s left_out=%d estimated=%d "
-        "context_tokens=%d",
+        "context_tokens=%d notes_left_out=%d",
         attempt,
         kind,
         left_out,
         estimated,
         context_tokens,
+        notes_left_out,
     )
 
 

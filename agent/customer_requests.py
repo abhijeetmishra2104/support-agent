@@ -1,19 +1,21 @@
-"""Two facts read from the customer's own words: a request for a person, and a request for
-a refund above the agent's limit.
+"""Facts read from the customer's own words: a request for a person, a request for a refund
+above the agent's limit, a request for a full refund, and the order numbers a message names.
 
 Both are a fixed, tested phrase list rather than a model, so every phrasing that counts can
 be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
 never grants anything, so a false positive costs at most a ticket. A missed phrasing leaves
 things as they were before: the model can still escalate on its own.
 
-A request counts only in a sentence that is not negated, conditional or about later, and an
-amount counts only when it is tied to refund wording in the same sentence. A price, or an
-earlier refund, is not a request.
+A request counts only when it is not negated, conditional or put off in its own words, and
+an amount counts only when it is tied to refund wording in the same sentence. A price, or an
+earlier refund, is not a request. An order number counts only when tied to the word "order":
+an amount, a date or a bare number is never an order.
 
 Standard library and the policy limits only, so the module stays small and easy to test.
 """
 
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
 from typing import Final
 
@@ -49,6 +51,76 @@ def _clause_after(sentence: str, position: int) -> str:
 
 def _negated(sentence: str, position: int) -> bool:
     return _NEGATION.search(_clause_before(sentence, position)) is not None
+
+
+# A refund request put off: "I might ask for a full refund later", "Eventually I'll want a
+# $250 refund", "a full refund on order 1002 at some point". Only a put-off word in the
+# request's own words counts: right after its wording (an order and "maybe" may come
+# between), or before it in the same stretch of its clause. Words that tell the story put
+# nothing off: "two weeks later it broke", "it arrived a week later", "now rather than
+# later", "because it eventually broke". "No later than Friday" sets a deadline instead.
+_PUT_OFF_WORD: Final = (
+    r"(?:later|at\s+some\s+point|eventually|in\s+the\s+future|next\s+time|some\s*day)\b"
+    r"(?!\s+than\b)"
+)
+# The order a request is about, right after its wording: "on order 1002", "for my order".
+_ON_ORDER: Final = r"(?:\s+(?:on|for)\s+(?:(?:my|the|this|that)\s+)?(?:order\s+)?#?\w+)?"
+_PUT_OFF_AFTER: Final = re.compile(
+    rf"{_ON_ORDER}\s+(?:(?:maybe|perhaps|probably|possibly)\s+)?{_PUT_OFF_WORD}"
+)
+# A put-off word before the request. A length of time or "than" just before "later" makes it
+# part of the story; the `story` group marks those so they can be skipped.
+_PUT_OFF_BEFORE: Final = re.compile(
+    rf"(?P<story>\b(?:than|(?:minute|hour|day|week|month|year)s?)\s+)?\b{_PUT_OFF_WORD}"
+)
+# Where a stretch of a clause starts: after a clause break or a conjunction. "It eventually
+# broke and I want a full refund" puts nothing off: "eventually" belongs to the story.
+_STRETCH_BREAK: Final = re.compile(
+    r"[;:\u2014\u2013]|,(?!\d)|\b(?:and|but|so|because|since|as|though|although|while)\b"
+)
+# A refund request turned down right after its wording: "a full refund is not what I want",
+# "a $250 refund isn't what I'm after". Only right after it (an order may come between), so
+# "I want a full refund because the lamp is not what I ordered" and "I want a full refund,
+# not a replacement" still ask for one.
+_REFUSED_AFTER: Final = re.compile(
+    rf"{_ON_ORDER}\s+(?:(?:is|was|would\s+be)\s+not|isn't|wasn't|wouldn't\s+be)\s+"
+    r"(?:really\s+|exactly\s+)?(?:what|necessary|needed)\b"
+)
+# "Full refund or not, I need order 1002 by Friday" sets the refund aside, but only when the
+# wording opens the sentence: "Can I get a full refund or not?" still asks for one.
+_OR_NOT_AFTER: Final = re.compile(rf"{_ON_ORDER}\s+or\s+not\b")
+_OPENING_ARTICLE: Final = re.compile(r"(?:(?:a|an|the)\s+)?")
+
+
+class _PutOffWords:
+    """Where one sentence's put-off words and stretch breaks fall, read once, so checking
+    each of the hundreds of requests a long sentence may hold takes two lookups, not a
+    re-reading of the sentence."""
+
+    def __init__(self, sentence: str) -> None:
+        self._words = [
+            m.start() for m in _PUT_OFF_BEFORE.finditer(sentence) if not m.group("story")
+        ]
+        self._stretch_starts = [m.end() for m in _STRETCH_BREAK.finditer(sentence)]
+
+    def before(self, position: int) -> bool:
+        """Whether a put-off word comes before `position` in its stretch."""
+        stretch = bisect_right(self._stretch_starts, position)
+        start = self._stretch_starts[stretch - 1] if stretch else 0
+        first = bisect_left(self._words, start)
+        return first < len(self._words) and self._words[first] < position
+
+
+def _put_off_or_refused(sentence: str, match: re.Match[str], put_off: _PutOffWords) -> bool:
+    """Whether the matched request is put off or turned down. Read from the sentence at the
+    match, not from a copy of the clause, so each check reads only a few words."""
+    after = match.end()
+    if _PUT_OFF_AFTER.match(sentence, after) or _REFUSED_AFTER.match(sentence, after):
+        return True
+    opens_sentence = _OPENING_ARTICLE.fullmatch(sentence, 0, match.start()) is not None
+    if opens_sentence and _OR_NOT_AFTER.match(sentence, after):
+        return True
+    return put_off.before(match.start())
 
 
 # A request for a person
@@ -201,9 +273,10 @@ def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
     smallest = min(_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence))
     # A smaller amount is the part asked for only when that part is itself within the limit.
     smaller_part = smallest <= limit_cents
+    put_off = _PutOffWords(sentence)
     return any(
         not _is_a_price(sentence, m, part_asked=part_words or (smaller_part and smallest < cents))
-        and _request_counts(sentence, m)
+        and _request_counts(sentence, m, put_off)
         for m, cents in above
     )
 
@@ -233,9 +306,11 @@ def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> boo
     return part_asked and _WHOLE.search(match.group()) is None
 
 
-def _request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not negated, and not a description of a refund that was already made."""
-    if _negated(sentence, match.start()):
+def _request_counts(sentence: str, match: re.Match[str], put_off: _PutOffWords) -> bool:
+    """Not negated, put off or turned down, and not a description of a refund that was
+    already made."""
+    # The put-off check first: it reads a few words, the negation check the whole clause.
+    if _put_off_or_refused(sentence, match, put_off) or _negated(sentence, match.start()):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
         return False
@@ -253,6 +328,128 @@ def _amount_cents(amount: str) -> int:
     dollars = int(found.group(1).replace(",", ""))
     cents = int((found.group(2) or "0").ljust(2, "0"))
     return dollars * 100 + cents
+
+
+# A request for a full refund, in words that name no amount
+
+_FULL_REFUND: Final = re.compile(
+    # "a full refund", but not "full refunds", "the full refund policy" or "window"
+    r"\bfull\s+refund\b(?!\s+(?:limit|policy|policies|window|rule|cap)s?\b)"
+    # "fully refund order 1002", "my order fully refunded"
+    r"|\bfully\s+refund(?:ed)?\b"
+    # "refund the order in full", "refund me in full": a few words apart at most, so a long
+    # run of "refund" is read in linear time
+    r"|\brefund\s+(?:\S+\s+){0,4}?in\s+full\b"
+    # "refund me the full amount", "refund my entire order"
+    r"|\brefund\s+(?:me\s+)?(?:the|my)\s+(?:full|whole|entire|total)\s+"
+    r"(?:amount|price|cost|order|purchase)\b"
+)
+# "Order 1002 was fully refunded", "it's been refunded in full", "thanks for the full
+# refund": a description of a refund, not a request for one.
+_PASSIVE_BEFORE: Final = re.compile(
+    r"\b(?:was|were|been|is|are|got)\s+$|\bthank(?:s|\s+you)\s+for\b"
+)
+# An amount tied to the full refund wording names what is asked for: "a full refund of
+# $40", "the full amount of $40", "a $40 full refund", "refund the $40 in full". Any other
+# amount in the sentence ("including the $9.99 shipping", "the cable alone was $40") is a
+# detail of the story. One pattern each because each names its amount group.
+_TIED_AMOUNTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\b(?:full\s+refund|(?:full|whole|entire|total)\s+amount)\s+of\s+(?:about\s+)?{_AMOUNT}",
+        rf"{_AMOUNT}\s+full\s+refund\b",
+        rf"\brefund\s+(?:\S+\s+){{0,4}}?{_AMOUNT}\s+in\s+full\b",
+    )
+)
+
+
+def asks_for_full_refund(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
+    """Whether the message asks for the whole of an order back ("I want a full refund"),
+    under the same rules as the other requests: not negated in its clause, not under a
+    condition earlier in the sentence, not a refund already made, and in a question only
+    when it asks for something ("Could I get a full refund?"). A sentence that ties an
+    amount to the wording ("the full amount of $40") names what it asks for: when every
+    amount in it is within `limit_cents`, it asks for no more than the limit, whatever the
+    order cost. Amounts not tied to the wording never cancel the request."""
+    return any(_sentence_asks_for_full_refund(s, limit_cents) for s in _sentences(text))
+
+
+def _sentence_asks_for_full_refund(sentence: str, limit_cents: int) -> bool:
+    if sentence.endswith("?") and not _ASKING_QUESTION.match(sentence):
+        return False
+    requests = list(_FULL_REFUND.finditer(sentence))
+    if not requests:
+        return False
+    put_off = _PutOffWords(sentence)
+    if not any(_full_request_counts(sentence, m, put_off) for m in requests):
+        return False
+    if not any(pattern.search(sentence) for pattern in _TIED_AMOUNTS):
+        return True
+    # The tied amount may be one of several ("$40 for the cable and $150 for the
+    # headphones"): the request is within the limit only when all of them are.
+    amounts = [_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence)]
+    return max(amounts) > limit_cents
+
+
+def _full_request_counts(sentence: str, match: re.Match[str], put_off: _PutOffWords) -> bool:
+    """Not conditional, negated, put off or turned down, and not a refund already made ("I
+    already got a full refund", "a full refund was issued", "order 1002 was fully
+    refunded")."""
+    # The put-off check first: it reads a few words, the others the sentence before.
+    if _put_off_or_refused(sentence, match, put_off):
+        return False
+    if not _request_stands(sentence, match.start()):
+        return False
+    before = _clause_before(sentence, match.start())
+    if _EARLIER_BEFORE.search(before) or _PASSIVE_BEFORE.search(before):
+        return False
+    return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
+
+
+# The sentences that ask for a refund only a person may approve
+
+
+def refund_request_sentences(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> list[str]:
+    """The message's sentences that ask for a refund above `limit_cents` or for a full
+    refund, lower-cased, so the order such a request is about can be read from them."""
+    return [
+        sentence
+        for sentence in _sentences(text)
+        if _sentence_asks_for_refund_above(sentence, limit_cents)
+        or _sentence_asks_for_full_refund(sentence, limit_cents)
+    ]
+
+
+# The order numbers a message names
+
+# A number followed by a unit of time is when, not which: "my order 3 weeks ago", "my
+# order 2 days late". Only the unit decides: "order 1002 earlier this week" and "order 1002
+# late again" name the order.
+_DURATION: Final = r"\s*(?:minute|min|hour|hr|day|week|wk|month|year|yr)s?\b"
+_ORDER_ID: Final = rf"\d{{1,9}}(?!\d|\.\d|{_DURATION})"
+# "order 1002", "order #1002", "order # 1002", "order number 1002", "order no. 1002", and
+# lists after it: "orders 1002, 1003 and 1004". At most nine digits, and never part of a
+# longer number or of an amount ("order 12.50"), so int() always reads a short number. No
+# two runs of spaces can share the same spaces, so a long run with no number after it is
+# read in linear time.
+_NAMED_ORDERS: Final = re.compile(
+    rf"\borders?\s+(?:(?:number|no\.?)\s*)?(?:#\s*)?(?P<first>{_ORDER_ID})"
+    rf"(?P<more>(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or|&)\s+)#?{_ORDER_ID})*)",
+    re.IGNORECASE,
+)
+_DIGIT_RUN: Final = re.compile(r"\d+")
+
+
+def named_order_ids(text: str) -> list[int]:
+    """The distinct order numbers the message names, in order of appearance. Only numbers
+    tied to the word "order" count, and only from 1 up."""
+    found: list[int] = []
+    for match in _NAMED_ORDERS.finditer(text):
+        numbers = [match.group("first"), *_DIGIT_RUN.findall(match.group("more"))]
+        for number in map(int, numbers):
+            if number >= 1 and number not in found:
+                found.append(number)
+    return found
 
 
 # The customer's own messages
