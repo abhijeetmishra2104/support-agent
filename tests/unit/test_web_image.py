@@ -553,10 +553,19 @@ def test_hashed_assets_are_cached_for_a_year_and_immutable() -> None:
     cache = _headers(_location("/assets/")).get("cache-control")
 
     assert cache is not None, "/assets/ sets no Cache-Control"
-    assert cache[-1] == "always"
     max_age = re.search(r"max-age=(\d+)", cache[0])
     assert max_age is not None and int(max_age.group(1)) >= ONE_YEAR_SECONDS
     assert "immutable" in cache[0]
+
+
+def test_a_missing_assets_404_is_not_cached_as_immutable() -> None:
+    # Without `always`, nginx adds the header only to successful and redirect answers, so
+    # a 404 for an asset that is not there yet (a deploy in progress) is not cached for a
+    # year. The security headers keep `always`.
+    cache = _headers(_location("/assets/")).get("cache-control")
+
+    assert cache is not None, "/assets/ sets no Cache-Control"
+    assert "always" not in cache, cache
 
 
 @pytest.mark.parametrize("match", ["= /index.html", "/"])
