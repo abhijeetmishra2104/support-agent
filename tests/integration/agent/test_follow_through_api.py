@@ -6,7 +6,8 @@ The customer only ever sees the final reply: the API response, the stream, the t
 route, the stored messages and the next turn's request hold neither the held-back reply nor
 the follow-up instruction. The follow-up reaches the model only at the end of the extra
 request's instructions, never in any request's input. The extra call is counted in the
-conversation's usage.
+conversation's usage. When the extra call answers with empty text, the held-back reply is
+the one sent and saved, as the turn's reply; the follow-up is still never saved.
 """
 
 from collections.abc import Iterator
@@ -210,4 +211,78 @@ def test_both_turn_calls_are_stored(
     assert [tuple(row) for row in rows] == [
         (FAKE_MODEL, "turn", "ok", 1200, 30),
         (FAKE_MODEL, "turn", "ok", 1300, 40),
+    ]
+
+
+# An empty extra reply: the held-back reply is sent and saved as the turn's reply
+
+
+def _script_empty_follow_up(model: ScriptedModel) -> None:
+    model.extend([text_reply(DRAFT), text_reply(""), text_reply("never reached")])
+
+
+def test_empty_extra_reply_returns_the_held_back_reply(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    _script_empty_follow_up(scripted_model)
+    conversation_id = _start(agent_client)
+
+    body = _send(agent_client, conversation_id, QUESTION).json()
+
+    assert body == {"reply": DRAFT, "outcome": "answered", "tool_calls": [], "memories": []}
+    assert len(scripted_model.requests) == 2
+    assert not any(follow_through_prompt() in s for s in _strings(body))
+
+
+def test_empty_extra_reply_streams_the_held_back_reply(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    _script_empty_follow_up(scripted_model)
+    conversation_id = _start(agent_client)
+
+    response = _send(agent_client, conversation_id, QUESTION, stream=True)
+
+    events = parse_sse(response.text)
+    assert events, response.text
+    assert events[-1] == ("reply", {"text": DRAFT, "outcome": "answered"})
+    assert follow_through_prompt() not in response.text
+
+
+def test_empty_extra_reply_stores_the_held_back_reply_as_the_assistant_message(
+    agent_client: TestClient, scripted_model: ScriptedModel, agent_migrated_engine: Engine
+) -> None:
+    _script_empty_follow_up(scripted_model)
+    conversation_id = _start(agent_client)
+    _send(agent_client, conversation_id, QUESTION)
+
+    with agent_migrated_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT kind, item FROM messages WHERE conversation_id = :id ORDER BY id"),
+            {"id": conversation_id},
+        ).all()
+        tickets = connection.execute(
+            text("SELECT count(*) FROM conversation_tickets WHERE conversation_id = :id"),
+            {"id": conversation_id},
+        ).scalar_one()
+
+    assert [row.kind for row in rows] == ["user", "assistant"]
+    assert any(DRAFT in s for s in _strings(rows[1].item))
+    assert not any(follow_through_prompt() in s for s in _strings([row.item for row in rows]))
+    assert tickets == 0
+
+
+def test_empty_extra_reply_shows_the_held_back_reply_in_the_transcript(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    _script_empty_follow_up(scripted_model)
+    conversation_id = _start(agent_client)
+    _send(agent_client, conversation_id, QUESTION)
+
+    response = agent_client.get(f"/conversations/{conversation_id}")
+
+    assert response.status_code == 200, response.text
+    messages = response.json()["messages"]
+    assert [(m["kind"], m["text"]) for m in messages] == [
+        ("user", QUESTION),
+        ("assistant", DRAFT),
     ]

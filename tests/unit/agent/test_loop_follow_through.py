@@ -9,7 +9,10 @@ turn and never in the turn's last round.
 
 The follow-up is never an input item, so nothing in the input (where customer text lives)
 can pass for it. The held-back reply and the follow-up exist only in that one request:
-nothing of them is yielded, recorded, or sent in any later request.
+nothing of them is yielded, recorded, or sent in any later request. The one exception is
+an extra call that answers with empty text and no tool calls: then the held-back reply is
+sent and recorded as the turn's reply, exactly as if no check had run. The follow-up is
+never recorded, in that case either.
 """
 
 import json
@@ -670,13 +673,136 @@ def test_held_back_reply_reaches_no_ticket_when_the_extra_call_fails() -> None:
     assert ESCALATE_DRAFT not in harness.recorded_text()
 
 
-def test_empty_extra_reply_gives_the_failure_message() -> None:
+def test_held_back_reply_reaches_no_ticket_when_the_extra_call_fails_after_retries() -> None:
+    harness = Harness(text_reply(ESCALATE_DRAFT), transient(), transient(), transient())
+
+    events = harness.run()
+
+    assert events == [ReplyEvent(HANDED_OFF_MESSAGE, "model_failure")]
+    assert [r.trigger for r in harness.escalator.requests] == ["model_failure"]
+    assert ESCALATE_DRAFT not in json.dumps(harness.escalator.pendings)
+    assert ESCALATE_DRAFT not in repr(harness.escalator.requests)
+
+
+# An empty extra reply: the held-back reply is sent instead (changed after the first full
+# run, where 24 conversations got the failure message this way)
+
+EMPTY_TEXTS = pytest.mark.parametrize("empty", ["", "  \n\t "], ids=["empty", "whitespace"])
+
+
+@EMPTY_TEXTS
+def test_empty_extra_reply_sends_the_held_back_reply(empty: str) -> None:
+    harness = Harness(text_reply(LOOKUP_DRAFT), text_reply(empty), text_reply("never reached"))
+
+    events = harness.run()
+
+    assert events == [ReplyEvent(LOOKUP_DRAFT, "answered")]
+    assert harness.calls() == 2
+    assert harness.model.remaining == 1
+
+
+@EMPTY_TEXTS
+def test_empty_extra_reply_records_the_held_back_reply_as_the_turns_reply(empty: str) -> None:
+    draft = text_reply(LOOKUP_DRAFT)
+    harness = Harness(draft, text_reply(empty))
+
+    harness.run()
+
+    assert harness.recorder.items == [
+        user_item(QUESTION),
+        *classify_output_items(draft.output_items),
+    ]
+    assert follow_through_prompt() not in harness.recorded_text()
+    assert FAILURE_MESSAGE not in harness.recorded_text()
+
+
+@EMPTY_TEXTS
+def test_empty_extra_reply_after_an_escalation_announcement_opens_no_ticket(empty: str) -> None:
+    harness = Harness(text_reply(ESCALATE_DRAFT), text_reply(empty))
+
+    events = harness.run("I want to talk to a person.")
+
+    assert events == [ReplyEvent(ESCALATE_DRAFT, "answered")]
+    assert harness.escalator.requests == []
+    assert harness.escalator.pendings == []
+
+
+def test_empty_extra_reply_writes_nothing_to_the_store() -> None:
+    harness = Harness(text_reply(REFUND_DRAFT), text_reply(""))
+
+    events = harness.run("Please refund $10 on order 1001, it arrived damaged.")
+
+    assert events == [ReplyEvent(REFUND_DRAFT, "answered")]
+    assert harness.store.writes == []
+
+
+def test_empty_extra_reply_logs_both_calls_as_ok_turn_calls() -> None:
     harness = Harness(text_reply(LOOKUP_DRAFT), text_reply(""))
+
+    harness.run()
+
+    assert [c.status for c in harness.recorder.model_calls] == ["ok", "ok"]
+    assert harness.recorder.purposes == ["turn", "turn"]
+
+
+def test_empty_extra_reply_after_a_tool_round_records_both() -> None:
+    lookup = tool_request(("list_orders", {}), call_ids=["c1"])
+    draft = text_reply(ESCALATE_DRAFT)
+    harness = Harness(lookup, draft, text_reply(""))
+
+    events = harness.run()
+
+    assert _reply(events) == ReplyEvent(ESCALATE_DRAFT, "answered")
+    assert harness.calls() == 3
+    batch_kinds = [[item.kind for item in batch] for batch in harness.recorder.batches]
+    assert batch_kinds == [["user"], ["tool_call", "tool_result"], ["assistant"]]
+    assert harness.recorder.items[-len(draft.output_items) :] == classify_output_items(
+        draft.output_items
+    )
+
+
+def test_next_turn_sees_the_held_back_reply_as_an_ordinary_assistant_message() -> None:
+    draft = text_reply(LOOKUP_DRAFT)
+    harness = Harness(draft, text_reply(""), text_reply("You're welcome."))
+    harness.run()
+
+    harness.run("Thanks!", history=harness.history())
+
+    next_request = harness.model.requests[-1]
+    assert next_request.input == [
+        {"role": "user", "content": QUESTION},
+        *draft.output_items,
+        {"role": "user", "content": "Thanks!"},
+    ]
+    assert next_request.instructions == INSTRUCTIONS
+    assert not _input_holds_follow_up(next_request)
+
+
+@EMPTY_TEXTS
+def test_empty_reply_on_a_normal_call_still_gives_the_failure_message(empty: str) -> None:
+    harness = Harness(text_reply(empty), text_reply("never reached"))
 
     events = harness.run()
 
     assert events == [ReplyEvent(FAILURE_MESSAGE, "model_failure")]
+    assert harness.calls() == 1
     assert harness.recorder.items == [user_item(QUESTION), assistant_item(FAILURE_MESSAGE)]
+
+
+def test_empty_reply_on_a_normal_call_after_the_extra_round_gives_the_failure_message() -> None:
+    # The call after the extra round ran a tool is a normal call: its empty reply is a
+    # failure, and the reply held back two calls earlier is not brought back.
+    harness = Harness(
+        text_reply(LOOKUP_DRAFT),
+        tool_request(("get_order", {"order_id": 1001}), call_ids=["c1"]),
+        text_reply(""),
+    )
+
+    events = harness.run()
+
+    assert _reply(events) == ReplyEvent(FAILURE_MESSAGE, "model_failure")
+    assert harness.calls() == 3
+    assert LOOKUP_DRAFT not in harness.recorded_text()
 
 
 # The follow-up is fixed: no customer, order or memory text can reach it
