@@ -14,8 +14,11 @@ split that request.
 
 When this turn's customer message clearly asks for a person and the turn ends in a reply
 without any escalation, the loop opens a ticket before replying, and the reply is the
-handed-off message rather than the model's text. Customer text only ever decides whether to
-escalate; every ticket the loop opens has its trigger's code as the reason.
+handed-off message rather than the model's text. The same happens when the message asks for
+a refund above the agent's limit (or a full refund) on an order of the customer's with more
+than the limit left, and the model answered without ever calling create_refund, so the
+refund policy never ran (agent/unattempted_refunds.py). Customer text only ever decides
+whether to escalate; every ticket the loop opens has its trigger's code as the reason.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
@@ -88,6 +91,7 @@ from agent.tools.base import (
     ToolContext,
     ToolResult,
 )
+from agent.unattempted_refunds import unattempted_refund_order
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +239,17 @@ def run_turn(
                 followed_up = True
                 draft = response
                 continue
-            yield _final_reply(recorder, tool_context, wants_human, response, held_back)
+            yield _final_reply(
+                recorder,
+                tool_context,
+                wants_human,
+                response,
+                held_back,
+                # Called only now, so it reads every call of the turn.
+                unattempted_order=lambda: unattempted_refund_order(
+                    user_text=user_text, turn_items=current, called=called, context=tool_context
+                ),
+            )
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -448,11 +462,21 @@ def _final_reply(
     wants_human: bool,
     response: ModelResponse,
     held_back: ModelResponse | None,
+    *,
+    unattempted_order: Callable[[], int | None] = lambda: None,
 ) -> ReplyEvent:
-    """The turn's reply when the model answered in text. A customer who asked for a person
-    gets one: the model often offered help instead. Checked on the final reply only, after
-    any held-back draft, so the ticket shows everything the turn did. If a ticket is already
-    open or opening one fails, the model's own reply goes out as before."""
+    """The turn's reply when the model answered in text. A refund only a person may approve
+    that the model never tried goes to a person (`unattempted_order` gives its order, or
+    None), and so does a customer who asked for a person: the model often offered help
+    instead. The refund first, so the one ticket names the order. Checked on the final reply
+    only, after any held-back draft, so the ticket shows everything the turn did. If a
+    ticket is already open or opening one fails, the model's own reply goes out as before."""
+    order_id = unattempted_order()
+    if (
+        order_id is not None
+        and _escalate_unless_open(context, "policy_requires_escalation", order_id) == "escalated"
+    ):
+        return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
     if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
         return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
     if not response.text.strip():
