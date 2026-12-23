@@ -203,6 +203,39 @@ def test_a_small_amount_in_another_sentence_does_not_cancel_the_request() -> Non
     assert asks_for_full_refund(text) is True
 
 
+# Only an amount tied to the wording exempts a full refund (second re-review fix: Q1)
+#
+# "Full refund of $X", "full amount of $X" and "refund ... $X in full" name what is asked
+# for. Any other amount in the sentence (the shipping, what one item cost) is a detail of
+# the story: the customer still asks for the whole order back.
+
+FULL_REFUNDS_WITH_AN_UNTIED_AMOUNT = [
+    "I want a full refund on order 1002 including the $9.99 shipping.",
+    "I want a full refund on order 1002 although I paid $40 for shipping.",
+    "I paid $40 extra for express shipping and I want a full refund on order 1002.",
+    "I want a full refund, the cable alone was $40.",
+    "I want a full refund on order 1002; I paid $40 for express shipping.",
+]
+
+
+@pytest.mark.parametrize("text", FULL_REFUNDS_WITH_AN_UNTIED_AMOUNT)
+def test_a_small_amount_not_tied_to_the_wording_does_not_cancel_the_request(text: str) -> None:
+    assert asks_for_full_refund(text) is True
+
+
+# An impatient question still asks (second re-review fix: Q5)
+
+
+def test_asking_for_a_full_refund_or_not_counts() -> None:
+    assert asks_for_full_refund("Can I get a full refund or not?") is True
+
+
+def test_full_refund_or_not_before_another_request_still_does_not_count() -> None:
+    text = "Full refund or not, I need order 1002 delivered by Friday."
+
+    assert asks_for_full_refund(text) is False
+
+
 def test_a_long_message_without_the_wording_is_read_quickly() -> None:
     # The wording "refund ... in full" spans words: a long run of "refund" with no "in full"
     # must stay linear. The bound is far above a linear reading and far below a quadratic
