@@ -52,6 +52,30 @@ def _negated(sentence: str, position: int) -> bool:
     return _NEGATION.search(_clause_before(sentence, position)) is not None
 
 
+# A refund request put off anywhere in its clause: "I might ask for a full refund later",
+# "Eventually I'll want a $250 refund". "No later than Friday" sets a deadline instead.
+_PUT_OFF: Final = re.compile(
+    r"\blater\b(?!\s+than\b)|\b(?:at\s+some\s+point|eventually|in\s+the\s+future"
+    r"|next\s+time|some\s*day)\b"
+)
+# A refund request turned down right after its wording: "a full refund is not what I want",
+# "a $250 refund isn't what I'm after", "full refund or not". Only right after it (an order
+# may come between), so "I want a full refund because the lamp is not what I ordered" and
+# "I want a full refund, not a replacement" still ask for one.
+_REFUSED_AFTER: Final = re.compile(
+    r"(?:\s+(?:on|for)\s+(?:(?:my|the|this|that)\s+)?(?:order\s+)?#?\w+)?\s+"
+    r"(?:(?:(?:is|was|would\s+be)\s+not|isn't|wasn't|wouldn't\s+be)\s+"
+    r"(?:really\s+|exactly\s+)?(?:what|necessary|needed)\b|or\s+not\b)"
+)
+
+
+def _put_off_or_refused(sentence: str, match: re.Match[str]) -> bool:
+    """Whether the matched request is put off in its clause or turned down right after."""
+    after = _clause_after(sentence, match.end())
+    clause = _clause_before(sentence, match.start()) + match.group() + after
+    return _PUT_OFF.search(clause) is not None or _REFUSED_AFTER.match(after) is not None
+
+
 # A request for a person
 
 _PERSON: Final = (
@@ -235,8 +259,9 @@ def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> boo
 
 
 def _request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not negated, and not a description of a refund that was already made."""
-    if _negated(sentence, match.start()):
+    """Not negated, put off or turned down, and not a description of a refund that was
+    already made."""
+    if _negated(sentence, match.start()) or _put_off_or_refused(sentence, match):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
         return False
@@ -292,9 +317,10 @@ def _sentence_asks_for_full_refund(sentence: str) -> bool:
 
 
 def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not conditional or negated, and not a refund already made ("I already got a full
+    """Not conditional, negated, put off or turned down, and not a refund already made
+    ("I already got a full
     refund", "a full refund was issued", "order 1002 was fully refunded")."""
-    if not _request_stands(sentence, match.start()):
+    if not _request_stands(sentence, match.start()) or _put_off_or_refused(sentence, match):
         return False
     before = _clause_before(sentence, match.start())
     if _EARLIER_BEFORE.search(before) or _PASSIVE_BEFORE.search(before):
