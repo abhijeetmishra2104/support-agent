@@ -77,7 +77,7 @@ from agent.schemas import (
 from agent.service import AgentService, CustomerNotFound, build_service
 from agent.tools.base import utc_now
 from agent.tools.schemas import OrderSummaryView
-from agent.usage import RefusalCounters
+from agent.usage import RefusalCounters, UsageSummaryCache
 
 logger = logging.getLogger(__name__)
 
@@ -364,6 +364,8 @@ def create_app(
     # clock, so its days are the spending limit's days; a stand-in service with no clock of
     # its own (the route tests' spies) counts on the real UTC one.
     app.state.refusals = RefusalCounters(clock=getattr(service, "now", utc_now))
+    # Per app, so a restarted agent (or a test's fresh app) starts with nothing cached.
+    app.state.usage_cache = UsageSummaryCache(clock=service.now)
     register_error_handlers(app)
     app.include_router(router)
     app.include_router(auth_router)
