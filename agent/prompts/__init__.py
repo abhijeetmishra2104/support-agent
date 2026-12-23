@@ -15,6 +15,7 @@ _HANDOFF_PROMPT_FILE = Path(__file__).with_name("handoff.md")
 _MEMORY_BLOCK_FILE = Path(__file__).with_name("memory_block.md")
 _HISTORY_BLOCK_FILE = Path(__file__).with_name("history_block.md")
 _NOTES_SECTION_FILE = Path(__file__).with_name("notes_section.md")
+_FOLLOW_THROUGH_FILE = Path(__file__).with_name("follow_through.md")
 # Written by code from the database's state, never from model or customer text.
 ESCALATED_CONTEXT = (
     "This conversation has been escalated: a person is reviewing the case, and refunds and "
@@ -38,6 +39,19 @@ def system_prompt() -> str:
 def handoff_prompt() -> str:
     """The instructions of the summary call made when a conversation is escalated."""
     return _HANDOFF_PROMPT_FILE.read_text(encoding="utf-8").strip()
+
+
+@cache
+def follow_through_prompt() -> str:
+    """The fixed instruction of the one extra call made when a reply announces an action
+    it did not take. Fixed text only: nothing a customer, an order or a note says goes in."""
+    return _FOLLOW_THROUGH_FILE.read_text(encoding="utf-8").strip()
+
+
+def follow_through_item() -> dict[str, Any]:
+    """The instruction as one user-role input item. A new dict on every call, because a
+    request list holds the dict itself and must not share it with the next request."""
+    return {"role": "user", "content": follow_through_prompt()}
 
 
 def build_instructions(
