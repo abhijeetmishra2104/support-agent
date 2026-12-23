@@ -63,11 +63,15 @@ _HUMAN_REQUEST: Final = re.compile(
     rf"|\bput\s+me\s+through\s+to\s+{_PERSON}"
 )
 # A sentence that is nothing but the request: "A human, please." "Real person please!"
-# "Put me through." counts only like this: "You've put me through hell" is not a request.
+# "Put me through" without a person counts only like this, with a few polite words around
+# it ("Yes, put me through." "Could you put me through, please?"): "You've put me through
+# hell" is not a request.
 _BARE_REQUEST: Final = re.compile(
     r"(?:a\s+)?(?:real\s+)?(?:human|person|representative|agent),?\s+please[.!]*"
     r"|please,?\s+a\s+human[.!]*"
-    r"|(?:please,?\s+)?put\s+me\s+through(?:,?\s+please)?[.!]*"
+    r"|(?:(?:yes|ok|okay|so|please|just),?\s+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?)?"
+    r"put\s+me\s+through(?:,?\s+(?:now|thanks|please))*[.!?]*"
 )
 _LATER: Final = re.compile(r"\b(?:later|at\s+some\s+point|in\s+the\s+future|next\s+time)\b")
 # A question asks for a person only when it asks for permission or for the agent to act:
