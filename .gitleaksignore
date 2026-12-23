@@ -1,0 +1,4 @@
+# Findings in pushed history that are made-up test values, not secrets. Each line is a
+# gitleaks fingerprint (commit:file:rule:line); the current lines carry gitleaks:allow.
+e59c52103cbd26607977d2e7f28bc3b7bfdbd2d8:tests/integration/agent/test_sign_in.py:generic-api-key:48
+47e423120f261aa9abbd67c6fb05e854ac107084:tests/integration/test_password_storage.py:generic-api-key:31

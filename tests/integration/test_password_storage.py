@@ -28,7 +28,7 @@ DEMO_CUSTOMER_PASSWORD = "demo-customer-pass"  # gitleaks:allow
 DEMO_STAFF_EMAIL = "staff@example.com"
 DEMO_STAFF_PASSWORD = "demo-staff-pass"  # gitleaks:allow
 CUSTOMER_PASSWORD = "fixture-customer-4471"
-STAFF_PASSWORD = "fixture-staff-9062"
+STAFF_PASSWORD = "fixture-staff-9062"  # gitleaks:allow
 NOW = "2025-01-15T09:30:00Z"
 
 

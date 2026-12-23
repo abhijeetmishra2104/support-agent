@@ -45,7 +45,7 @@ STAFF = {"email": STAFF_ACCOUNT["email"], "password": STAFF_ACCOUNT["password"]}
 NOT_SIGNED_IN = {"code": "not_signed_in", "message": "Please sign in."}
 WEB_ORIGIN = "http://localhost:5173"
 EIGHT_HOURS = 8 * 60 * 60
-PASSWORD_MARKER = "pw-marker-5d1f9c-never-echo"
+PASSWORD_MARKER = "pw-marker-5d1f9c-never-echo"  # gitleaks:allow
 
 
 def _cookies(response: httpx2.Response) -> dict[str, SimpleCookie]:
