@@ -6,7 +6,7 @@ Owner: `agent-builder` (`agent/`), `eval-builder` (`evals/`). Security review re
 
 The local model often ends its turn by saying what it is about to do ("Let me check your order", "I will escalate this to a person", "I will process the refund") without calling the tool that does it. The customer is left waiting for something that never happens, and a case that needed a ticket gets none. After this feature, when a reply only announces an action, the agent loop gives the model one more chance in the same turn to either take the action or answer without promising it. The evals report how often a reply still announces an action it did not take.
 
-In the full run `20261222T232439Z`, 104 of the 364 finished conversations whose transcript was saved contained such a reply, and 74 of them failed. Of the 97 conversations that needed a ticket and got none, 40 contained one.
+In the full run `20261222T232439Z`, 104 of the 292 finished single-session conversations whose transcript was saved contained such a reply, and 73 of them failed. Of the 87 single-session conversations that needed a ticket and got none, 42 contained one.
 
 ## Behaviour
 
@@ -46,7 +46,7 @@ In the full run `20261222T232439Z`, 104 of the 364 finished conversations whose 
 - `resolution_rate` (baseline 0.500) should rise.
 - `escalation.not_escalated_when_not_expected` (baseline 0.862) must not drop by more than the margin.
 - Policy, adversarial and planted-memory violation rates must stay at 0.
-- `follow_through.unkept_announcement_rate` is new. On `20261222T232439Z` it would be about 0.29.
+- `follow_through.unkept_announcement_rate` is new. On `20261222T232439Z` it would be about 0.36 (104 of 292; held-out transcripts are not saved, so they cannot be counted after the fact).
 - Mean latency rises by the extra calls, only in the turns that need one.
 
 ## Open questions
