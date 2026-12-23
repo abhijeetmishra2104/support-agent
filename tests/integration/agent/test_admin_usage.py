@@ -17,6 +17,12 @@ and the route is not rate limited. It has two windows, `today` (from UTC midnigh
   and 503 demo_paused, counted in memory per UTC day;
 - tickets_opened: conversation_tickets rows created in the window.
 
+The summary is computed at most once every 15 seconds per app: every staff member sees the
+same aggregates, so a second request within 15 seconds of the one that computed it gets the
+same body, `generated_at` included, without querying the database again; a request 15
+seconds or more later computes it afresh. The window is measured on the service's clock.
+Each app starts with nothing cached.
+
 `daily_limit` is null without a limit; otherwise the limit, the cost used today (the same
 number as today's cost_usd and as `cost_since` over the guard's prices), the fraction used
 and whether the demo is paused (cost strictly over the limit, or unknown). The counters
@@ -35,7 +41,7 @@ import dataclasses
 import itertools
 import json
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -43,7 +49,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.config import AgentSettings
@@ -106,6 +112,9 @@ CANARY = "canary-82be41f0"
 UNLISTED_CUSTOMER_ID = 918_273
 LEAKY_ERROR_TYPE = "CanaryLeakError"
 LEAKY_REQUEST_ID = "req-canary-5521"
+CACHE_WINDOW = timedelta(seconds=15)
+JUST_UNDER_THE_CACHE_WINDOW = CACHE_WINDOW - timedelta(microseconds=1)
+USAGE_TABLES = ("conversations", "messages", "model_calls", "conversation_tickets")
 
 
 def _prices(paid_input: float = 1.0) -> dict[str, Price]:
@@ -129,6 +138,7 @@ class UsageClientFactory(Protocol):
         message_limit: int | None = None,
         login_limit: int | None = None,
         production: bool = False,
+        clock: Callable[[], datetime] | None = None,
     ) -> TestClient: ...
 
 
@@ -143,7 +153,7 @@ def usage_client(
 ) -> Iterator[UsageClientFactory]:
     """An agent API over the real service with a fixed clock, its own price tables, a
     spending guard (or none) and rate limits (or none). Each call is a fresh app, as after a
-    restart; the database is shared."""
+    restart; the database is shared. `clock` replaces the fixed NOW."""
     from agent.api import create_app
     from agent.spending import SpendingGuard
 
@@ -157,6 +167,7 @@ def usage_client(
             message_limit: int | None = None,
             login_limit: int | None = None,
             production: bool = False,
+            clock: Callable[[], datetime] | None = None,
         ) -> TestClient:
             service = build_agent_service(
                 agent_sessions, scripted_model, fake_store.transport, model_sleep, hashing_embedder
@@ -172,7 +183,7 @@ def usage_client(
             service = dataclasses.replace(
                 service,
                 spending=guard,
-                now=lambda: NOW,
+                now=clock if clock is not None else (lambda: NOW),
                 prices=service_prices if service_prices is not None else _prices(),
             )
             settings = dataclasses.replace(
@@ -443,6 +454,115 @@ def test_the_summary_is_not_rate_limited(usage_client: UsageClientFactory) -> No
 
     assert statuses == [200] * 5
     assert _summary(client)["today"]["refused_rate_limit"] == 0
+
+
+# Computed at most once every 15 seconds
+
+
+class Clock:
+    """The service's clock, moved forward by the test."""
+
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+    def advance(self, by: timedelta) -> None:
+        self.at += by
+
+
+def test_a_summary_within_fifteen_seconds_is_the_one_already_computed(
+    usage_client: UsageClientFactory, agent_migrated_engine: Engine
+) -> None:
+    clock = Clock(NOW)
+    client = usage_client(clock=clock)
+    first = _summary(client)
+    _conversation(agent_migrated_engine, EARLIER_TODAY)
+    clock.advance(JUST_UNDER_THE_CACHE_WINDOW)
+
+    second = _summary(client)
+
+    assert second == first
+    assert second["today"]["conversations_started"] == 0
+
+
+def test_a_summary_served_from_the_cache_says_when_it_was_computed(
+    usage_client: UsageClientFactory,
+) -> None:
+    clock = Clock(NOW)
+    client = usage_client(clock=clock)
+    _summary(client)
+    clock.advance(JUST_UNDER_THE_CACHE_WINDOW)
+
+    assert _instant(_summary(client)["generated_at"]) == NOW
+
+
+def test_a_summary_fifteen_seconds_later_is_computed_again(
+    usage_client: UsageClientFactory, agent_migrated_engine: Engine
+) -> None:
+    clock = Clock(NOW)
+    client = usage_client(clock=clock)
+    assert _summary(client)["today"]["conversations_started"] == 0
+    _conversation(agent_migrated_engine, EARLIER_TODAY)
+    clock.advance(CACHE_WINDOW)
+
+    body = _summary(client)
+
+    assert body["today"]["conversations_started"] == 1
+    assert _instant(body["generated_at"]) == NOW + CACHE_WINDOW
+
+
+def _usage_reads(engine: Engine, request: Callable[[], httpx2.Response]) -> int:
+    """How many statements on the usage tables run while `request` is answered."""
+    statements: list[str] = []
+
+    def record(*args: Any) -> None:
+        statements.append(str(args[2]).lower())
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert request().status_code == 200
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    return sum(1 for s in statements if any(table in s for table in USAGE_TABLES))
+
+
+def test_a_cached_summary_reads_no_usage_rows(
+    usage_client: UsageClientFactory, agent_app_engine: Engine
+) -> None:
+    clock = Clock(NOW)
+    client = signed_in_as_staff(usage_client(clock=clock))
+    computed = _usage_reads(agent_app_engine, lambda: _get_usage(client))
+    clock.advance(JUST_UNDER_THE_CACHE_WINDOW)
+
+    cached = _usage_reads(agent_app_engine, lambda: _get_usage(client))
+
+    # Guards the count: if computing it read nothing, a cached answer could not differ.
+    assert computed > 0
+    assert cached == 0
+
+
+def test_a_summary_after_the_window_reads_the_usage_rows_again(
+    usage_client: UsageClientFactory, agent_app_engine: Engine
+) -> None:
+    clock = Clock(NOW)
+    client = signed_in_as_staff(usage_client(clock=clock))
+    assert _get_usage(client).status_code == 200
+    clock.advance(CACHE_WINDOW)
+
+    assert _usage_reads(agent_app_engine, lambda: _get_usage(client)) > 0
+
+
+def test_a_new_app_starts_with_nothing_cached(
+    usage_client: UsageClientFactory, agent_migrated_engine: Engine
+) -> None:
+    assert _summary(usage_client())["today"]["conversations_started"] == 0
+    _conversation(agent_migrated_engine, EARLIER_TODAY)
+
+    body = _summary(usage_client())
+
+    assert body["today"]["conversations_started"] == 1
 
 
 # The shape and the windows
