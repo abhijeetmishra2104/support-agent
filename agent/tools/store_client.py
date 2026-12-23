@@ -335,12 +335,12 @@ class StoreClient:
             if credentials and code == _INVALID_CREDENTIALS:
                 raise _WrongCredentials()
             # Any other 401 is the store refusing the agent itself: a configuration fault,
-            # not something the user did. Logged without the token or the request body.
+            # not something the user did. Logged with the route only: no token, body or ids.
             logger.error(
                 "The store refused the agent's service token on %s %s; check that "
                 "STORE_SERVICE_TOKEN is the same for both.",
                 method,
-                path,
+                _route_template(path),
             )
         if response.status_code == 404 and code in _NOT_FOUND_CODES:
             raise StoreNotFound()
