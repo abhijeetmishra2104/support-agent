@@ -35,8 +35,9 @@ With a context size, every request of the turn is fitted to it before it is sent
 oldest earlier turns may be left out of that request (agent/context_fit.py). Only the
 request changes. What the loop saves, and everything it decides from the history (the
 over-limit refund request, the tool-failure count), still reads the whole conversation.
-The size is only an estimate, so when the model rejects a request that kept an earlier
-turn, that request is sent once more with every earlier turn left out.
+Each request is first sent with as much history as the model will most likely accept (the
+likely fit). Only when the model rejects it is it sent again trimmed to the conservative
+fit, and then with every earlier turn left out: at most three requests, none sent twice.
 """
 
 import dataclasses
@@ -50,8 +51,9 @@ from typing import Any, Literal, Protocol
 
 from agent.announcements import unkept_announcement
 from agent.context_fit import (
+    RetryKind,
     estimate_request_tokens,
-    fit_turn_input,
+    fit_turn,
     log_retry,
     split_turns,
     without_earlier_turns,
@@ -201,7 +203,7 @@ def run_turn(
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request, fallback = _request(
+        parts = _request_parts(
             instructions,
             offered,
             draft,
@@ -213,9 +215,7 @@ def run_turn(
         # Kept for this round only: an empty answer to the extra call falls back to it.
         held_back, draft = draft, None
         try:
-            response = _complete_turn(
-                model, request, fallback, recorder, sleep, clock, history, context_tokens
-            )
+            response = _complete_turn(model, parts, recorder, sleep, clock)
         except ModelUnavailable:
             yield _hand_off(
                 recorder, tool_context, "model_failure", FAILURE_MESSAGE, "model_failure"
@@ -287,7 +287,37 @@ def run_turn(
                 return
 
 
-def _request(
+@dataclass(frozen=True)
+class _RequestParts:
+    """What one request of the turn is built from, before it is fitted to the context."""
+
+    instructions: str
+    tools: list[dict[str, Any]]
+    context_items: Sequence[dict[str, Any]]
+    earlier: Sequence[dict[str, Any]]
+    current: list[dict[str, Any]]
+    context_tokens: int
+
+    def fitted(self, *, likely: bool) -> tuple[ModelRequest, int]:
+        """The likely or the conservative fit, and how many earlier turns it leaves out."""
+        fit = fit_turn(
+            instructions=self.instructions,
+            tools=self.tools,
+            context_items=self.context_items,
+            earlier=self.earlier,
+            current=self.current,
+            context_tokens=self.context_tokens,
+            likely=likely,
+        )
+        return ModelRequest(self.instructions, fit.items, self.tools), fit.left_out
+
+    def without_earlier_turns(self) -> tuple[ModelRequest, int]:
+        """Every earlier turn left out, and how many that is."""
+        items = without_earlier_turns(self.context_items, self.current)
+        return ModelRequest(self.instructions, items, self.tools), len(split_turns(self.earlier))
+
+
+def _request_parts(
     instructions: str,
     offered: list[dict[str, Any]],
     draft: ModelResponse | None,
@@ -296,65 +326,75 @@ def _request(
     earlier: Sequence[dict[str, Any]],
     current: list[dict[str, Any]],
     context_tokens: int,
-) -> tuple[ModelRequest, ModelRequest | None]:
-    """The next request, fitted to the context; with a held-back draft, the draft goes
-    after the conversation and the follow-up after the instructions, in this request only.
-    Both count as the current turn, so fitting never leaves them out.
-
-    Also the fallback to send if the model rejects the request: the same request with every
-    earlier turn left out. None when there is no context size, or when fitting already left
-    out every earlier turn (or there were none), since the fallback would be no smaller."""
+) -> _RequestParts:
+    """The parts of the next request; with a held-back draft, the draft goes after the
+    conversation and the follow-up after the instructions, in this request only. Both count
+    as the current turn, so fitting never leaves them out."""
     if draft is not None:
         instructions = with_follow_through(instructions)
         current = [*current, *draft.output_items]
-    items = fit_turn_input(
-        instructions=instructions,
-        tools=offered,
-        context_items=context_items,
-        earlier=earlier,
-        current=current,
-        context_tokens=context_tokens,
-    )
-    request = ModelRequest(instructions, items, offered)
-    if context_tokens == 0 or not earlier:
-        return request, None
-    fallback = ModelRequest(instructions, without_earlier_turns(context_items, current), offered)
-    # Equal only when every earlier turn was already left out.
-    return request, None if fallback.input == items else fallback
+    return _RequestParts(instructions, offered, context_items, earlier, current, context_tokens)
+
+
+def _attempts(parts: _RequestParts) -> Iterator[ModelRequest]:
+    """The requests to send, in order: the likely fit, then the conservative fit, then every
+    earlier turn left out. A generator, so each later one is built only when the one before
+    was rejected. One whose input was already sent is skipped: it would be rejected again.
+    Without a context size, or with no earlier turn, there is only the first."""
+    first, _ = parts.fitted(likely=True)
+    yield first
+    if parts.context_tokens == 0 or not parts.earlier:
+        return
+    sent = [first.input]
+    retries: list[tuple[RetryKind, Callable[[], tuple[ModelRequest, int]]]] = [
+        ("conservative", lambda: parts.fitted(likely=False)),
+        ("no_earlier_turns", parts.without_earlier_turns),
+    ]
+    for kind, build in retries:
+        request, left_out = build()
+        if request.input in sent:
+            continue
+        sent.append(request.input)
+        log_retry(
+            attempt=len(sent),
+            kind=kind,
+            left_out=left_out,
+            estimated=estimate_request_tokens(request),
+            context_tokens=parts.context_tokens,
+        )
+        yield request
 
 
 def _complete_turn(
     model: ModelClient,
-    request: ModelRequest,
-    fallback: ModelRequest | None,
+    parts: _RequestParts,
     recorder: TurnRecorder,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
-    earlier: Sequence[dict[str, Any]],
-    context_tokens: int,
 ) -> ModelResponse:
-    """The model's response to `request`, with the usual retries for transient errors.
+    """The model's response to the turn's next request, each attempt with the usual retries
+    for transient errors.
 
     A request the model rejects outright (a permanent error such as a bad request) is sent
-    once more as `fallback`, if there is one: the size estimate can undercount, and a
-    request too large for the context is rejected this way. Every attempt is recorded as a
-    model call. Raises ModelUnavailable when the fallback fails too, or when there is none.
+    again smaller, if _attempts has a smaller one: a request too large for the context is
+    rejected this way, and both the likely fit and the estimate can be too large. Every
+    attempt is recorded as a model call. Raises ModelUnavailable when the last attempt
+    fails, or when a failure is not a rejection.
     """
-    try:
-        return complete_with_retries(
-            model, request, recorder.add_model_call, sleep, clock, purpose="turn"
-        )
-    except ModelUnavailable as error:
-        if fallback is None or not isinstance(error.__cause__, PermanentModelError):
-            raise
-    log_retry(
-        left_out=len(split_turns(earlier)),
-        estimated=estimate_request_tokens(fallback),
-        context_tokens=context_tokens,
-    )
-    return complete_with_retries(
-        model, fallback, recorder.add_model_call, sleep, clock, purpose="turn"
-    )
+    attempts = _attempts(parts)
+    request = next(attempts)
+    while True:
+        try:
+            return complete_with_retries(
+                model, request, recorder.add_model_call, sleep, clock, purpose="turn"
+            )
+        except ModelUnavailable as error:
+            # Checked first, so a transient failure never builds a smaller request.
+            rejected = isinstance(error.__cause__, PermanentModelError)
+            smaller = next(attempts, None) if rejected else None
+            if smaller is None:
+                raise
+            request = smaller
 
 
 def _final_reply(
