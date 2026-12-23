@@ -11,6 +11,7 @@ fails the tests that use it rather than the import of this helper.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -112,24 +113,26 @@ class Harness:
         *,
         context_items: Sequence[dict[str, Any]] = (),
         context_notes: Sequence[MemoryNote] = (),
+        context_tokens: int = 0,
     ) -> list[TurnEvent]:
+        """`context_tokens` 0 leaves the keyword out, so the loop's own default applies."""
         from agent.loop import run_turn
 
         context = tool_context(1, self.store.transport, now=FAKE_NOW, escalator=self.escalator)
-        return list(
-            run_turn(
-                model=self.model,
-                tool_context=context,
-                instructions=INSTRUCTIONS,
-                history=list(history),
-                user_text=user_text,
-                recorder=self.recorder,
-                sleep=self.sleep,
-                clock=StepClock(),
-                context_items=context_items,
-                context_notes=context_notes,
-            )
+        turn = functools.partial(
+            run_turn,
+            model=self.model,
+            tool_context=context,
+            instructions=INSTRUCTIONS,
+            history=list(history),
+            user_text=user_text,
+            recorder=self.recorder,
+            sleep=self.sleep,
+            clock=StepClock(),
+            context_items=context_items,
+            context_notes=context_notes,
         )
+        return list(turn(context_tokens=context_tokens) if context_tokens else turn())
 
     def history(self) -> list[dict[str, Any]]:
         """What the next turn loads: every saved item, in order."""

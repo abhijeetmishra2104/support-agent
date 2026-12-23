@@ -48,6 +48,9 @@ FEATURE_12_VARIABLES = (
     "ENVIRONMENT",
 )
 
+# Variable feature 16 (fitting requests into the model's context) adds.
+FEATURE_16_VARIABLES = ("MODEL_CONTEXT_TOKENS",)
+
 _NAME = r"([A-Z][A-Z0-9_]*)"
 PYTHON_READS = (
     re.compile(rf"os\.environ\.get\(\s*[\"']{_NAME}[\"']"),
@@ -163,3 +166,37 @@ def test_the_env_example_holds_no_value_for_a_sign_in_secret(name: str) -> None:
     values = re.findall(rf"^(?:#\s*)?{name}=(.*)$", text, re.MULTILINE)
     assert values
     assert all(value.strip() == "" for value in values), f"{name} has a value in .env.example"
+
+
+@pytest.mark.parametrize("name", FEATURE_16_VARIABLES)
+def test_the_context_size_variable_is_read_and_documented(name: str) -> None:
+    assert name in _python_names(), f"{name} is not read by agent/, backend/ or evals/"
+    assert _documented(name), f"{name} is not listed in .env.example"
+
+
+@pytest.mark.parametrize("compose_file", COMPOSE_FILES)
+def test_both_compose_files_pass_the_context_size_to_the_agent(compose_file: str) -> None:
+    path = REPO_ROOT / compose_file
+    assert "MODEL_CONTEXT_TOKENS" in COMPOSE_READ.findall(path.read_text(encoding="utf-8"))
+
+
+def test_the_env_example_says_to_set_the_context_size_to_0_for_openai() -> None:
+    explanation = _explanation_of("MODEL_CONTEXT_TOKENS")
+
+    assert "OpenAI" in explanation, explanation
+    assert re.search(r"\b0\b", explanation), explanation
+    assert "4096" in explanation.replace(",", ""), explanation
+
+
+def _explanation_of(name: str) -> str:
+    """The line in .env.example that sets `name` and the indented comment lines under it,
+    the file's way of explaining a variable."""
+    lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(rf"(?:#\s*)?{name}=", line)), None)
+    assert start is not None, f"{name} is not set in .env.example"
+    block = [lines[start]]
+    for line in lines[start + 1 :]:
+        if not re.match(r"#\s{2,}\S", line):
+            break
+        block.append(line)
+    return "\n".join(block)

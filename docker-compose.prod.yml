@@ -88,6 +88,9 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?Set OPENAI_API_KEY in .env}
       OPENAI_BASE_URL: ${AGENT_OPENAI_BASE_URL:-}
       MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-}
+      # The model's context size in tokens. Empty means 4096, the local model's; set 0 for
+      # OpenAI models.
+      MODEL_CONTEXT_TOKENS: ${MODEL_CONTEXT_TOKENS:-}
       # Eval-only modes stay off in production, like the admin routes.
       ENABLE_EVAL_MODES: "false"
       # A public demo must not run up an unlimited bill: at most this many messages per

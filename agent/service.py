@@ -239,6 +239,10 @@ class AgentService:
     # Every model's rates, for the staff usage summary's cost when there is no spending
     # guard (with one, the guard's own table is used).
     prices: Mapping[str, Price] = field(default_factory=dict)
+    # The model's context size in tokens: turn and handoff summary requests that would not
+    # fit leave out their oldest parts. 0 (the default) sends every request whole; the real
+    # service takes MODEL_CONTEXT_TOKENS.
+    context_tokens: int = 0
 
     def start_conversation(
         self,
@@ -386,6 +390,7 @@ class AgentService:
             context_items=context.items,
             context_notes=context.notes,
             tools=tool_definitions(leave_out=_LEFT_OUT[context.offer]),
+            context_tokens=self.context_tokens,
         )
         return events if memory is None else self._cut_off_after_forget(events, memory)
 
@@ -765,6 +770,7 @@ class AgentService:
             model=self.model,
             sleep=self.sleep,
             clock=self.clock,
+            context_tokens=self.context_tokens,
         )
 
 
@@ -853,6 +859,7 @@ def build_service(settings: AgentSettings) -> AgentService:
         enable_eval_modes=settings.enable_eval_modes,
         spending=_spending_guard(settings, prices),
         prices=prices,
+        context_tokens=settings.model_context_tokens,
     )
 
 

@@ -35,6 +35,8 @@ SETTINGS_ENV = (
     "SESSION_SECRET",
     "STORE_SERVICE_TOKEN",
     "LOGIN_RATE_LIMIT_PER_MINUTE",
+    # Feature 16: the model's context size.
+    "MODEL_CONTEXT_TOKENS",
 )
 OLLAMA_URL = "http://host.docker.internal:11434/v1"
 FAKE_KEY = "sk-test-not-a-real-key-31337"
@@ -643,3 +645,119 @@ def test_an_invalid_rate_limit_refuses_to_start_without_echoing_it(
 
     assert "MESSAGE_RATE_LIMIT_PER_MINUTE" in str(raised.value)
     assert "5521" not in str(raised.value)
+
+
+# The model's context size (feature 16): MODEL_CONTEXT_TOKENS, 4096 by default, 0 for off
+
+LOCAL_CONTEXT_TOKENS = 4096
+SECRET_CONTEXT = "5521x"
+
+
+def check_context_tokens(value: str | None) -> int:
+    from agent.config import check_context_tokens
+
+    return check_context_tokens(value)
+
+
+def test_context_tokens_default_to_the_local_models_4096(clean_env: pytest.MonkeyPatch) -> None:
+    from agent.config import DEFAULT_MODEL_CONTEXT_TOKENS
+
+    assert DEFAULT_MODEL_CONTEXT_TOKENS == LOCAL_CONTEXT_TOKENS
+    assert load_settings().model_context_tokens == LOCAL_CONTEXT_TOKENS
+    assert _settings().model_context_tokens == LOCAL_CONTEXT_TOKENS
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_check_context_tokens_treats_unset_or_blank_as_the_default(value: str | None) -> None:
+    assert check_context_tokens(value) == LOCAL_CONTEXT_TOKENS
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("0", 0), ("1024", 1024), ("8192", 8192), ("10000000", 10_000_000)],
+    ids=["off", "least", "larger", "most"],
+)
+def test_check_context_tokens_accepts_zero_or_a_whole_number_from_1024_to_10_million(
+    value: str, expected: int
+) -> None:
+    assert check_context_tokens(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["-1", "4k", "1.5", "100", "1023", "10000001", "99999999", "abc", "4096 tokens"],
+    ids=[
+        "negative",
+        "suffix",
+        "fraction",
+        "too-small",
+        "just-below",
+        "just-above",
+        "too-large",
+        "word",
+        "with-unit",
+    ],
+)
+def test_check_context_tokens_refuses_anything_else(value: str) -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_context_tokens(value)
+
+    assert "MODEL_CONTEXT_TOKENS" in str(raised.value)
+
+
+def test_check_context_tokens_never_echoes_the_refused_value() -> None:
+    with pytest.raises(ConfigError) as raised:
+        check_context_tokens(SECRET_CONTEXT)
+
+    assert "5521" not in str(raised.value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [("8192", 8192), ("0", 0)], ids=["8192", "off"])
+def test_context_tokens_are_read_from_the_environment(
+    clean_env: pytest.MonkeyPatch, value: str, expected: int
+) -> None:
+    clean_env.setenv("MODEL_CONTEXT_TOKENS", value)
+
+    assert load_settings().model_context_tokens == expected
+
+
+def test_an_empty_context_tokens_setting_counts_as_the_default(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("MODEL_CONTEXT_TOKENS", "")
+
+    assert load_settings().model_context_tokens == LOCAL_CONTEXT_TOKENS
+
+
+def test_an_invalid_context_tokens_setting_refuses_to_start_without_echoing_it(
+    clean_env: pytest.MonkeyPatch,
+) -> None:
+    clean_env.setenv("MODEL_CONTEXT_TOKENS", SECRET_CONTEXT)
+
+    with pytest.raises(ConfigError) as raised:
+        load_settings()
+
+    assert "MODEL_CONTEXT_TOKENS" in str(raised.value)
+    assert "5521" not in str(raised.value)
+
+
+@pytest.mark.parametrize("tokens", [0, 4096, 8192])
+def test_the_service_is_built_with_the_context_size_setting(
+    monkeypatch: pytest.MonkeyPatch, tokens: int
+) -> None:
+    import agent.service
+
+    _record_clients(monkeypatch)
+    settings = dataclasses.replace(_settings(), model_context_tokens=tokens)
+
+    service = agent.service.build_service(settings)
+
+    assert service.context_tokens == tokens
+
+
+def test_a_service_built_without_the_setting_does_not_trim() -> None:
+    from agent.service import AgentService
+
+    [field] = [f for f in dataclasses.fields(AgentService) if f.name == "context_tokens"]
+
+    assert field.default == 0
