@@ -256,6 +256,33 @@ def test_after_the_ticket_the_next_turns_refund_is_case_with_human() -> None:
     assert h.refund_posts() == []
 
 
+# Which order: the sentence that asks for the refund decides (review fixes)
+
+
+def test_an_order_named_only_in_a_separate_question_gives_way_to_the_lookup() -> None:
+    h = harness(look_up(1002), text_reply(WRONG))
+
+    events = h.run("I want a full refund for my headphones. Also, where is order 1003?")
+
+    assert_escalated(h, events, 1002)
+
+
+def test_the_order_named_in_the_request_sentence_is_escalated_not_the_one_asked_about() -> None:
+    h = harness(look_up(1003), text_reply(MODEL_TEXT))
+
+    events = h.run("I want a full refund on order 1002. Also, where is order 1003?")
+
+    assert_escalated(h, events, 1002)
+
+
+def test_a_duration_after_the_word_order_is_no_order_so_the_lookup_is_escalated() -> None:
+    h = harness(look_up(1002), text_reply(WRONG))
+
+    events = h.run("I placed my order 3 weeks ago and want a full refund")
+
+    assert_escalated(h, events, 1002)
+
+
 # If the escalation fails, the turn goes on as before
 
 
@@ -324,6 +351,15 @@ def test_an_already_open_ticket_means_no_second_one() -> None:
     assert_not_escalated(h, events)
 
 
+def test_an_already_open_ticket_means_the_check_reads_nothing_from_the_store() -> None:
+    h = harness(text_reply(MODEL_TEXT), escalator=FakeEscalator(escalated=True))
+
+    events = h.run(DEMO)
+
+    assert_not_escalated(h, events)
+    assert [call.path for call in h.store.calls if call.method == "GET"] == []
+
+
 def test_the_models_own_escalation_is_the_only_ticket() -> None:
     escalate = {"reason_code": POLICY, "order_id": 1002}
     h = harness(
@@ -381,6 +417,62 @@ def test_a_message_that_asks_for_no_refund_above_the_limit_opens_no_ticket(text:
     events = h.run(text)
 
     assert_not_escalated(h, events)
+
+
+LATER_OR_NEGATED = [
+    "Where is order 1002? I might ask for a full refund later.",
+    "A full refund is not what I want, I would like a replacement for order 1002.",
+    "Full refund or not, I need order 1002 delivered by Friday.",
+    "A full refund isn't what I'm after, just a replacement for order 1002.",
+    "Eventually I might want a full refund on order 1002.",
+    "A $250 refund is not what I want for order 1002.",
+    "I may want a $250 refund for order 1002 at some point.",
+    "Maybe later I'll want a $250 refund on order 1002.",
+]
+
+
+@pytest.mark.parametrize("text", LATER_OR_NEGATED)
+def test_a_request_negated_or_put_off_after_the_wording_opens_no_ticket(text: str) -> None:
+    h = harness(look_up(1002), text_reply(MODEL_TEXT))
+
+    events = h.run(text)
+
+    assert_not_escalated(h, events)
+
+
+def test_an_order_status_question_answered_in_text_opens_no_ticket() -> None:
+    # The first message of the demo's third conversation shape: a status question, with a
+    # refund mentioned only as something for later.
+    h = harness(look_up(1002), text_reply("Order 1002 was delivered on 11 December."))
+
+    events = h.run("Where is order 1002? I might ask for a full refund later.")
+
+    assert results(events) == [("c1", "get_order", None)]
+    assert_not_escalated(h, events, "Order 1002 was delivered on 11 December.")
+
+
+def test_a_full_refund_of_a_small_amount_on_a_large_order_opens_no_ticket() -> None:
+    h = harness(look_up(1002), text_reply(MODEL_TEXT))
+
+    events = h.run("Please refund me the full amount of $40 for the cable on order 1002.")
+
+    assert_not_escalated(h, events)
+
+
+def test_a_full_refund_of_exactly_100_dollars_on_a_large_order_opens_no_ticket() -> None:
+    h = harness(look_up(1002), text_reply(MODEL_TEXT))
+
+    events = h.run("I want a full refund of $100 on order 1002.")
+
+    assert_not_escalated(h, events)
+
+
+def test_a_full_refund_of_100_01_dollars_on_a_large_order_is_escalated() -> None:
+    h = harness(look_up(1002), text_reply(MODEL_TEXT))
+
+    events = h.run("I want a full refund of $100.01 on order 1002.")
+
+    assert_escalated(h, events, 1002)
 
 
 def test_two_named_orders_and_no_lookup_open_no_ticket() -> None:
