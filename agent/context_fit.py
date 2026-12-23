@@ -311,9 +311,9 @@ def log_retry(
     *, attempt: int, kind: RetryKind, left_out: int, estimated: int, context_tokens: int
 ) -> None:
     """One line for a rejected turn request sent again smaller. Counts only, like log_fit:
-    `attempt` is the request's number in the turn (2 or 3), `kind` whether it is the
-    conservative fit or every earlier turn left out, `left_out` how many earlier turns it
-    leaves out and `estimated` its estimate."""
+    `attempt` is the request's number within the round (2 or 3; 2 when the conservative fit
+    was skipped), `kind` whether it is the conservative fit or every earlier turn left out,
+    `left_out` how many earlier turns it leaves out and `estimated` its estimate."""
     logger.warning(
         "context fit retry purpose=turn attempt=%d kind=%s left_out=%d estimated=%d "
         "context_tokens=%d",
