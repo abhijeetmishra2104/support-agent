@@ -426,6 +426,8 @@ _FALLBACK_STOP_REASONS: dict[EscalationTrigger, str] = {
     "tool_failures": "The same tool failed twice, so the agent could not finish.",
     "round_limit": "The agent reached its limit of tool steps without finishing.",
     "model_failure": "The language model could not be reached after retries.",
+    "policy_requires_escalation": "The store policy needs a person to approve this request.",
+    "customer_requested_human": "The customer asked for a person.",
 }
 
 

@@ -25,7 +25,16 @@ def utc_now() -> datetime:
 
 
 # What started an escalation: the model asking for it, or one of the automatic triggers.
-EscalationTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+# The last two are opened by the loop when a policy decision must escalate and when the
+# customer clearly asks for a person.
+EscalationTrigger = Literal[
+    "model_requested",
+    "tool_failures",
+    "round_limit",
+    "model_failure",
+    "policy_requires_escalation",
+    "customer_requested_human",
+]
 # Why the model asked for a person: a fixed list, so no model-written text reaches a ticket.
 ReasonCode = Literal[
     "customer_requested_human",
