@@ -11,6 +11,7 @@ server_tokens off;
 server {
     listen 5173 default_server;
     access_log /var/log/nginx/access.log web_json;
+    include /etc/nginx/snippets/security-headers.conf;
     return 400;
 }
 
@@ -19,6 +20,9 @@ server {
     server_name @SERVER_NAMES@;
     root /usr/share/nginx/html;
     access_log /var/log/nginx/access.log web_json;
+
+    # For answers nginx gives before any location is chosen, such as the 405 below.
+    include /etc/nginx/snippets/security-headers.conf;
 
     # The UI only reads files.
     if ($request_method !~ ^(GET|HEAD)$) {
