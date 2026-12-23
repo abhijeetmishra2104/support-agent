@@ -349,11 +349,10 @@ def refund_request_sentences(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CE
 
 # The order numbers a message names
 
-# A number followed by a length of time is when, not which: "my order 3 weeks ago", "my
-# order 2 days late".
-_DURATION: Final = (
-    r"\s*(?:ago|late|early|earlier|(?:minute|min|hour|hr|day|week|wk|month|year|yr)s?)\b"
-)
+# A number followed by a unit of time is when, not which: "my order 3 weeks ago", "my
+# order 2 days late". Only the unit decides: "order 1002 earlier this week" and "order 1002
+# late again" name the order.
+_DURATION: Final = r"\s*(?:minute|min|hour|hr|day|week|wk|month|year|yr)s?\b"
 _ORDER_ID: Final = rf"\d{{1,9}}(?!\d|\.\d|{_DURATION})"
 # "order 1002", "order #1002", "order # 1002", "order number 1002", "order no. 1002", and
 # lists after it: "orders 1002, 1003 and 1004". At most nine digits, and never part of a
