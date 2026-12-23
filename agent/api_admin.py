@@ -25,7 +25,8 @@ def get_usage(
     calls and errors, cost, refused requests and tickets opened, with the daily cost limit
     when one is set. Refusals are counted in memory since the agent started. The same
     summary is served for 15 seconds after it is computed; `generated_at` says when."""
-    # The figures change with every request; no browser or proxy may keep a copy.
+    # The figures change every 15 seconds and are for staff only; no browser or proxy may
+    # keep a copy.
     response.headers["Cache-Control"] = "no-store"
     refusals: RefusalCounters = request.app.state.refusals
     cache: UsageSummaryCache = request.app.state.usage_cache

@@ -4,7 +4,8 @@
 # http block.
 
 # The path the client asked for, cut at the first "?" so no query string is logged. $uri
-# would log /index.html for every deep link, since the fallback rewrites it.
+# would log /index.html for every page load and unknown path, since the fallback rewrites it.
+# (The UI's own views are #fragments, which browsers never send.)
 map $request_uri $request_path {
     "~^(?<p>[^?]*)" $p;
 }
@@ -30,8 +31,9 @@ server {
     # For answers nginx gives before any location is chosen, such as the 405 below.
     include /etc/nginx/snippets/security-headers.conf;
 
-    # The UI only reads files, so no real request has a body. A larger one is refused
-    # rather than read, so none of it can end up in nginx's error log.
+    # The UI only reads files, so no real request has a body; a larger one gets 413 without
+    # being read. nginx logs that refusal in its error log with the request line, query
+    # string included, but never the body.
     client_max_body_size 1k;
 
     # The UI only reads files.
