@@ -133,6 +133,12 @@ def _handed_off() -> str:
     return HANDED_OFF_MESSAGE
 
 
+def _policy_handed_off() -> str:
+    from agent.loop import POLICY_HANDOFF_MESSAGE
+
+    return POLICY_HANDOFF_MESSAGE
+
+
 def _reply(events: Sequence[TurnEvent]) -> ReplyEvent:
     last = events[-1]
     assert isinstance(last, ReplyEvent)
@@ -320,7 +326,7 @@ def test_a_must_escalate_result_escalates_for_policy_never_as_a_tool_failure() -
 
     assert [e for _, e in _results(events)] == ["refund_above_agent_limit"]
     assert harness.triggers() == ["policy_requires_escalation"]
-    assert _reply(events) == ReplyEvent(_handed_off(), "answered")
+    assert _reply(events) == ReplyEvent(_policy_handed_off(), "answered")
 
 
 def test_must_escalate_results_in_two_turns_are_never_counted_as_tool_failures() -> None:

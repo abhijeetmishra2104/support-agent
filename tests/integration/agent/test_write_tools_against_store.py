@@ -413,7 +413,7 @@ def test_address_of_another_customers_order_is_not_found_and_left_unchanged(
 
     result = address_turn(store, 2001)
 
-    assert json.dumps(result, sort_keys=True) == ORDER_NOT_FOUND.to_output()
+    assert result == json.loads(ORDER_NOT_FOUND.to_output())
     assert shipping_address(store, 2001) == before
 
 
@@ -492,7 +492,7 @@ def test_escalation_about_another_customers_order_creates_no_ticket(
         user_text="Please look into order 2001.",
     )
 
-    assert json.dumps(result, sort_keys=True) == ORDER_NOT_FOUND.to_output()
+    assert result == json.loads(ORDER_NOT_FOUND.to_output())
     assert count_rows(migrated_engine, "tickets") == 0
 
 

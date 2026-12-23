@@ -39,8 +39,8 @@ from tests.unit.agent.loop_harness import (
     CheckFailsAfterWrites,
     EscalatedOutsideWrites,
     Harness,
-    handed_off,
     last_reply,
+    policy_handed_off,
     policy_store,
     refund,
     results,
@@ -118,7 +118,7 @@ def test_the_reply_is_the_handed_off_message_and_the_turn_ends(
 ) -> None:
     harness, events = _must_escalate_turn(arguments, third)
 
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
     assert harness.calls() == 1
     assert harness.model.remaining == 1
     assert all(NEVER not in repr(event) for event in events)
@@ -139,7 +139,7 @@ def test_the_round_is_saved_and_then_only_the_handed_off_message(
 
     kinds = [[item.kind for item in batch] for batch in harness.recorder.batches]
     assert kinds == [["user"], ["tool_call", "tool_result"], ["assistant"]]
-    assert harness.recorder.items[-1] == assistant_item(handed_off())
+    assert harness.recorder.items[-1] == assistant_item(policy_handed_off())
     assert NEVER not in harness.recorded_text()
 
 
@@ -175,7 +175,7 @@ def test_the_turn_events_are_the_call_its_result_and_the_hand_off() -> None:
         ToolResultEvent(
             call_id="c1", name="create_refund", ok=False, error="refund_above_agent_limit"
         ),
-        ReplyEvent(handed_off(), "answered"),
+        ReplyEvent(policy_handed_off(), "answered"),
     ]
 
 
@@ -215,7 +215,7 @@ def test_an_allowed_refund_in_the_same_round_as_a_must_escalate_is_still_made_on
 
     assert [w.path for w in harness.store.writes] == [f"/orders/{SMALL_ORDER}/refunds"]
     assert harness.triggers() == [POLICY]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 # Once a call returns MustEscalate, the rest of its round is not run (review fix V1)
@@ -260,7 +260,7 @@ def test_an_allowed_refund_after_a_must_escalate_in_the_same_round_is_not_made()
     assert harness.store.writes == []
     assert harness.triggers() == [POLICY]
     assert harness.escalator.requests[0].order_id == LARGE_ORDER
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 def test_the_call_after_a_must_escalate_is_saved_as_not_run() -> None:
@@ -284,7 +284,7 @@ def test_an_address_change_after_a_must_escalate_in_the_same_round_is_not_made()
     assert harness.store.writes == []
     assert _saved_outputs(harness)["c2"] == NOT_RUN
     assert harness.triggers() == [POLICY]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 def test_the_address_change_alone_on_the_placed_order_is_made() -> None:
@@ -343,7 +343,7 @@ def test_a_lookup_after_a_must_escalate_in_the_same_round_still_runs(
     assert output["ok"] is True
     assert harness.store.writes == []
     assert harness.triggers() == [POLICY]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 def test_the_order_lookup_after_a_must_escalate_asks_the_store() -> None:
@@ -551,7 +551,7 @@ def test_a_must_escalate_in_the_last_round_still_hands_off_once() -> None:
     events = harness.run("Please refund $150 on order 1001.")
 
     assert harness.triggers() == [POLICY]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 # AC7: customer text never reaches the request
@@ -601,7 +601,7 @@ def test_a_split_after_an_earlier_over_limit_request_escalates() -> None:
     assert harness.triggers() == [POLICY]
     assert harness.escalator.requests[0].order_id == LARGE_ORDER
     assert harness.store.writes == []
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
 @pytest.mark.parametrize("amount", [1, 5000, 10_000])

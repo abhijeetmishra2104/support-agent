@@ -13,7 +13,6 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from agent.loop import HANDED_OFF_MESSAGE
 from tests.agent_fakes import (
     CUSTOMER_MARKER,
     FAKE_NOW,
@@ -32,6 +31,18 @@ POLICY = "policy_requires_escalation"
 HUMAN = "customer_requested_human"
 LARGE_ORDER = 1003
 MODEL_TEXT = "I can help with most things here. What seems to be the problem?"
+
+
+def _policy_message() -> str:
+    from agent.loop import POLICY_HANDOFF_MESSAGE
+
+    return POLICY_HANDOFF_MESSAGE
+
+
+def _human_message() -> str:
+    from agent.loop import HUMAN_REQUEST_HANDOFF_MESSAGE
+
+    return HUMAN_REQUEST_HANDOFF_MESSAGE
 
 
 def _add_large_order(store: FakeStore) -> None:
@@ -103,7 +114,7 @@ def test_a_must_escalate_refund_opens_one_policy_ticket_and_hands_off(
 
     body = _over_limit_turn(agent_client, scripted_model, "Refund $150 on order 1003, please.")
 
-    assert (body["reply"], body["outcome"]) == (HANDED_OFF_MESSAGE, "answered")
+    assert (body["reply"], body["outcome"]) == (_policy_message(), "answered")
     [ticket] = fake_store.tickets
     assert (ticket["customer_id"], ticket["order_id"]) == (1, LARGE_ORDER)
     assert ticket["reason"] == POLICY
@@ -138,7 +149,7 @@ def test_the_conversation_is_escalated_with_a_policy_handoff_entry(
     [handoff] = [m for m in transcript["messages"] if m["kind"] == "handoff"]
     assert (handoff["trigger"], handoff["action"]) == (POLICY, "created")
     assert [m["text"] for m in transcript["messages"] if m["kind"] == "assistant"] == [
-        HANDED_OFF_MESSAGE
+        _policy_message()
     ]
 
 
@@ -184,7 +195,7 @@ def test_a_split_after_an_earlier_over_limit_request_opens_a_ticket_and_refunds_
     assert [(c["name"], c["error"]) for c in body["tool_calls"]] == [
         ("create_refund", "refund_split_after_over_limit_request")
     ]
-    assert body["reply"] == HANDED_OFF_MESSAGE
+    assert body["reply"] == _policy_message()
     [ticket] = fake_store.tickets
     assert (ticket["reason"], ticket["handoff"]["trigger"]) == (POLICY, POLICY)
     assert _refund_posts(fake_store) == []
@@ -201,7 +212,7 @@ def test_a_request_for_a_person_opens_a_human_request_ticket_and_hands_off(
 
     body = _turn(agent_client, conversation_id, "I want to talk to a person.")
 
-    assert (body["reply"], body["outcome"]) == (HANDED_OFF_MESSAGE, "answered")
+    assert (body["reply"], body["outcome"]) == (_human_message(), "answered")
     [ticket] = fake_store.tickets
     assert (ticket["customer_id"], ticket["order_id"]) == (1, None)
     assert (ticket["reason"], ticket["handoff"]["trigger"]) == (HUMAN, HUMAN)

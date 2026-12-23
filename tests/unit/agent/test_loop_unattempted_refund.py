@@ -38,7 +38,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
-from tests.unit.agent.loop_harness import Harness, handed_off, last_reply, results
+from tests.unit.agent.loop_harness import Harness, last_reply, policy_handed_off, results
 
 POLICY = "policy_requires_escalation"
 HUMAN = "customer_requested_human"
@@ -98,7 +98,7 @@ def assert_escalated(h: Harness, events: list[Any], order_id: int) -> None:
     """Exactly one policy ticket for `order_id`, the handed-off reply, and no refund."""
     [request] = h.escalator.requests
     assert (request.trigger, request.reason, request.order_id) == (POLICY, POLICY, order_id)
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
     assert h.refund_posts() == []
 
 
@@ -126,7 +126,7 @@ def test_the_models_wrong_refusal_is_neither_sent_nor_saved() -> None:
 
     assert all(WRONG not in repr(event) for event in events)
     assert WRONG not in h.recorded_text()
-    assert h.recorder.items[-1] == assistant_item(handed_off())
+    assert h.recorder.items[-1] == assistant_item(policy_handed_off())
 
 
 def test_the_demo_makes_no_store_write_but_the_ticket() -> None:

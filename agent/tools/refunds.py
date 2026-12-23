@@ -26,6 +26,7 @@ from agent.tools.base import (
     decision_result,
     order_facts,
 )
+from agent.tools.compact import compact_refund
 from agent.tools.schemas import OrderDetailView, RefundView
 from agent.tools.store_client import (
     MAX_DB_INT,
@@ -135,7 +136,7 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
         # Still a failure to the model, but the amount the policy allowed is kept, so the
         # handoff summary written after repeated failures can name it.
         return dataclasses.replace(STORE_UNAVAILABLE, policy_allowed_cents=args.amount_cents)
-    return ToolResult(ok=True, data=refund.model_dump(mode="json"), decision="Allowed")
+    return ToolResult(ok=True, data=compact_refund(refund), decision="Allowed")
 
 
 CREATE_REFUND = Tool(

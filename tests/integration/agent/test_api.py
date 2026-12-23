@@ -5,6 +5,7 @@ turns end with the hand-off message and leave a ticket in the fake store. The ha
 itself is covered in test_handoff_api.py.
 """
 
+import json
 from typing import Any
 
 import httpx2
@@ -536,7 +537,7 @@ def test_transcript_shows_the_turn_without_reasoning(
     assert (call["tool_name"], call["call_id"], call["arguments"]) == ("list_orders", "c1", "{}")
     assert (result["tool_name"], result["call_id"]) == ("list_orders", "c1")
     assert result["output"] is not None
-    assert '"ok": true' in result["output"]
+    assert json.loads(result["output"])["ok"] is True
     assert reply["text"] == "You have two orders."
 
 

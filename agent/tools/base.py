@@ -190,7 +190,9 @@ class ToolResult:
             payload["decision"] = self.decision
         if self.policy_allowed_cents is not None:
             payload[POLICY_ALLOWED_KEY] = self.policy_allowed_cents
-        return json.dumps(payload, sort_keys=True)
+        # No spaces after separators: the context estimate counts every character, and the
+        # model reads compact JSON as well as spaced.
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
 def decision_result(decision: Denied | MustEscalate) -> ToolResult:

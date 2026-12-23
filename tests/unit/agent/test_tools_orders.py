@@ -42,7 +42,7 @@ def test_get_order_returns_the_customers_own_order() -> None:
 
     order = _data(result)
     assert order["id"] == 1001
-    assert order["customer_id"] == 1
+    assert "customer_id" not in order
     assert order["status"] == "delivered"
     assert order["total_cents"] == 4500
     assert order["items"][0]["name"] == "Fountain pen"

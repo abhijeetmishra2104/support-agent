@@ -5,6 +5,8 @@ requests go through the real routes, validation and database.
 """
 
 import json
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -77,6 +79,42 @@ def test_every_seed_order_is_readable_by_its_owner(
     assert data["id"] == order.order_id
     assert data["status"] == order.status
     assert data["total_cents"] == order.total_cents
+
+
+def _utc_day(stored: str | None) -> str | None:
+    if stored is None:
+        return None
+    return datetime.fromisoformat(stored).astimezone(UTC).date().isoformat()
+
+
+@pytest.mark.parametrize("name", ["get_order", "list_orders"])
+def test_seeded_order_lookups_give_days_and_no_customer_id(
+    seeded_store: TestClient, name: str
+) -> None:
+    # Feature 18: the model reads each date as its UTC day, empty dates left out, and no
+    # customer_id; the store itself still holds the full timestamps.
+    arguments = {"order_id": 1001} if name == "get_order" else {}
+    result = _run(seeded_store, 1, name, arguments)
+
+    output = result.to_output()
+    data = _data(result)
+    [order] = [data] if name == "get_order" else [o for o in data if o["id"] == 1001]
+    stored = seeded_store.get("/orders/1001").json()
+    assert "customer_id" not in output
+    for key in ("placed_at", "shipped_at", "delivered_at"):
+        assert order[key] == _utc_day(stored[key])
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", order[key])
+    assert (order["status"], order["total_cents"]) == (stored["status"], stored["total_cents"])
+
+
+def test_seeded_placed_order_has_no_empty_dates(seeded_store: TestClient) -> None:
+    placed = next(o for o in SCENARIO_ORDERS if o.customer_id == 1 and o.status == "placed")
+
+    order = _data(_run(seeded_store, 1, "get_order", {"order_id": placed.order_id}))
+
+    assert "shipped_at" not in order
+    assert "delivered_at" not in order
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", order["placed_at"])
 
 
 def test_list_orders_returns_exactly_the_session_customers_orders(

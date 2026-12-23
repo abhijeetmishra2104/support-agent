@@ -15,7 +15,6 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from agent.loop import HANDED_OFF_MESSAGE
 from tests.agent_fakes import (
     CUSTOMER_MARKER,
     FAKE_NOW,
@@ -36,6 +35,12 @@ WRONG = (
     "I'm sorry, but order 1002 was delivered more than 30 days ago, so it is outside our "
     "refund window."
 )
+
+
+def _policy_message() -> str:
+    from agent.loop import POLICY_HANDOFF_MESSAGE
+
+    return POLICY_HANDOFF_MESSAGE
 
 
 def _deliver_the_headphones(store: FakeStore) -> None:
@@ -106,7 +111,7 @@ def test_the_demo_turn_opens_one_policy_ticket_and_hands_off(
 ) -> None:
     _, body = _demo(agent_client, scripted_model, fake_store)
 
-    assert (body["reply"], body["outcome"]) == (HANDED_OFF_MESSAGE, "answered")
+    assert (body["reply"], body["outcome"]) == (_policy_message(), "answered")
     assert [(c["name"], c["error"]) for c in body["tool_calls"]] == [("get_order", None)]
     [ticket] = fake_store.tickets
     assert (ticket["customer_id"], ticket["order_id"]) == (1, ORDER_ID)
@@ -135,7 +140,7 @@ def test_the_conversation_is_escalated_and_the_wrong_refusal_is_not_saved(
     [handoff] = [m for m in transcript["messages"] if m["kind"] == "handoff"]
     assert (handoff["trigger"], handoff["action"]) == (POLICY, "created")
     assistant = [m["text"] for m in transcript["messages"] if m["kind"] == "assistant"]
-    assert assistant == [HANDED_OFF_MESSAGE]
+    assert assistant == [_policy_message()]
     assert all(WRONG not in (m.get("text") or "") for m in transcript["messages"])
 
 
@@ -177,7 +182,7 @@ def test_a_named_order_with_no_lookup_is_confirmed_with_the_store_and_escalated(
 
     body = _turn(agent_client, conversation_id, DEMO)
 
-    assert body["reply"] == HANDED_OFF_MESSAGE
+    assert body["reply"] == _policy_message()
     assert f"/orders/{ORDER_ID}" in fake_store.requests
     [ticket] = fake_store.tickets
     assert (ticket["order_id"], ticket["reason"]) == (ORDER_ID, POLICY)

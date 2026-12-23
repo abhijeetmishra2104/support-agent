@@ -157,9 +157,24 @@ class Harness:
 
 
 def handed_off() -> str:
+    """The reply after a failure handoff (model_failure, tool_failures, round_limit)."""
     from agent.loop import HANDED_OFF_MESSAGE
 
     return HANDED_OFF_MESSAGE
+
+
+def policy_handed_off() -> str:
+    """The reply when code opens the ticket because policy requires a person (feature 18)."""
+    from agent.loop import POLICY_HANDOFF_MESSAGE
+
+    return POLICY_HANDOFF_MESSAGE
+
+
+def human_handed_off() -> str:
+    """The reply when code opens the ticket because the customer asked for a person."""
+    from agent.loop import HUMAN_REQUEST_HANDOFF_MESSAGE
+
+    return HUMAN_REQUEST_HANDOFF_MESSAGE
 
 
 def tool_failure_message() -> str:

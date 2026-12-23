@@ -150,7 +150,7 @@ def test_successful_result_serialises_ok_and_data_with_sorted_keys() -> None:
     result = ToolResult(ok=True, data={"b": 1, "a": [2]})
 
     assert result.to_output() == json.dumps(
-        {"ok": True, "data": {"b": 1, "a": [2]}}, sort_keys=True
+        {"ok": True, "data": {"b": 1, "a": [2]}}, sort_keys=True, separators=(",", ":")
     )
 
 
@@ -158,7 +158,9 @@ def test_error_result_serialises_ok_error_and_message() -> None:
     result = ToolResult(ok=False, error="some_code", message="What happened.")
 
     assert result.to_output() == json.dumps(
-        {"ok": False, "error": "some_code", "message": "What happened."}, sort_keys=True
+        {"ok": False, "error": "some_code", "message": "What happened."},
+        sort_keys=True,
+        separators=(",", ":"),
     )
 
 

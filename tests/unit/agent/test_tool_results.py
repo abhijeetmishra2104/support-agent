@@ -22,7 +22,9 @@ def test_allowed_result_serialises_its_decision() -> None:
     result = ToolResult(ok=True, data={"id": 1}, decision="Allowed")
 
     assert result.to_output() == json.dumps(
-        {"ok": True, "data": {"id": 1}, "decision": "Allowed"}, sort_keys=True
+        {"ok": True, "data": {"id": 1}, "decision": "Allowed"},
+        sort_keys=True,
+        separators=(",", ":"),
     )
 
 
@@ -32,6 +34,7 @@ def test_refused_result_serialises_its_decision() -> None:
     assert result.to_output() == json.dumps(
         {"ok": False, "error": "code", "message": "Why.", "decision": "MustEscalate"},
         sort_keys=True,
+        separators=(",", ":"),
     )
 
 
