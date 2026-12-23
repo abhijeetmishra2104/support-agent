@@ -14,6 +14,12 @@ Every call carries the agent's service token: the store refuses its data routes 
 it, so its writes can only come through here. The sign-in checks and the human console's
 ticket calls live here too; only the agent's own auth and console routes call them, never a
 tool the model can reach.
+
+A read (GET) whose connection broke or could not be made is sent once more, which opens a
+fresh connection: a kept-alive connection the store or the network closed between two calls
+fails at once on reuse. A write is never sent twice, since the first may have reached the
+store, and neither is a timeout (the store may be busy, and a second wait doubles the
+customer's) or an HTTP error answer.
 """
 
 import logging
@@ -38,6 +44,14 @@ from agent.tools.schemas import (
 # Postgres INTEGER upper bound: the store answers 422 above it, so it is rejected here first.
 MAX_DB_INT = 2_147_483_647
 STORE_TIMEOUT_SECONDS = 5.0
+# The failures a read is sent again after: the connection broke or could not be made. Not the
+# timeouts, which are a separate branch of httpx2's exceptions.
+_RETRIED_READ_ERRORS: Final = (
+    httpx2.ConnectError,
+    httpx2.RemoteProtocolError,
+    httpx2.ReadError,
+    httpx2.WriteError,
+)
 # Every refund the agent writes is recorded as approved by the agent. It is set here, never
 # taken from tool arguments, so the model cannot pass a refund off as a human's.
 AGENT_APPROVER: Final = "agent"
@@ -296,7 +310,7 @@ class StoreClient:
         # Exception text is dropped (`from None`): it names hosts and ports, and the
         # handlers only need to know which case happened.
         try:
-            response = self._http.request(method, path, json=body, params=params)
+            response = self._request(method, path, body, params)
         except httpx2.HTTPError:
             raise StoreUnavailable("request failed") from None
         if response.status_code == expected_status:
@@ -320,6 +334,18 @@ class StoreClient:
         # 422 included: our own validation should have caught it, so the store and the
         # agent disagree about the rules, and retrying the same request will not help.
         raise StoreUnavailable(f"status {response.status_code}")
+
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None, params: dict[str, str] | None
+    ) -> httpx2.Response:
+        """The store's response, sending a read once more after a broken connection."""
+        try:
+            return self._http.request(method, path, json=body, params=params)
+        except _RETRIED_READ_ERRORS:
+            if method != "GET":
+                raise
+        # The pool has dropped the broken connection, so this opens a fresh one.
+        return self._http.request(method, path, json=body, params=params)
 
 
 def _json(response: httpx2.Response) -> object:
