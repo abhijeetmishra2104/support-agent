@@ -33,6 +33,14 @@ _DOLLARS = re.compile(r"[0-9]{1,9}(\.[0-9]{1,9})?")
 # A whole number with no sign; the range is checked after.
 _WHOLE_NUMBER = re.compile(r"[0-9]{1,5}")
 MAX_RATE_LIMIT = 10_000
+# The model's context size in tokens. 4096 matches OLLAMA_CONTEXT_LENGTH, the size the
+# local model runs with on the Mac and on Modal (and the eval baseline was made at). 0
+# turns request trimming off, for models with large contexts such as OpenAI's. Below 1024
+# the prompt and tools alone would not fit; the top only keeps out absurd values.
+DEFAULT_MODEL_CONTEXT_TOKENS = 4096
+MIN_MODEL_CONTEXT_TOKENS = 1024
+MAX_MODEL_CONTEXT_TOKENS = 10_000_000
+_TOKEN_COUNT = re.compile(r"[0-9]{1,8}")
 # One DNS name (labels of letters, digits and inner hyphens) or an IPv4 address, which has
 # the same shape. No wildcard, port, scheme, path or IPv6 bracket can match.
 _HOST_NAME = re.compile(
@@ -94,6 +102,9 @@ class AgentSettings:
     # How many sign-in attempts one client address may make a minute, customer and staff
     # together. None (the default) means no limit; production compose sets one.
     login_rate_limit_per_minute: int | None = None
+    # How many tokens one model request may hold, the answer included. Requests that would
+    # not fit leave out their oldest turns (agent/context_fit.py); 0 sends them whole.
+    model_context_tokens: int = DEFAULT_MODEL_CONTEXT_TOKENS
 
 
 def load_settings() -> AgentSettings:
@@ -133,6 +144,7 @@ def load_settings() -> AgentSettings:
         login_rate_limit_per_minute=check_rate_limit(
             os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE"), name="LOGIN_RATE_LIMIT_PER_MINUTE"
         ),
+        model_context_tokens=check_context_tokens(os.environ.get("MODEL_CONTEXT_TOKENS")),
     )
 
 
@@ -342,3 +354,22 @@ def check_allowed_hosts(value: str | None) -> tuple[str, ...]:
             "addresses, such as chat.example.com, with no wildcard, port or scheme."
         )
     return hosts
+
+
+def check_context_tokens(value: str | None) -> int:
+    """MODEL_CONTEXT_TOKENS as a token count: 4096 when unset or blank (compose passes an
+    unset variable as an empty string), 0 for no trimming.
+
+    Raises ConfigError for anything but 0 or a whole number from 1024 to 10,000,000. The
+    error never repeats the value.
+    """
+    text = (value or "").strip()
+    if not text:
+        return DEFAULT_MODEL_CONTEXT_TOKENS
+    tokens = int(text) if _TOKEN_COUNT.fullmatch(text) else -1
+    if tokens != 0 and not MIN_MODEL_CONTEXT_TOKENS <= tokens <= MAX_MODEL_CONTEXT_TOKENS:
+        raise ConfigError(
+            "MODEL_CONTEXT_TOKENS must be 0 (no trimming) or a whole number from 1024 to "
+            "10000000, or empty for 4096."
+        )
+    return tokens
