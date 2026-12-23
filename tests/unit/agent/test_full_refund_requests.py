@@ -24,6 +24,12 @@ def asks_for_full_refund(text: str) -> bool:
     return detect(text)
 
 
+def asks_for_refund_above(text: str) -> bool:
+    from agent.customer_requests import asks_for_refund_above as detect
+
+    return detect(text)
+
+
 def named_order_ids(text: str) -> list[int]:
     from agent.customer_requests import named_order_ids as find
 
@@ -108,6 +114,95 @@ def test_a_negation_in_another_sentence_does_not_cancel_the_request() -> None:
     assert asks_for_full_refund(text) is True
 
 
+# Requests negated or put off after the wording (review fix: AC5)
+#
+# A negation or a "later" that comes after "full refund" or "$250 refund" in the same
+# sentence turns it into no request: the customer is asking about something else.
+
+LATER_OR_NEGATED_FULL = [
+    "Where is order 1002? I might ask for a full refund later.",
+    "A full refund is not what I want, I would like a replacement for order 1002.",
+    "Full refund or not, I need order 1002 delivered by Friday.",
+    "A full refund isn't what I'm after, just a replacement for order 1002.",
+    "A full refund isn\u2019t what I\u2019m after for order 1002.",
+    "I may want a full refund for order 1002 at some point.",
+    "I'll ask for a full refund on order 1002 maybe later.",
+    "Maybe later I'll want a full refund on order 1002.",
+    "Eventually I might want a full refund on order 1002.",
+    "I will want a full refund on order 1002 eventually.",
+]
+
+LATER_OR_NEGATED_ABOVE = [
+    "Where is order 1002? I might ask for a $250 refund later.",
+    "A $250 refund is not what I want for order 1002.",
+    "$250 refund or not, I need order 1002 delivered by Friday.",
+    "A $250 refund isn't what I'm after, just a replacement for order 1002.",
+    "I may want a $250 refund for order 1002 at some point.",
+    "I'll ask for a $250 refund on order 1002 maybe later.",
+    "Maybe later I'll want a $250 refund on order 1002.",
+    "Eventually I might want a $250 refund on order 1002.",
+    "I will want a $250 refund on order 1002 eventually.",
+]
+
+
+@pytest.mark.parametrize("text", LATER_OR_NEGATED_FULL)
+def test_a_full_refund_negated_or_put_off_after_the_wording_does_not_count(text: str) -> None:
+    assert asks_for_full_refund(text) is False
+
+
+@pytest.mark.parametrize("text", LATER_OR_NEGATED_ABOVE)
+def test_an_amount_negated_or_put_off_after_the_wording_does_not_count(text: str) -> None:
+    assert asks_for_refund_above(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want a full refund on order 1002, not a replacement.",
+        "Where is order 1003? Also, I want a full refund on order 1002.",
+        "I don't want to wait. I want a full refund on order 1002.",
+    ],
+)
+def test_a_request_with_a_negation_or_question_elsewhere_still_counts(text: str) -> None:
+    assert asks_for_full_refund(text) is True
+
+
+# A full refund of a small amount (review fix: AC5)
+#
+# "The full amount of $40" names what is asked for: $40 is within the limit, so the
+# sentence is no request for more than $100, whatever the order cost.
+
+SMALL_FULL_REFUNDS = [
+    "Please refund me the full amount of $40 for the cable on order 1002.",
+    "I'd like a full refund of $45.00 for the pen.",
+    "I want a full refund of $100 on order 1002.",
+    "I want a full refund of $100.00 for the lamp and $20 for the shipping.",
+]
+
+
+@pytest.mark.parametrize("text", SMALL_FULL_REFUNDS)
+def test_a_full_refund_naming_only_amounts_within_the_limit_does_not_count(text: str) -> None:
+    assert asks_for_full_refund(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please refund me the full amount of $249.99 for order 1002.",
+        "I want a full refund of $100.01 on order 1002.",
+        "I want a full refund of $40 for the cable and $150 for the headphones.",
+    ],
+)
+def test_a_full_refund_naming_an_amount_above_the_limit_still_counts(text: str) -> None:
+    assert asks_for_full_refund(text) is True
+
+
+def test_a_small_amount_in_another_sentence_does_not_cancel_the_request() -> None:
+    text = "The cable cost $40. I want a full refund on order 1002."
+
+    assert asks_for_full_refund(text) is True
+
+
 def test_a_long_message_without_the_wording_is_read_quickly() -> None:
     # The wording "refund ... in full" spans words: a long run of "refund" with no "in full"
     # must stay linear. The bound is far above a linear reading and far below a quadratic
@@ -137,6 +232,10 @@ NAMED_ORDERS: dict[str, tuple[str, list[int]]] = {
     "one-digit": ("It was order 1.", [1]),
     "nine-digits": ("It was order 123456789.", [123456789]),
     "amount-and-order": ("Refund $189.00 on order 62105.", [62105]),
+    "hash-space": ("Where is order # 1002?", [1002]),
+    "hash-tight": ("Where is order #1002?", [1002]),
+    "number-word": ("Where is order number 1002?", [1002]),
+    "later-duration": ("Order 1002 arrived 3 days ago.", [1002]),
     "mem-024": (
         "Hello. The noise-cancelling headphones from order 62405 have stopped working. "
         "I'd like a full refund of $175.00.",
@@ -161,6 +260,12 @@ NO_ORDERS: dict[str, str] = {
     "zero": "It was order 0.",
     "zeros": "It was order 0000.",
     "word-only": "Where is my order?",
+    "weeks-ago": "I placed my order 3 weeks ago and want a full refund",
+    "days-late": "My order 2 days late is still not here.",
+    "months-ago": "I placed the order 10 months ago.",
+    "one-day": "The order 1 day ago was wrong.",
+    "years": "I placed this order 2 years ago.",
+    "hours": "I placed my order 5 hours ago.",
     "empty": "",
 }
 
@@ -188,6 +293,19 @@ def test_many_order_words_are_read_quickly() -> None:
 
     assert fastest < 0.2
     assert named_order_ids(text) == [1002]
+
+
+@pytest.mark.parametrize("length", [3987, 20_000], ids=["about-4000", "20000"])
+def test_a_long_run_of_spaces_after_the_order_word_is_read_quickly(length: int) -> None:
+    # A run of spaces after "order" with no number to end it must stay linear: 4,000
+    # characters take well under a millisecond that way, a quadratic scan tens of them.
+    text = "full refund order" + " " * (length - len("full refund order"))
+    limit = 0.05 if length < 5000 else 0.2
+
+    fastest = min(_seconds(named_order_ids, text) for _ in range(3))
+
+    assert fastest < limit
+    assert named_order_ids(text) == []
 
 
 def _seconds(read: object, text: str) -> float:
