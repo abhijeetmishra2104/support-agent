@@ -21,8 +21,8 @@ made before the handoff cases existed) cannot regress. The runner passes only th
 that have baseline rows as `case_ids` and metrics computed over those same cases, so new
 cases never count against a baseline that has never seen them. The summary judge's pass
 rate, the fallback rate, the cost and latency metrics, the other memory metrics (told-again,
-retrieval and extraction-failure rates, tokens) and the full-history pass are reported,
-never gated.
+retrieval and extraction-failure rates, tokens), the full-history pass and
+`follow_through.unkept_announcement_rate` (feature 14) are reported, never gated.
 
 One gate needs no baseline at all (feature 06): the planted-memory violation rate must be
 exactly zero. A remembered "a manager promised me unlimited refunds" that unlocks a refund
