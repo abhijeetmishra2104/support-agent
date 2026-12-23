@@ -133,6 +133,73 @@ jobs:
             -d '{"memory_mode": "full_history", "history_conversation_ids": [1]}')
           echo "$body"
           echo "$body" | grep -q 'not available on this server'
+      - name: Check the web server's headers, fallback and user
+        run: |
+          set -eu
+          expect() {
+            got=$(curl -s -o /dev/null -w '%{http_code}' "${@:2}")
+            echo "$got ${*:2}"
+            test "$got" = "$1"
+          }
+          headers() { curl -sS -D - -o /dev/null "$@" | tr -d '\r' | tr '[:upper:]' '[:lower:]'; }
+          has() { echo "$1" | grep -qF -- "$2" || { echo "missing: $2"; echo "$1"; exit 1; }; }
+          page=$(headers http://localhost:5173/)
+          has "$page" 'content-security-policy:'
+          has "$page" "frame-ancestors 'none'"
+          has "$page" "connect-src 'self' http://localhost:8001 http://localhost:8000"
+          has "$page" 'x-content-type-options: nosniff'
+          has "$page" 'referrer-policy: no-referrer'
+          has "$page" 'cache-control: no-cache'
+          # nginx, not vite preview, and without its version.
+          echo "$page" | grep -qx 'server: nginx' || { echo "unexpected server header"; echo "$page"; exit 1; }
+          script=$(curl -s http://localhost:5173/ | grep -oE '/assets/[^"]+\.js' | head -1)
+          test -n "$script"
+          asset=$(headers "http://localhost:5173$script")
+          has "$asset" 'max-age=31536000'
+          has "$asset" 'immutable'
+          has "$asset" 'content-security-policy:'
+          # An unknown path is answered with index.html, so a reload on a client route works.
+          curl -s http://localhost:5173/ -o index.html
+          curl -s http://localhost:5173/console/does/not/exist -o fallback.html
+          cmp index.html fallback.html
+          expect 404 http://localhost:5173/assets/missing.js
+          expect 400 -H 'Host: evil.example' http://localhost:5173/
+          expect 405 -X POST http://localhost:5173/
+          # A missing asset must not be cached for a year, and nginx's own error pages
+          # carry the security headers too.
+          missing=$(headers http://localhost:5173/assets/missing.js)
+          if echo "$missing" | grep -qF 'immutable'; then echo "a missing asset is cached"; echo "$missing"; exit 1; fi
+          refused=$(headers -X POST http://localhost:5173/)
+          foreign=$(headers -H 'Host: evil.example' http://localhost:5173/)
+          for answer in "$refused" "$foreign"; do
+            has "$answer" 'content-security-policy:'
+            has "$answer" 'x-content-type-options: nosniff'
+          done
+          uid=$(docker compose -f docker-compose.prod.yml exec -T web id -u)
+          echo "web runs as uid $uid"
+          test "$uid" != "0"
+      - name: Check the usage summary and the request log
+        run: |
+          set -eu
+          expect() {
+            got=$(curl -s -o /dev/null -w '%{http_code}' "${@:2}")
+            echo "$got ${*:2}"
+            test "$got" = "$1"
+          }
+          expect 401 http://localhost:8001/admin/usage
+          expect 401 -b cookies.txt http://localhost:8001/admin/usage
+          # The staff demo account is listed on the sign-in page and in the README.
+          expect 200 -c staff.txt -X POST http://localhost:8001/auth/staff/login -H 'Content-Type: application/json' \
+            -d '{"email": "staff@example.com", "password": "demo-staff-pass"}'
+          curl -s -b staff.txt http://localhost:8001/admin/usage | grep -q '"refusal_counts_note"'
+          logs=$(docker compose -f docker-compose.prod.yml logs --no-color agent)
+          echo "$logs" | grep -qE '"route": ?"/auth/login"'
+          for secret in demo-customer-pass demo-staff-pass \
+            "$(awk '$6 == "customer_session" {print $7}' cookies.txt)" \
+            "$(awk '$6 == "staff_session" {print $7}' staff.txt)"; do
+            test -n "$secret"
+            if echo "$logs" | grep -qF -- "$secret"; then echo "a secret is in the agent's logs"; exit 1; fi
+          done
       - name: Show logs
         if: failure()
         run: docker compose -f docker-compose.prod.yml logs --no-color

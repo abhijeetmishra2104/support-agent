@@ -17,7 +17,10 @@ Every route that acts for a customer takes the customer from the signed session 
 never from the path or the body, and answers 401 not_signed_in without one. A conversation,
 memory or customer path of anyone else's is 404, exactly like a missing one, so the answer
 never reveals what exists. Signing in lives in api_auth.py, the staff console in
-api_console.py.
+api_console.py, the staff usage summary in api_admin.py.
+
+Every request writes one JSON line on the `agent.access` logger: method, route template,
+status, duration and client address, never the path, query, headers or body.
 
 When the app builds its own service, it also runs the idle sweeper for as long as it
 serves, so conversations left open are ended and their memories saved.
@@ -34,6 +37,7 @@ from fastapi.sse import EventSourceResponse, format_sse_event
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from agent.api_admin import router as admin_router
 from agent.api_auth import router as auth_router
 from agent.api_console import router as console_router
 from agent.auth import SessionSigner, SessionUser
@@ -50,7 +54,7 @@ from agent.errors import register_error_handlers
 from agent.idle import IdleSweeper
 from agent.logs import configure_logging
 from agent.loop import MemoriesEvent, ReplyEvent, ToolCallEvent, ToolResultEvent, TurnEvent
-from agent.middleware import BodySizeLimit, OriginCheck
+from agent.middleware import BodySizeLimit, OriginCheck, RequestLog
 from agent.ratelimit import FixedWindowLimiter
 from agent.schemas import (
     ConversationCreate,
@@ -72,6 +76,7 @@ from agent.schemas import (
 )
 from agent.service import AgentService, CustomerNotFound, build_service
 from agent.tools.schemas import OrderSummaryView
+from agent.usage import RefusalCounters, UsageSummaryCache
 
 logger = logging.getLogger(__name__)
 
@@ -354,10 +359,16 @@ def create_app(
     # cookie set over plain http, which would make local sign-in impossible.
     app.state.secure_cookies = (settings.web_origin or "").startswith("https://")
     app.state.rate_limiters = _rate_limiters(settings)
+    # Counted by the error handlers, read by the staff usage summary. On the service's
+    # clock, so its days are the spending limit's days.
+    app.state.refusals = RefusalCounters(clock=service.now)
+    # Per app, so a restarted agent (or a test's fresh app) starts with nothing cached.
+    app.state.usage_cache = UsageSummaryCache(clock=service.now)
     register_error_handlers(app)
     app.include_router(router)
     app.include_router(auth_router)
     app.include_router(console_router)
+    app.include_router(admin_router)
     # The last one added runs first: an unknown Host is refused before the body is read.
     # The origin check sits just inside the Host check, so a write from another site's page
     # is refused before CORS or any route sees it. CORS sits inside both, so a rebinding
@@ -379,4 +390,6 @@ def create_app(
     if allowed_hosts is None:
         allowed_hosts = (*DEFAULT_ALLOWED_HOSTS, *settings.allowed_hosts)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    # Outermost, so every request is logged, those the guards above refuse included.
+    app.add_middleware(RequestLog)
     return app

@@ -1,0 +1,68 @@
+# The production web server: the built UI from /usr/share/nginx/html on port 5173.
+# Rendered at image build time by scripts/write-nginx-config.ts, which fills in the host
+# names from ALLOWED_HOSTS. Installed as /etc/nginx/conf.d/default.conf, inside the image's
+# http block.
+
+# The path the client asked for, cut at the first "?" so no query string is logged. $uri
+# would log /index.html for every page load and unknown path, since the fallback rewrites it.
+# (The UI's own views are #fragments, which browsers never send.)
+map $request_uri $request_path {
+    "~^(?<p>[^?]*)" $p;
+}
+
+# One JSON line per request: the path without its query string, and no headers or cookies.
+log_format web_json escape=json '{"method":"$request_method","path":"$request_path","status":$status,"duration_s":$request_time,"client":"$remote_addr"}';
+server_tokens off;
+
+# Any Host header not listed below, which is how DNS rebinding would reach the server.
+server {
+    listen 5173 default_server;
+    access_log /var/log/nginx/access.log web_json;
+    include /etc/nginx/snippets/security-headers.conf;
+    return 400;
+}
+
+server {
+    listen 5173;
+    server_name @SERVER_NAMES@;
+    root /usr/share/nginx/html;
+    access_log /var/log/nginx/access.log web_json;
+
+    # For answers nginx gives before any location is chosen, such as the 405 below.
+    include /etc/nginx/snippets/security-headers.conf;
+
+    # The UI only reads files, so no real request has a body; a larger one gets 413 without
+    # being read. nginx logs that refusal in its error log with the request line, query
+    # string included, but never the body.
+    client_max_body_size 1k;
+
+    # The UI only reads files.
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+
+    # nginx drops the server's add_header lines in a location that has its own, so every
+    # location that sets a header includes the security headers itself.
+
+    # File names carry a content hash, so a cached copy never goes stale. A missing asset
+    # is a 404: index.html in its place would be parsed as a script. Without `always` the
+    # long cache goes only on successful answers, so a 404 during a deploy is not kept.
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+
+    # index.html names the current hashed assets, so the browser checks it every time.
+    location = /index.html {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # Any other path gets index.html, so a reload on a deep link still opens the app.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        try_files $uri /index.html;
+    }
+}

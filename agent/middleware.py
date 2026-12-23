@@ -1,14 +1,21 @@
 """Guards that run before any route: a cap on request body size, and a refusal of writes
-sent by another site's page.
+sent by another site's page. Around them all, one structured log line per request.
 
 Written as plain ASGI rather than with BaseHTTPMiddleware: the body cap has to see the body
-as it arrives, which BaseHTTPMiddleware hides, and neither may get in the way of streamed
+as it arrives, which BaseHTTPMiddleware hides, and none may get in the way of streamed
 replies.
 """
+
+import json
+import logging
+import time
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agent.errors import error_response
+
+# Its own logger name, so a log collector can pick the request lines out of the rest.
+access_logger = logging.getLogger("agent.access")
 
 MAX_BODY_BYTES = 64 * 1024
 PAYLOAD_TOO_LARGE_MESSAGE = "The request body is too large."
@@ -106,3 +113,57 @@ class OriginCheck:
         origins = [value.decode("latin-1") for name, value in scope["headers"] if name == b"origin"]
         # Every Origin header must match, so a second one cannot slip a foreign page past.
         return any(origin != self.web_origin for origin in origins)
+
+
+class RequestLog:
+    """Write one INFO line on `agent.access` per HTTP request, once the app has returned.
+
+    The line is JSON with exactly five fields: the method, the route template the router
+    matched (null when none did), the status, the whole milliseconds the request took and
+    the connection's address. The template, not the path, so ids and anything a client types
+    into a path stay out of the log; the query string, headers (cookies, tokens) and bodies
+    are never read. The address is the connection's own: X-Forwarded-For is written by the
+    client. Written after the app returns, so a streamed reply is timed to its last byte.
+    It is the outermost middleware, so requests the guards refuse are logged too.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        status: int | None = None
+
+        async def send_and_note_status(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start" and status is None:
+                status = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note_status)
+        except Exception:
+            # The request failed, whatever was sent first (a stream may have started with
+            # 200). The error itself is the error handler's to log, never this line's. A
+            # cancellation (the server shutting down) is not a failure and keeps its status.
+            status = 500
+            raise
+        finally:
+            access_logger.info(json.dumps(_line(scope, status, started)))
+
+
+def _line(scope: Scope, status: int | None, started: float) -> dict[str, object]:
+    # The router writes the matched route into this same scope dict; it is read only now,
+    # after the app ran.
+    route = scope.get("route")
+    client = scope.get("client")
+    return {
+        "method": scope["method"],
+        "route": getattr(route, "path", None),
+        "status": status,
+        "duration_ms": round((time.perf_counter() - started) * 1000),
+        "client": client[0] if client else None,
+    }

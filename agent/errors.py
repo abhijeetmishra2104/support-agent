@@ -28,6 +28,7 @@ from agent.service import (
 )
 from agent.spending import PAUSED_MESSAGE, DemoPaused
 from agent.tools.store_client import StoreUnavailable
+from agent.usage import RefusalCounters, RefusalKind
 
 logger = logging.getLogger(__name__)
 
@@ -121,16 +122,25 @@ async def _service_error(_: Request, exc: Exception) -> JSONResponse:
     raise exc
 
 
-async def _demo_paused(_: Request, exc: Exception) -> JSONResponse:
+def _count_refusal(request: Request, kind: RefusalKind) -> None:
+    # getattr: an app built without the counters (a test's bare app) still answers.
+    counters: RefusalCounters | None = getattr(request.app.state, "refusals", None)
+    if counters is not None:
+        counters.count(kind)
+
+
+async def _demo_paused(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, DemoPaused):
         raise exc
+    _count_refusal(request, "spending_limit")
     # Plain JSON even when a stream was asked for: it is raised before the stream starts.
     return error_response(503, "demo_paused", PAUSED_MESSAGE, _retry_after(exc.retry_after_seconds))
 
 
-async def _rate_limited(_: Request, exc: Exception) -> JSONResponse:
+async def _rate_limited(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, RateLimited):
         raise exc
+    _count_refusal(request, "rate_limit")
     return error_response(
         429, "rate_limited", RATE_LIMITED_MESSAGE, _retry_after(exc.retry_after_seconds)
     )
@@ -156,7 +166,9 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
 
 
 async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    # The route template, like the request log: the path itself holds ids.
+    route = getattr(request.scope.get("route"), "path", None)
+    logger.error("Unhandled error on %s %s", request.method, route, exc_info=exc)
     return error_response(500, "internal_error", INTERNAL_ERROR_MESSAGE)
 
 

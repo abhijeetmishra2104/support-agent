@@ -1,0 +1,5 @@
+# Sent on every response from both servers and the app's locations, errors included.
+# The policy is vite preview's, rendered from the two API URLs at image build time.
+add_header Content-Security-Policy "@CONTENT_SECURITY_POLICY@" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header Referrer-Policy "no-referrer" always;

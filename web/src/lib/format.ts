@@ -25,3 +25,21 @@ export function prettyJson(raw: string): string {
 export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
+
+// Costs per call are fractions of a cent, so up to four decimals are kept: "$0.0123".
+const USD = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+/** 1.5 -> "$1.50", 0.0123 -> "$0.0123". Dollars, not cents (unlike formatMoney). */
+export function formatUsd(dollars: number): string {
+  return USD.format(dollars);
+}
+
+/** 0.25 -> "25%", rounded to a whole percent. */
+export function formatPercent(fraction: number): string {
+  return `${Math.round(fraction * 100)}%`;
+}

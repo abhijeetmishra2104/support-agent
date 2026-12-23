@@ -52,7 +52,7 @@ Generate each of the last two with `openssl rand -hex 32`. The production compos
 | `MESSAGE_RATE_LIMIT_PER_MINUTE` | no | `10` | Most messages one client address may send per minute, and separately the most conversations it may start and end, and the most console replies and closes. More get HTTP 429 |
 | `DAILY_COST_LIMIT_USD` | no | `1.00` | Once the day's recorded model cost passes this, the agent replies that the demo is paused until midnight UTC (HTTP 503) |
 | `BIND_ADDRESS` | no | `127.0.0.1` | Address the three ports listen on. `0.0.0.0` serves other machines |
-| `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1` |
+| `ALLOWED_HOSTS` | no | empty | Extra host names (comma-separated, no port or scheme) the store, agent and web server answer to, beyond `localhost` and `127.0.0.1`. The web server reads it when its image is built, so rebuild (`--build`) after changing it; an IP address you browse to must be listed too |
 | `WEB_ORIGIN` | no | `http://localhost:5173` | The one browser origin the two APIs accept, through CORS and for writes |
 | `VITE_AGENT_API_URL` | no | `http://localhost:8001` | Where the visitor's browser finds the agent API. Baked into the web build |
 | `VITE_STORE_API_URL` | no | `http://localhost:8000` | Where the visitor's browser finds the store API. Baked into the web build |
@@ -152,8 +152,7 @@ Read these before putting it on the internet:
 - **A session cannot be cut short.** Sign-in cookies are signed, not stored, so signing out clears the cookie in that browser but a copied cookie stays valid until its 8 hours run out. Changing `SESSION_SECRET` signs everyone out.
 - **No lockout after failed sign-ins.** Sign-in is rate limited per address, which slows guessing from one machine but not from many.
 - The rate limit and the spending guard are kept in the agent's memory and database on one machine. Do not run more than one agent container or worker.
-- The web UI is served by `vite preview`, which is fine for a demo but is not a hardened web server. Put a reverse proxy in front of it for public traffic.
-- There is no monitoring, alerting or backup.
+- **Monitoring is the staff console's usage panel and the logs, with no alerting or backup.** The panel shows today's and the last 7 days' conversations, messages, model calls and errors, cost against the daily limit, refused requests and tickets; anyone with the public staff demo account can see it. Refusal counts reset when the agent restarts. Read the logs with `docker compose -f docker-compose.prod.yml logs agent web`: the agent writes one line per request ending in a JSON object (after the time, level and logger name) with the method, the route template, status, duration and client address; the web server writes one pure JSON line with the method, the path asked for (a page load is logged as `/`, not as `index.html`), status, duration and client address. Neither request log ever holds message text, cookies, tokens or query strings. nginx's error log is separate: a GET carrying a body over 1 KB is refused with 413 and logged there with its request line, query string included.
 
 ## Stopping and updating
 

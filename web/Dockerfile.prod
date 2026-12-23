@@ -1,0 +1,60 @@
+# The production web UI: the built files served by nginx, running as a non-root user.
+# Used by docker-compose.prod.yml only; the development stack keeps web/Dockerfile
+# (vite preview). The settings are build arguments, so changing one needs a rebuild.
+
+# Stage 1: build the bundle, scan it for secrets and render the nginx config.
+# The same Node image as web/Dockerfile, pinned by digest (multi-arch index) as well as tag.
+FROM node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
+
+WORKDIR /app
+RUN chown node:node /app
+USER node
+
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY --chown=node:node . .
+
+# Host URLs, not service names: the browser makes the calls. They are public, baked into
+# the bundle and into the Content-Security-Policy's connect-src.
+ARG VITE_AGENT_API_URL=http://localhost:8001
+ARG VITE_STORE_API_URL=http://localhost:8000
+# Extra host names nginx answers to besides localhost and 127.0.0.1 (comma-separated).
+ARG ALLOWED_HOSTS=
+ENV VITE_AGENT_API_URL=${VITE_AGENT_API_URL} \
+    VITE_STORE_API_URL=${VITE_STORE_API_URL}
+
+# The secret scan runs inside the image build, so an image with a leaked key never exists.
+RUN npm run build && npm run check:bundle
+
+# Build arguments reach RUN as environment variables, so the script reads the same three
+# settings. Node strips its type annotations itself. A bad setting stops the build (a bad
+# ALLOWED_HOSTS already stops it in vite.config.ts, during npm run build).
+RUN node scripts/write-nginx-config.ts /app/nginx-out
+
+# Stage 2: serve the files. nginx-unprivileged runs as user 101 and listens on a high port.
+# Stable 1.30.9 on Alpine 3.24, pinned by digest (multi-arch index) as well as tag.
+FROM nginx/nginx-unprivileged:1.30.9-alpine3.24@sha256:b21a4fb0c5ab736b3f6f6f268d1b99880a1e5b3d45bab58791280ec317aaa25d
+
+# Root only while installing the files, so they end up owned by root and read-only to the
+# server's user: a compromised nginx cannot rewrite its config or the app.
+USER root
+RUN rm -f /etc/nginx/conf.d/default.conf \
+    && rm -rf /usr/share/nginx/html/* \
+    && mkdir -p /etc/nginx/snippets
+
+COPY --from=build /app/nginx-out/default.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/nginx-out/security-headers.conf /etc/nginx/snippets/security-headers.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+
+RUN chown -R root:root /etc/nginx /usr/share/nginx/html \
+    && chmod -R a-w,a+rX /etc/nginx /usr/share/nginx/html
+
+USER 101
+
+# A config nginx would refuse fails the build instead of the container's start.
+RUN nginx -t
+
+EXPOSE 5173
+HEALTHCHECK --interval=5s --timeout=3s --start-period=5s --retries=12 \
+    CMD wget -q -O /dev/null http://127.0.0.1:5173/ || exit 1

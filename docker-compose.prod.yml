@@ -125,13 +125,24 @@ services:
   web:
     build:
       context: ./web
+      # nginx serves the built files; the development stack keeps vite preview.
+      dockerfile: Dockerfile.prod
       args:
         # The URLs the visitor's browser uses to reach the two APIs, baked in at build time.
         VITE_AGENT_API_URL: ${VITE_AGENT_API_URL:-http://localhost:8001}
         VITE_STORE_API_URL: ${VITE_STORE_API_URL:-http://localhost:8000}
-    environment:
-      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
-    init: true
+        # Host names nginx answers besides localhost and 127.0.0.1, also baked in at build
+        # time: rebuild web (--build) after changing it.
+        ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+    # nginx writes only its pid file and temporary files, so everything else is read-only.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:5173:5173"

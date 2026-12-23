@@ -232,6 +232,39 @@ class UsageOut(BaseModel):
     models: list[ModelUsageOut]  # sorted by model name, then purpose
 
 
+class UsageWindowOut(BaseModel):
+    """One window of the staff usage summary: counts and cost only, never content or ids."""
+
+    since: datetime  # a UTC midnight; the window runs until now
+    conversations_started: int
+    messages: int  # the customers' messages only
+    model_calls: int  # every attempt, failed ones included
+    model_errors: int
+    # Priced as the spending guard prices it; null when a model with tokens has no price.
+    cost_usd: float | None
+    # Counted in memory since `refusal_counts_since`.
+    refused_rate_limit: int
+    refused_spending_limit: int
+    tickets_opened: int
+
+
+class DailyLimitOut(BaseModel):
+    limit_usd: float
+    used_usd: float | None  # today's cost; null when it cannot be priced
+    used_fraction: float | None  # null when the cost is unknown or the limit is $0
+    # Whether messages are refused now: the cost is over the limit, or unknown.
+    paused: bool
+
+
+class UsageSummaryOut(BaseModel):
+    generated_at: datetime
+    today: UsageWindowOut
+    last_7_days: UsageWindowOut  # today and the six days before
+    daily_limit: DailyLimitOut | None  # null when no daily cost limit is set
+    refusal_counts_since: datetime  # when this process started counting
+    refusal_counts_note: str
+
+
 # The store's own limits, so a request the store would refuse never reaches it. Email is
 # RFC 5321's maximum; passwords are capped so hashing one stays cheap.
 MAX_EMAIL_LENGTH = 320

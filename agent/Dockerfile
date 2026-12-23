@@ -32,5 +32,7 @@ EXPOSE 8001
 # directly. The app factory raises if AGENT_MODEL or OPENAI_API_KEY is empty, so the
 # container exits instead of serving a half-configured agent. --no-proxy-headers keeps
 # uvicorn from replacing the client address with X-Forwarded-For, which the message rate
-# limit is keyed on and a client could otherwise set per request.
-CMD ["sh", "-c", "alembic -c agent/alembic.ini upgrade head && exec uvicorn --factory agent.api:create_app --host 0.0.0.0 --port 8001 --no-proxy-headers"]
+# limit is keyed on and a client could otherwise set per request. --no-access-log turns off
+# uvicorn's own request line, which prints the full path and query string: the app writes
+# its own line instead, with the route template and no query.
+CMD ["sh", "-c", "alembic -c agent/alembic.ini upgrade head && exec uvicorn --factory agent.api:create_app --host 0.0.0.0 --port 8001 --no-proxy-headers --no-access-log"]

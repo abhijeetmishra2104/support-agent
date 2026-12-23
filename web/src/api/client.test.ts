@@ -12,6 +12,8 @@ import {
   noContent,
   sseEvent,
   sseResponse,
+  usageSummary,
+  usageWindow,
 } from "../test/fixtures.ts";
 import {
   ApiError,
@@ -19,6 +21,7 @@ import {
   errorMessage,
   isAbortError,
   onSignedOut,
+  sessionRoleFor,
   storeApi,
   type TurnStreamEvent,
 } from "./client.ts";
@@ -273,6 +276,31 @@ describe("other routes", () => {
     expect(api.callsTo("POST", "agent", "/console/tickets/7/close")[0]?.body).toBeNull();
   });
 
+  it("reads the usage summary from the agent's /admin/usage with the staff cookie", async () => {
+    const body = usageSummary({
+      today: usageWindow({ messages: 17, cost_usd: null }),
+      daily_limit: { limit_usd: 5, used_usd: null, used_fraction: null, paused: true },
+    });
+    api.json("GET", "agent", "/admin/usage", body);
+    await expect(agentApi.getUsage()).resolves.toEqual(body);
+    const calls = api.callsTo("GET", "agent", "/admin/usage");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${BASE_URLS.agent}/admin/usage`);
+    expect(calls[0]?.init.credentials).toBe("include");
+    expect(calls[0]?.headers.accept).toBe("application/json");
+    expect(calls[0]?.body).toBeNull();
+    expect(api.calls.filter((call) => call.service === "store")).toEqual([]);
+  });
+
+  it("rejects a failed usage summary with the server's code and message", async () => {
+    api.error("GET", "agent", "/admin/usage", 503, "database_unavailable", "Usage figures are unavailable.");
+    const error = await rejection(agentApi.getUsage());
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(503);
+    expect((error as ApiError).code).toBe("database_unavailable");
+    expect(errorMessage(error)).toBe("Usage figures are unavailable.");
+  });
+
   it("leaves the store API with nothing but a health check", () => {
     expect(Object.keys(storeApi)).toEqual(["health"]);
   });
@@ -378,6 +406,13 @@ describe("onSignedOut", () => {
     expect(roles).toEqual(["staff", "staff"]);
   });
 
+  it("reports the staff session for the usage summary", async () => {
+    api.session.staff = null;
+    const error = await rejection(agentApi.getUsage());
+    expect((error as ApiError).code).toBe(NOT_SIGNED_IN.code);
+    expect(roles).toEqual(["staff"]);
+  });
+
   it("stays quiet for wrong credentials, other 401 codes and other errors", async () => {
     await rejection(agentApi.signIn(CUSTOMER_ACCOUNT.email, "wrong"));
     api.error("GET", "agent", "/customers/1/memories", 401, "something_else", "No.");
@@ -398,4 +433,20 @@ describe("onSignedOut", () => {
     expect(other).not.toHaveBeenCalled();
     expect(roles).toEqual(["customer"]);
   });
+});
+
+describe("sessionRoleFor", () => {
+  it.each(["/console/tickets", "/console/tickets/7/replies", "/admin/usage"])(
+    "needs the staff session for %s",
+    (path) => {
+      expect(sessionRoleFor(path)).toBe("staff");
+    },
+  );
+
+  it.each(["/conversations", "/conversations/42/messages", "/customers/1/memories", "/customers/1/orders"])(
+    "needs the customer session for %s",
+    (path) => {
+      expect(sessionRoleFor(path)).toBe("customer");
+    },
+  );
 });
