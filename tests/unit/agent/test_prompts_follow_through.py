@@ -81,3 +81,12 @@ def test_instruction_tells_the_model_not_to_mention_the_check() -> None:
 
 def test_instruction_is_the_same_cached_text_on_every_call() -> None:
     assert follow_through_prompt() is follow_through_prompt()
+
+
+def test_instruction_says_the_held_back_reply_was_never_sent() -> None:
+    # The held-back draft sits in the input as an assistant message, so without this the
+    # model writes a continuation of it; the customer only ever sees the new answer.
+    text = follow_through_prompt().lower()
+
+    assert "has not seen" in text
+    assert "complete reply" in text
