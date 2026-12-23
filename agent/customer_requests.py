@@ -1,0 +1,188 @@
+"""Two facts read from the customer's own words: a request for a person, and a request for
+a refund above the agent's limit.
+
+Both are a fixed, tested phrase list rather than a model, so every phrasing that counts can
+be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
+never grants anything, so a false positive costs at most a ticket. A missed phrasing leaves
+things as they were before: the model can still escalate on its own.
+
+A request counts only in a sentence that is not negated, conditional or about later, and an
+amount counts only when it is tied to refund wording in the same sentence. A price, or an
+earlier refund, is not a request.
+
+Standard library and the policy limits only, so the module stays small and easy to test.
+"""
+
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any, Final
+
+from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
+
+# The same sentence split as agent/announcements.py: a sentence ends at . ! or ? followed
+# by a space, or at a line break. "$1,299.99" stays whole because no space follows its dot.
+_SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s+|\n+")
+# Where a clause ends. A comma between digits is part of an amount ("$1,299"), not a break.
+_CLAUSE_BREAK: Final = re.compile(r"[;:\u2014\u2013]|,(?!\d)")
+# Negation earlier in the same clause: "I don't need to speak to a person".
+_NEGATION: Final = re.compile(r"\b(?:not|no|never|without|cannot)\b|n't")
+
+
+def _sentences(text: str) -> list[str]:
+    """Lower-cased sentences with curly apostrophes made straight, so a curly "don't" is
+    read like a straight one."""
+    normalised = text.replace("\u2019", "'").replace("\u2018", "'").lower()
+    return [s.strip() for s in _SENTENCE_END.split(normalised) if s.strip()]
+
+
+def _clause_before(sentence: str, position: int) -> str:
+    """The part of `position`'s clause that comes before it."""
+    starts = [m.end() for m in _CLAUSE_BREAK.finditer(sentence, 0, position)]
+    return sentence[starts[-1] if starts else 0 : position]
+
+
+def _clause_after(sentence: str, position: int) -> str:
+    """The part of `position`'s clause that comes after it."""
+    end = _CLAUSE_BREAK.search(sentence, position)
+    return sentence[position : end.start() if end else len(sentence)]
+
+
+def _negated(sentence: str, position: int) -> bool:
+    return _NEGATION.search(_clause_before(sentence, position)) is not None
+
+
+# A request for a person
+
+_PERSON: Final = (
+    r"(?:(?:a|an|the|your|some)\s+)?(?:(?:real|actual|live)\s+)?"
+    r"(?:person|human|someone|somebody|representative|agent|manager|supervisor)\b"
+)
+_HUMAN_REQUEST: Final = re.compile(
+    rf"\b(?:speak|talk|chat)\s+(?:to|with)\s+{_PERSON}"
+    rf"|\b(?:connect|transfer)\s+me\s+(?:to|with)\s+{_PERSON}"
+    rf"|\bput\s+me\s+through\b(?:\s+to\s+{_PERSON})?"
+)
+# A sentence that is nothing but the request: "A human, please." "Real person please!"
+_BARE_REQUEST: Final = re.compile(
+    r"(?:a\s+)?(?:real\s+)?(?:human|person|representative|agent),?\s+please[.!]*"
+    r"|please,?\s+a\s+human[.!]*"
+)
+_LATER: Final = re.compile(r"\b(?:later|at\s+some\s+point|in\s+the\s+future|next\s+time)\b")
+# A question asks for a person only when it asks the agent to do something: "Can you
+# transfer me...?", "Could I speak to...?". "Is there a person...?" only asks whether one
+# exists. A greeting or "yes," may come first.
+_ASKING_QUESTION: Final = re.compile(
+    r"(?:(?:hi|hello|hey|yes|ok|okay|so|please),?\s+)*(?:can|could|would|will|may)\s+"
+    r"(?:you|i|we)\b"
+)
+_CONDITION: Final = re.compile(
+    r"\b(?:if|unless|once|when|whenever|after|until|otherwise|in\s+case)\b"
+)
+
+
+def asks_for_human(text: str) -> bool:
+    """Whether the message clearly asks to be put in touch with a person."""
+    return any(_sentence_asks_for_human(sentence) for sentence in _sentences(text))
+
+
+def _sentence_asks_for_human(sentence: str) -> bool:
+    if _LATER.search(sentence):
+        return False
+    if sentence.endswith("?") and not _ASKING_QUESTION.match(sentence):
+        return False
+    if _BARE_REQUEST.fullmatch(sentence):
+        return True
+    return any(_request_stands(sentence, m.start()) for m in _HUMAN_REQUEST.finditer(sentence))
+
+
+def _request_stands(sentence: str, position: int) -> bool:
+    """Not under a condition earlier in the sentence ("If this isn't sorted, I'll ask to
+    speak to a manager") and not negated in its clause."""
+    if _CONDITION.search(sentence, 0, position):
+        return False
+    return not _negated(sentence, position)
+
+
+# A request for a refund above the limit
+
+_NUMBER: Final = r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?(?!\d)|\d+(?:\.\d{1,2})?(?!\d)"
+_AMOUNT: Final = (
+    rf"(?P<amount>\$\s*(?:{_NUMBER})|usd\s*(?:{_NUMBER})"
+    rf"|(?<![\d.,$])(?:{_NUMBER})\s*(?:dollars?|usd)\b)"
+)
+# Each wording that ties an amount to a refund, one pattern each because each names its
+# amount group.
+_REFUND_REQUESTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # "a refund of $250", "refunded for about $150"
+        rf"\brefund(?:ed)?\s+(?:of|for)\s+(?:about\s+)?{_AMOUNT}",
+        # "a $250 refund", "a $150 partial refund", but not "the $500 refund limit"
+        rf"{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
+        r"(?!\s+(?:limit|policy|window|rule|cap)\b)",
+        # "refund me the full $279", "refund the remaining amount of $120"
+        r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
+        rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
+        # "I want my $120 back", "give me 250 dollars back"
+        r"\b(?:want|need|get|like|have|give\s+me)\s+(?:(?:my|the|all)\s+)?(?:full\s+)?"
+        rf"{_AMOUNT}\s+back\b",
+        # "the full $159.00 refunded"
+        rf"{_AMOUNT}\s+refunded\b",
+    )
+)
+# An amount that describes a refund already made: "I already got a $150 refund", "a $50
+# refund already given", "the $250 refund you gave me last week".
+_EARLIER_BEFORE: Final = re.compile(
+    r"\b(?:already|previously|earlier)\b(?:\s+\S+){0,3}\s*$"
+    r"|\b(?:got|received|had|given|issued|gave\s+me)\s+"
+    r"(?:(?:a|an|the|my|that|this|your|full|partial|another)\s+)*$"
+)
+_EARLIER_AFTER: Final = re.compile(
+    r"\s*(?:(?:that|which)\s+)?(?:you|i|we|they|someone|the\s+store)\s+(?:\w+\s+)?"
+    r"(?:gave|got|received|issued|made|sent|approved|had|processed)\b"
+    r"|\s*(?:was|were|has\s+been|had\s+been|already)\b"
+)
+_DIGITS: Final = re.compile(r"(\d[\d,]*)(?:\.(\d{1,2}))?")
+
+
+def asks_for_refund_above(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
+    """Whether the message asks for a refund of more than `limit_cents`."""
+    return any(
+        _amount_cents(m.group("amount")) > limit_cents and _request_counts(sentence, m)
+        for sentence in _sentences(text)
+        for pattern in _REFUND_REQUESTS
+        for m in pattern.finditer(sentence)
+    )
+
+
+def _request_counts(sentence: str, match: re.Match[str]) -> bool:
+    """Not negated, and not a description of a refund that was already made."""
+    if _negated(sentence, match.start()):
+        return False
+    if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
+        return False
+    return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
+
+
+def _amount_cents(amount: str) -> int:
+    """An amount such as "$1,299.9" as 129990 cents. Whole numbers only, so no float can
+    round a cent away."""
+    found = _DIGITS.search(amount)
+    if found is None:  # the amount pattern always holds digits
+        raise ValueError("no digits in the amount")
+    dollars = int(found.group(1).replace(",", ""))
+    cents = int((found.group(2) or "0").ljust(2, "0"))
+    return dollars * 100 + cents
+
+
+# The customer's own messages
+
+
+def customer_messages(history: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The text of every message the customer typed, in order. Only user items with plain
+    text content: the model's replies, tool results and the context blocks never count."""
+    return [
+        item["content"]
+        for item in history
+        if item.get("role") == "user" and isinstance(item.get("content"), str)
+    ]
