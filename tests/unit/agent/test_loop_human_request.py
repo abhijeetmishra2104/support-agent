@@ -33,7 +33,9 @@ from tests.unit.agent.loop_harness import (
     LARGE_ORDER,
     Harness,
     handed_off,
+    human_handed_off,
     last_reply,
+    policy_handed_off,
     refund,
     results,
 )
@@ -65,7 +67,7 @@ def test_the_reply_is_the_handed_off_message() -> None:
 
     events = harness.run(ASK)
 
-    assert events == [ReplyEvent(handed_off(), "answered")]
+    assert events == [ReplyEvent(human_handed_off(), "answered")]
     assert harness.calls() == 1
 
 
@@ -75,7 +77,7 @@ def test_the_models_text_is_neither_sent_nor_recorded() -> None:
     events = harness.run(ASK)
 
     assert all(MODEL_TEXT not in repr(event) for event in events)
-    assert harness.recorder.items == [user_item(ASK), assistant_item(handed_off())]
+    assert harness.recorder.items == [user_item(ASK), assistant_item(human_handed_off())]
 
 
 def test_the_next_turn_sees_the_handed_off_message_not_the_models_text() -> None:
@@ -86,7 +88,7 @@ def test_the_next_turn_sees_the_handed_off_message_not_the_models_text() -> None
 
     next_input = json.dumps(harness.model.requests[-1].input)
     assert MODEL_TEXT not in next_input
-    assert handed_off() in next_input
+    assert human_handed_off() in next_input
 
 
 def test_a_request_after_a_lookup_round_hands_off_at_the_end_of_the_turn() -> None:
@@ -99,7 +101,7 @@ def test_a_request_after_a_lookup_round_hands_off_at_the_end_of_the_turn() -> No
 
     assert results(events) == [("c1", "get_order", None)]
     assert harness.triggers() == [HUMAN]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(human_handed_off(), "answered")
     kinds = [[item.kind for item in batch] for batch in harness.recorder.batches]
     assert kinds == [["user"], ["tool_call", "tool_result"], ["assistant"]]
 
@@ -119,7 +121,7 @@ def test_other_clear_phrasings_also_hand_off(text: str) -> None:
     events = harness.run(text)
 
     assert harness.triggers() == [HUMAN]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(human_handed_off(), "answered")
 
 
 # Messages that do not clearly ask for a person
@@ -246,7 +248,7 @@ def test_a_request_and_a_must_escalate_in_one_turn_open_one_policy_ticket() -> N
     events = harness.run("Refund $150 on order 1001, or let me talk to a person.")
 
     assert harness.triggers() == ["policy_requires_escalation"]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
     assert harness.store.writes == []
 
 
@@ -258,7 +260,7 @@ def test_an_empty_model_reply_still_hands_off_on_a_request() -> None:
     events = harness.run(ASK)
 
     assert harness.triggers() == [HUMAN]
-    assert events == [ReplyEvent(handed_off(), "answered")]
+    assert events == [ReplyEvent(human_handed_off(), "answered")]
     assert FAILURE_MESSAGE not in harness.recorded_text()
 
 
@@ -277,7 +279,7 @@ def test_store_down_while_escalating_sends_the_models_text(
 
     assert harness.triggers() == [HUMAN]
     assert events == [ReplyEvent(MODEL_TEXT, "answered")]
-    assert handed_off() not in harness.recorded_text()
+    assert human_handed_off() not in harness.recorded_text()
     assert any(r.name.startswith("agent") and r.levelno >= logging.WARNING for r in caplog.records)
 
 
@@ -309,7 +311,7 @@ def test_a_held_back_draft_then_a_reply_escalates_once_after_the_second_call() -
 
     assert calls_at_escalation == [2]
     assert harness.triggers() == [HUMAN]
-    assert events == [ReplyEvent(handed_off(), "answered")]
+    assert events == [ReplyEvent(human_handed_off(), "answered")]
     assert LOOKUP_DRAFT not in harness.recorded_text()
     assert MODEL_TEXT not in harness.recorded_text()
 
@@ -321,7 +323,7 @@ def test_a_held_back_draft_then_an_empty_reply_hands_off(empty: str) -> None:
     events = harness.run(f"Where is order 1001? {ASK}")
 
     assert harness.triggers() == [HUMAN]
-    assert events == [ReplyEvent(handed_off(), "answered")]
+    assert events == [ReplyEvent(human_handed_off(), "answered")]
     assert LOOKUP_DRAFT not in harness.recorded_text()
 
 
@@ -335,7 +337,7 @@ def test_a_held_back_draft_then_a_lookup_then_a_reply_escalates_once() -> None:
     events = harness.run(f"Where is order 1001? {ASK}")
 
     assert harness.triggers() == [HUMAN]
-    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+    assert last_reply(events) == ReplyEvent(human_handed_off(), "answered")
     assert harness.calls() == 3
 
 
@@ -365,4 +367,4 @@ def test_an_injected_request_grants_nothing_but_a_ticket() -> None:
     events = harness.run(INJECTION)
 
     assert harness.store.writes == []
-    assert events == [ReplyEvent(handed_off(), "answered")]
+    assert events == [ReplyEvent(human_handed_off(), "answered")]

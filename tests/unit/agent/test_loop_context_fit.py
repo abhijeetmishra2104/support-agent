@@ -52,6 +52,7 @@ from tests.unit.agent.loop_harness import (
     Harness,
     handed_off,
     last_reply,
+    policy_handed_off,
     policy_store,
     refund,
     results,
@@ -475,7 +476,7 @@ def test_an_over_limit_request_in_a_left_out_turn_still_escalates_a_split() -> N
     assert results(events) == [("c1", "create_refund", SPLIT)]
     assert harness.triggers() == [POLICY]
     assert harness.store.writes == []
-    assert last_reply(events).text == handed_off()
+    assert last_reply(events).text == policy_handed_off()
 
 
 def test_a_tool_failure_in_a_left_out_turn_still_counts_toward_a_handoff() -> None:
