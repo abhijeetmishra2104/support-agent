@@ -118,7 +118,14 @@ HandoffLabel = Annotated[str, Field(min_length=1, max_length=200), StorableText]
 HandoffText = Annotated[str, Field(min_length=1, max_length=300), StorableText]
 MAX_HANDOFF_ITEMS = 10
 
-HandoffTrigger = Literal["model_requested", "tool_failures", "round_limit", "model_failure"]
+HandoffTrigger = Literal[
+    "model_requested",
+    "tool_failures",
+    "round_limit",
+    "model_failure",
+    "policy_requires_escalation",
+    "customer_requested_human",
+]
 PolicyDecision = Literal["Allowed", "Denied", "MustEscalate"]
 
 
