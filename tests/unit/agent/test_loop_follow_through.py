@@ -718,9 +718,11 @@ def test_empty_extra_reply_records_the_held_back_reply_as_the_turns_reply(empty:
 
 @EMPTY_TEXTS
 def test_empty_extra_reply_after_an_escalation_announcement_opens_no_ticket(empty: str) -> None:
+    # A neutral message: a request for a person opens a ticket in code since feature 15
+    # (tests/unit/agent/test_loop_human_request.py covers that case).
     harness = Harness(text_reply(ESCALATE_DRAFT), text_reply(empty))
 
-    events = harness.run("I want to talk to a person.")
+    events = harness.run("My order 1001 arrived damaged.")
 
     assert events == [ReplyEvent(ESCALATE_DRAFT, "answered")]
     assert harness.escalator.requests == []
