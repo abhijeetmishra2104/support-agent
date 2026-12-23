@@ -178,6 +178,15 @@ def fit_turn_input(
     return [*context_items, note, *kept, *current]
 
 
+def without_earlier_turns(
+    context_items: Sequence[dict[str, Any]], current: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The smallest input a turn request can have: every earlier turn left out and the note
+    in their place. The loop retries with it when the model rejects a request that kept an
+    earlier turn, in case the estimate let through a request too large for the context."""
+    return [*context_items, trimmed_note_item(), *current]
+
+
 def _fewest_to_leave_out(base: int, sizes: Sequence[int], room: int) -> tuple[int, int]:
     """How many of the oldest turns (at least one) to leave out so that `base` plus the
     rest fits `room`, all of them if none does; and the resulting size."""
@@ -210,6 +219,18 @@ def log_fit(
         estimated_after,
         context_tokens,
         fitted,
+    )
+
+
+def log_retry(*, left_out: int, estimated: int, context_tokens: int) -> None:
+    """One line for a rejected turn request tried again with every earlier turn left out.
+    Counts only, like log_fit: `left_out` is the number of earlier turns, `estimated` the
+    estimate of the retried request."""
+    logger.warning(
+        "context fit retry purpose=turn left_out=%d estimated=%d context_tokens=%d",
+        left_out,
+        estimated,
+        context_tokens,
     )
 
 
