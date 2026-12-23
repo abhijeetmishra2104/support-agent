@@ -132,6 +132,35 @@ def test_a_refund_amount_not_followed_by_order_wording_still_counts(text: str) -
     assert asks_for_refund_above(text) is True
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my whole $250 order.",
+        "Please refund my $250 order.",
+        "Refund the full $279 order.",
+        "Refund my $250 order in full.",
+        "Refund the $300 purchase in full please.",
+        "Refund the total $200 order amount.",
+    ],
+)
+def test_refunding_a_whole_order_above_the_limit_counts(text: str) -> None:
+    # Re-review fix W1: an amount before an order word is only the price of what is being
+    # partly refunded when the sentence asks for part of it ("partially", "by $30");
+    # otherwise refunding the whole order is a request for that amount.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want the last $150 refunded.",
+    ],
+)
+def test_last_before_an_amount_asked_to_be_refunded_still_counts(text: str) -> None:
+    # Re-review fix W3: only "last/previous refund of/for $X" describes an earlier refund.
+    assert asks_for_refund_above(text) is True
+
+
 HUGE_NUMBERS = {
     "plain": "9" * 5000,
     "grouped": "1" + ",999" * 2000,
@@ -278,6 +307,25 @@ def test_put_me_through_in_another_sense_does_not_count(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "Yes, put me through.",
+        "Ok, put me through.",
+        "Just put me through.",
+        "Put me through, thanks.",
+        "Can you put me through?",
+        "Could you put me through, please?",
+        "Would you put me through?",
+        "Yes, can you put me through?",
+    ],
+)
+def test_a_short_put_me_through_reply_counts(text: str) -> None:
+    # Re-review fix W2: a bare "put me through" still counts with a leading yes/ok/so/
+    # please/just, a "can/could/would/will you" before it, or now/thanks/please after it.
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "Would I need to talk to a manager for that?",
         "Will I have to speak to an agent to get this fixed?",
         "Can you tell me whether I'd need to speak to a manager?",
@@ -309,6 +357,19 @@ def test_a_question_about_whether_a_person_is_needed_does_not_count(text: str) -
     ],
 )
 def test_a_question_asking_for_a_person_still_counts(text: str) -> None:
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Would I be able to speak to a manager?",
+        "Will I be able to speak to a person?",
+    ],
+)
+def test_asking_whether_i_would_be_able_to_speak_to_a_person_counts(text: str) -> None:
+    # Re-review fix W2: "would/will I be able to speak to..." asks for the person, unlike
+    # "would I need to" or "will I have to", which ask whether one is needed.
     assert asks_for_human(text) is True
 
 
