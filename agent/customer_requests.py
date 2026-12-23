@@ -109,7 +109,10 @@ def _request_stands(sentence: str, position: int) -> bool:
 
 # A request for a refund above the limit
 
-_NUMBER: Final = r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?(?!\d)|\d+(?:\.\d{1,2})?(?!\d)"
+# At most twelve digits before the point, so int() never meets a number too long to read
+# (Python refuses more than 4,300 digits). The boundary stops a match on part of a longer
+# number: "$250.999" or a 5,000-digit run is no amount at all, not a shorter one.
+_NUMBER: Final = r"(?:\d{1,3}(?:,\d{3}){1,3}|\d{1,9})(?:\.\d{1,2})?(?![,.]?\d)"
 _AMOUNT: Final = (
     rf"(?P<amount>\$\s*(?:{_NUMBER})|usd\s*(?:{_NUMBER})"
     rf"|(?<![\d.,$])(?:{_NUMBER})\s*(?:dollars?|usd)\b)"
