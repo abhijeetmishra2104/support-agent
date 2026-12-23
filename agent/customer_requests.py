@@ -199,8 +199,10 @@ def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
     # The smallest amount is never missing: each match above holds one.
     part_words = _asks_for_part(sentence)
     smallest = min(_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence))
+    # A smaller amount is the part asked for only when that part is itself within the limit.
+    smaller_part = smallest <= limit_cents
     return any(
-        not _is_a_price(sentence, m, part_asked=part_words or smallest < cents)
+        not _is_a_price(sentence, m, part_asked=part_words or (smaller_part and smallest < cents))
         and _request_counts(sentence, m)
         for m, cents in above
     )
@@ -220,8 +222,9 @@ def _asks_for_part(sentence: str) -> bool:
 
 
 def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> bool:
-    """Whether the matched amount is the price of an order, item or product a part of which
-    is being refunded."""
+    """Whether the matched amount is a price, not the refund asked for: always when it is
+    possessive ("my $250 order's shipping"), otherwise when it names an order, item or
+    product of which only a part is asked for."""
     after_amount = match.end("amount")
     if _POSSESSIVE_PURCHASE.match(sentence, after_amount):
         return True
