@@ -390,6 +390,7 @@ class AgentService:
             context_items=context.items,
             context_notes=context.notes,
             tools=tool_definitions(leave_out=_LEFT_OUT[context.offer]),
+            context_tokens=self.context_tokens,
         )
         return events if memory is None else self._cut_off_after_forget(events, memory)
 

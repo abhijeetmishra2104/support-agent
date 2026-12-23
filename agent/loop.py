@@ -29,6 +29,11 @@ held-back reply as the turn's reply (the follow-up instruction is never saved).
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
 saved, so they cannot pile up in the stored history.
+
+With a context size, every request of the turn is fitted to it before it is sent: the
+oldest earlier turns may be left out of that request (agent/context_fit.py). Only the
+request changes. What the loop saves, and everything it decides from the history (the
+over-limit refund request, the tool-failure count), still reads the whole conversation.
 """
 
 import dataclasses
@@ -41,6 +46,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from agent.announcements import unkept_announcement
+from agent.context_fit import fit_turn_input
 from agent.customer_requests import asks_for_human, asks_for_refund_above, customer_messages
 from agent.llm import (
     HistoryItem,
@@ -150,12 +156,15 @@ def run_turn(
     context_items: Sequence[dict[str, Any]] = (),
     context_notes: Sequence[MemoryNote] = (),
     tools: Sequence[dict[str, Any]] | None = None,
+    context_tokens: int = 0,
 ) -> Iterator[TurnEvent]:
     """`recent_history` is the part of `history` since the last escalation or ticket close,
     whose tool failures count toward an automatic escalation; by default, all of it.
     `context_items` go first in every request of the turn and are never recorded;
     `context_notes` are the saved notes they hold, reported before anything else. `tools`
-    are the definitions offered to the model, by default every tool."""
+    are the definitions offered to the model, by default every tool. `context_tokens` is the
+    model's context size, which every request is fitted to; 0 (the default) sends each
+    request whole."""
     question = user_item(user_text)
     recorder.add_items([question])
     # Read from the customer's own messages only: context items and notes are never scanned.
@@ -168,7 +177,8 @@ def run_turn(
     wants_human = asks_for_human(user_text)
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
-    conversation = [*history, question.item]
+    # This turn's items so far; `history` holds the earlier turns, which fitting may leave out.
+    current = [question.item]
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
     offered = tool_definitions() if tools is None else list(tools)
@@ -181,7 +191,15 @@ def run_turn(
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = _request(instructions, [*context_items, *conversation], offered, draft)
+        request = _request(
+            instructions,
+            offered,
+            draft,
+            context_items=context_items,
+            earlier=history,
+            current=current,
+            context_tokens=context_tokens,
+        )
         # Kept for this round only: an empty answer to the extra call falls back to it.
         held_back, draft = draft, None
         try:
@@ -236,7 +254,7 @@ def run_turn(
             # mid-round: what ran is saved, and the exception then carries on.
             round_items = _round_items(response, outputs)
             recorder.add_items(round_items)
-        conversation.extend(item.item for item in round_items)
+        current.extend(item.item for item in round_items)
         called.update(call.name for call in response.tool_calls)
         if failed_twice:
             yield _hand_off(
@@ -259,17 +277,29 @@ def run_turn(
 
 def _request(
     instructions: str,
-    conversation: list[dict[str, Any]],
     offered: list[dict[str, Any]],
     draft: ModelResponse | None,
+    *,
+    context_items: Sequence[dict[str, Any]],
+    earlier: Sequence[dict[str, Any]],
+    current: list[dict[str, Any]],
+    context_tokens: int,
 ) -> ModelRequest:
-    """The next request; with a held-back draft, the draft goes after the conversation and
-    the follow-up after the instructions, in this request only."""
-    if draft is None:
-        return ModelRequest(instructions, conversation, offered)
-    return ModelRequest(
-        with_follow_through(instructions), [*conversation, *draft.output_items], offered
+    """The next request, fitted to the context; with a held-back draft, the draft goes
+    after the conversation and the follow-up after the instructions, in this request only.
+    Both count as the current turn, so fitting never leaves them out."""
+    if draft is not None:
+        instructions = with_follow_through(instructions)
+        current = [*current, *draft.output_items]
+    items = fit_turn_input(
+        instructions=instructions,
+        tools=offered,
+        context_items=context_items,
+        earlier=earlier,
+        current=current,
+        context_tokens=context_tokens,
     )
+    return ModelRequest(instructions, items, offered)
 
 
 def _final_reply(
