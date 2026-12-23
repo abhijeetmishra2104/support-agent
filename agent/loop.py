@@ -13,12 +13,16 @@ refund tool is told so, and a smaller refund on a larger order must escalate rat
 split that request.
 
 When this turn's customer message clearly asks for a person and the turn ends in a reply
-without any escalation, the loop opens a ticket before replying, and the reply is the
-handed-off message rather than the model's text. The same happens when the message asks for
+without any escalation, the loop opens a ticket before replying, and the reply is a fixed
+handoff message rather than the model's text. The same happens when the message asks for
 a refund above the agent's limit (or a full refund) on an order of the customer's with more
 than the limit left, and the model answered without ever calling create_refund, so the
 refund policy never ran (agent/unattempted_refunds.py). Customer text only ever decides
 whether to escalate; every ticket the loop opens has its trigger's code as the reason.
+
+Each handoff the loop opens replies with its trigger's fixed message (handoff_message): a
+policy handoff says the request needs a person, a customer's request says they have been
+passed to one, and a failure says the agent could not finish. None holds customer text.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
@@ -51,9 +55,10 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from types import MappingProxyType
+from typing import Any, Final, Literal, Protocol
 
 from agent.announcements import unkept_announcement
 from agent.context_fit import (
@@ -106,10 +111,26 @@ AUTO_ESCALATE_AFTER = 2
 # Escalating because escalation failed would only fail again.
 NEVER_COUNTED_TOOLS = frozenset({"escalate_to_human"})
 
-# Used only when a ticket was really opened or noted.
+# Used only when a ticket was really opened or noted. This one for the failure triggers
+# (model_failure, tool_failures, round_limit); the two below say why when nothing failed.
+# None promises an outcome or a time, and "They'll" is never read as a promise to keep
+# (agent/memory/promises.py).
 HANDED_OFF_MESSAGE = (
     "Sorry, I couldn't finish this here, so I've passed your conversation to a person who "
     "will follow up with you."
+)
+POLICY_HANDOFF_MESSAGE: Final = (
+    "This request needs a person from our team, so I've passed your conversation to them. "
+    "They'll follow up with you here."
+)
+HUMAN_REQUEST_HANDOFF_MESSAGE: Final = (
+    "I've passed your conversation to a person from our team. They'll follow up with you here."
+)
+_HANDOFF_MESSAGES: Final[Mapping[EscalationTrigger, str]] = MappingProxyType(
+    {
+        "policy_requires_escalation": POLICY_HANDOFF_MESSAGE,
+        "customer_requested_human": HUMAN_REQUEST_HANDOFF_MESSAGE,
+    }
 )
 # Used when the automatic escalation failed too, so they promise nothing.
 LIMIT_MESSAGE = "Sorry, I couldn't complete that request. Please try again with a simpler question."
@@ -302,7 +323,11 @@ def run_turn(
             if status != "open":
                 # On failure, no promise of a follow-up, and no further call that could
                 # try the refund again.
-                text = HANDED_OFF_MESSAGE if status == "escalated" else TOOL_FAILURE_MESSAGE
+                text = (
+                    handoff_message("policy_requires_escalation")
+                    if status == "escalated"
+                    else TOOL_FAILURE_MESSAGE
+                )
                 yield _canned_reply(recorder, text, "answered")
                 return
 
@@ -476,9 +501,9 @@ def _final_reply(
         order_id is not None
         and _escalate_unless_open(context, "policy_requires_escalation", order_id) == "escalated"
     ):
-        return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
+        return _canned_reply(recorder, handoff_message("policy_requires_escalation"), "answered")
     if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
-        return _canned_reply(recorder, HANDED_OFF_MESSAGE, "answered")
+        return _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
     if not response.text.strip():
         return _empty_reply(recorder, held_back)
     return _model_reply(recorder, response)
@@ -587,8 +612,14 @@ def _hand_off(
 ) -> ReplyEvent:
     """Escalate on the agent's own initiative and reply. The reply promises a follow-up only
     if a ticket was opened or noted; otherwise it is the old message, which promises none."""
-    text = HANDED_OFF_MESSAGE if _auto_escalate(context, trigger) else fallback_text
+    text = handoff_message(trigger) if _auto_escalate(context, trigger) else fallback_text
     return _canned_reply(recorder, text, outcome)
+
+
+def handoff_message(trigger: EscalationTrigger) -> str:
+    """The reply when the loop opened a ticket for `trigger`: why, when nothing failed, and
+    the failure wording otherwise. A fixed text per trigger, so no customer text is in it."""
+    return _HANDOFF_MESSAGES.get(trigger, HANDED_OFF_MESSAGE)
 
 
 def _escalate_unless_open(
