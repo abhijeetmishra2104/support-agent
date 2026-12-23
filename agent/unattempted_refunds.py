@@ -7,11 +7,12 @@ when the turn is about to end in a text reply, whether that happened, and if so 
 order, so it can open the ticket the policy would have asked for.
 
 Only the customer's own words in this turn decide whether a refund above the limit was
-asked for. The order is the one the message names, if it names exactly one, or else, when
-it names none, the one order this turn looked up. Either way the store is asked for it as
-the session customer's order, so another customer's order or one that does not exist is
-never escalated, and the policy decides whether it needs a person. The model's words,
-memory notes and earlier turns never decide anything here.
+asked for. The order is the one the sentence asking for the refund names; if it names
+none, the one order this turn looked up; if there is none, the one the message names
+elsewhere. Two or more at the first step that finds any is no order. The store is asked
+for it as the session customer's order, so another customer's order or one that does not
+exist is never escalated, and the policy decides whether it needs a person. The model's
+words, memory notes and earlier turns never decide anything here.
 """
 
 import json
@@ -19,7 +20,7 @@ import logging
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any, Literal
 
-from agent.customer_requests import asks_for_full_refund, asks_for_refund_above, named_order_ids
+from agent.customer_requests import named_order_ids, refund_request_sentences
 from agent.policy.refunds import unattempted_request_escalates
 from agent.tools.base import ToolContext, order_facts
 from agent.tools.store_client import MAX_DB_INT, StoreNotFound, StoreUnavailable
@@ -50,9 +51,10 @@ def unattempted_refund_order(
     agent's limit, or for a full refund, and the turn never called create_refund; None when
     there is none. Reads the store at most once, only when the message asked and no ticket
     is open."""
-    if not (asks_for_refund_above(user_text) or asks_for_full_refund(user_text)):
+    requests = refund_request_sentences(user_text)
+    if not requests:
         return None
-    order_id, outcome = _check(user_text, turn_items, called, context)
+    order_id, outcome = _check(user_text, requests, turn_items, called, context)
     # How the check ended, only: no customer text and no ids.
     logger.info("unattempted refund check outcome=%s", outcome)
     return order_id if outcome == "escalates" else None
@@ -60,6 +62,7 @@ def unattempted_refund_order(
 
 def _check(
     user_text: str,
+    requests: Sequence[str],
     turn_items: Sequence[Mapping[str, Any]],
     called: Collection[str],
     context: ToolContext,
@@ -67,8 +70,7 @@ def _check(
     if "create_refund" in called:
         # The policy already had its chance: its own decision stands.
         return None, "refund_attempted"
-    named = named_order_ids(user_text)
-    candidates = named or _looked_up(turn_items)
+    candidates = _candidates(user_text, requests, turn_items)
     if not candidates:
         return None, "no_order"
     if len(candidates) > 1:
@@ -93,6 +95,21 @@ def _check(
     if not unattempted_request_escalates(customer_id=context.customer_id, order=facts):
         return None, "not_escalated"
     return facts.order_id, "escalates"
+
+
+def _candidates(
+    user_text: str, requests: Sequence[str], turn_items: Sequence[Mapping[str, Any]]
+) -> list[int]:
+    """The orders the request may be about, closest first: those named in the sentences
+    that ask for the refund, else those this turn looked up, else those named anywhere in
+    the message. "I want a full refund on order 1002. Also, where is order 1003?" is about
+    1002 whatever the turn looked up; in "I want a full refund for my headphones. Also,
+    where is order 1003?" the lookup says which order the headphones are."""
+    in_requests: list[int] = []
+    for order_id in (found for sentence in requests for found in named_order_ids(sentence)):
+        if order_id not in in_requests:
+            in_requests.append(order_id)
+    return in_requests or _looked_up(turn_items) or named_order_ids(user_text)
 
 
 def _looked_up(turn_items: Sequence[Mapping[str, Any]]) -> list[int]:

@@ -333,6 +333,20 @@ def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
     return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
 
 
+# The sentences that ask for a refund only a person may approve
+
+
+def refund_request_sentences(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> list[str]:
+    """The message's sentences that ask for a refund above `limit_cents` or for a full
+    refund, lower-cased, so the order such a request is about can be read from them."""
+    return [
+        sentence
+        for sentence in _sentences(text)
+        if _sentence_asks_for_refund_above(sentence, limit_cents)
+        or _sentence_asks_for_full_refund(sentence, limit_cents)
+    ]
+
+
 # The order numbers a message names
 
 # A number followed by a length of time is when, not which: "my order 3 weeks ago", "my
