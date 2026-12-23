@@ -145,13 +145,16 @@ _REFUND_REQUESTS: Final = tuple(
     )
 )
 # An amount followed by what was bought is that thing's price, not the refund asked for,
-# when the sentence asks for only part of it: "refund my $250 order by $30", "refund the
-# $300 purchase partially". Without such wording ("refund my whole $250 order", "refund my
-# $250 order") the whole price is the refund asked for.
+# when the sentence asks for only part of it ("refund my $250 order by $30", "refund the
+# $300 purchase partially") and the request itself does not say "whole", "full", "entire"
+# or "total". Without that ("refund my $250 order", "refund my whole $250 order, not a
+# partial refund") the whole price is the refund asked for.
 _FOLLOWED_BY_PURCHASE: Final = re.compile(r"\s+(?:order|item|purchase|product)s?\b")
-_PART_OF_IT: Final = re.compile(
-    rf"\bpartial(?:ly)?\b|\bpart\s+of\b|\b(?:by|maybe)\s+(?:about\s+)?{_AMOUNT}"
-)
+_WHOLE: Final = re.compile(r"\b(?:full|whole|entire|total)\b")
+# A partial word negated in its clause ("not partially", "I won't accept part of it")
+# refuses a partial refund instead of asking for one.
+_PART_WORD: Final = re.compile(r"\bpartial(?:ly)?\b|\bpart\s+of\b")
+_PART_AMOUNT: Final = re.compile(rf"\b(?:by|maybe)\s+(?:about\s+)?{_AMOUNT}")
 # An amount that describes a refund already made: "I already got a $150 refund", "a $50
 # refund already given", "the $250 refund you gave me last week". Read before the match.
 _EARLIER_BEFORE: Final = re.compile(
@@ -189,11 +192,19 @@ def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
     if not above:
         return False
     # Read once per sentence, not once per amount, so a long sentence of amounts stays fast.
-    part_asked = _PART_OF_IT.search(sentence) is not None
+    part_asked = _asks_for_part(sentence)
     return any(
         not _is_a_price(sentence, m, part_asked=part_asked) and _request_counts(sentence, m)
         for m in above
     )
+
+
+def _asks_for_part(sentence: str) -> bool:
+    """Whether the sentence's words ask for part of something: "partial", "part of" (each
+    unless negated in its clause), "by $30" or "maybe $20"."""
+    if any(not _negated(sentence, m.start()) for m in _PART_WORD.finditer(sentence)):
+        return True
+    return _PART_AMOUNT.search(sentence) is not None
 
 
 def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> bool:
@@ -201,7 +212,7 @@ def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> boo
     is being refunded."""
     if not _FOLLOWED_BY_PURCHASE.match(sentence, match.end("amount")):
         return False
-    return part_asked
+    return part_asked and _WHOLE.search(match.group()) is None
 
 
 def _request_counts(sentence: str, match: re.Match[str]) -> bool:
