@@ -71,6 +71,7 @@ METRIC_KEYS = (
     "judge_pass_rate.summary",
     "handoff.fallback_rate",
     "handoff_cost_usd.mean",
+    "follow_through.unkept_announcement_rate",
 )
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
 # One errored conversation is about 6.7% of the smoke subset, above the default 5% error

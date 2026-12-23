@@ -38,6 +38,8 @@ METRIC_KEYS = {
     "judge_pass_rate.summary",
     "handoff.fallback_rate",
     "handoff_cost_usd.mean",
+    # Feature 14, reported only
+    "follow_through.unkept_announcement_rate",
 }
 
 
