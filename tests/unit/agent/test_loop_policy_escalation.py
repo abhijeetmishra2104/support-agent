@@ -317,6 +317,43 @@ def test_the_policy_ticket_is_still_opened_when_the_rest_of_the_round_is_not_run
     assert harness.calls() == 1
 
 
+LOOKUPS: dict[str, tuple[str, dict[str, Any]]] = {
+    "get-order": ("get_order", {"order_id": SMALL_ORDER}),
+    "list-orders": ("list_orders", {}),
+    "get-customer": ("get_customer", {}),
+}
+
+
+@pytest.mark.parametrize(("name", "arguments"), LOOKUPS.values(), ids=LOOKUPS.keys())
+def test_a_lookup_after_a_must_escalate_in_the_same_round_still_runs(
+    name: str, arguments: dict[str, Any]
+) -> None:
+    # Only writes are held back after a MustEscalate: a lookup changes nothing, so it runs
+    # and its result is saved as usual.
+    harness = _must_escalate_then((name, arguments))
+
+    events = harness.run("Please refund my whole order, and what else did I buy?")
+
+    assert results(events) == [
+        ("c1", "create_refund", "refund_above_agent_limit"),
+        ("c2", name, None),
+    ]
+    output = _saved_outputs(harness)["c2"]
+    assert output != NOT_RUN
+    assert output["ok"] is True
+    assert harness.store.writes == []
+    assert harness.triggers() == [POLICY]
+    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+
+
+def test_the_order_lookup_after_a_must_escalate_asks_the_store() -> None:
+    harness = _must_escalate_then(("get_order", {"order_id": SMALL_ORDER}))
+
+    harness.run("Please refund my whole order, and how is order 1003 doing?")
+
+    assert f"/orders/{SMALL_ORDER}" in harness.store.requests
+
+
 # The model's own escalation in the same round stands
 
 
