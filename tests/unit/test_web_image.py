@@ -643,6 +643,25 @@ def test_the_default_servers_400_carries_the_security_headers() -> None:
     assert _includes_snippet(default), "the default server misses the header snippet"
 
 
+def _size_in_bytes(value: str) -> int:
+    match = re.fullmatch(r"(\d+)([kKmMgG]?)", value)
+    assert match is not None, f"cannot read the size {value!r}"
+    unit = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match.group(2).lower()]
+    return int(match.group(1)) * unit
+
+
+def test_the_app_server_refuses_request_bodies_over_one_kilobyte() -> None:
+    # Only GET and HEAD are served, so no real request has a body; a large one would only
+    # end up in nginx's error log. 0 would turn the check off.
+    sizes = [d.args for d in _app_server().find("client_max_body_size")] or [
+        d.args for d in _nginx(SERVER_TEMPLATE).find("client_max_body_size")
+    ]
+
+    assert sizes, "no client_max_body_size, so nginx's default of 1 MB applies"
+    assert len(sizes[-1]) == 1, sizes
+    assert 0 < _size_in_bytes(sizes[-1][0]) <= 1024, sizes
+
+
 def test_the_server_does_not_send_its_version() -> None:
     tokens = [d.args for d in _nginx(SERVER_TEMPLATE).find("server_tokens")]
     tokens += [d.args for server in _servers() for d in server.find("server_tokens")]
