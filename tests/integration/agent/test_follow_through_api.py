@@ -4,7 +4,9 @@ scripted model.
 
 The customer only ever sees the final reply: the API response, the stream, the transcript
 route, the stored messages and the next turn's request hold neither the held-back reply nor
-the follow-up instruction. The extra call is counted in the conversation's usage.
+the follow-up instruction. The follow-up reaches the model only at the end of the extra
+request's instructions, never in any request's input. The extra call is counted in the
+conversation's usage.
 """
 
 from collections.abc import Iterator
@@ -69,6 +71,24 @@ def _script_one_follow_up(model: ScriptedModel) -> None:
             text_reply(FINAL, input_tokens=1300, output_tokens=40),
         ]
     )
+
+
+def test_extra_request_carries_the_follow_up_in_its_instructions_only(
+    agent_client: TestClient, scripted_model: ScriptedModel
+) -> None:
+    _script_one_follow_up(scripted_model)
+    conversation_id = _start(agent_client)
+
+    _send(agent_client, conversation_id, QUESTION)
+
+    first, second = scripted_model.requests
+    assert second.instructions == first.instructions + "\n\n" + follow_through_prompt()
+    assert follow_through_prompt() not in first.instructions
+    assert not any(follow_through_prompt() in s for s in _strings(first.input))
+    assert not any(follow_through_prompt() in s for s in _strings(second.input))
+    assert [i for i in second.input if i.get("role") == "user"] == [
+        {"role": "user", "content": QUESTION}
+    ]
 
 
 def test_response_holds_only_the_final_reply(
