@@ -70,15 +70,17 @@ _BARE_REQUEST: Final = re.compile(
     r"|(?:please,?\s+)?put\s+me\s+through(?:,?\s+please)?[.!]*"
 )
 _LATER: Final = re.compile(r"\b(?:later|at\s+some\s+point|in\s+the\s+future|next\s+time)\b")
-# A question asks for a person only when it asks the agent to do something: "Can you
-# transfer me...?", "Could I speak to...?". "Is there a person...?" only asks whether one
-# exists. A greeting or "yes," may come first.
+# A question asks for a person only when it asks for permission or for the agent to act:
+# "Could I speak to...?", "Can you transfer me...?". "Is there a person...?" only asks
+# whether one exists, and "Would I need to talk to a manager?" whether one is needed. A
+# greeting or "yes," may come first.
 _ASKING_QUESTION: Final = re.compile(
-    r"(?:(?:hi|hello|hey|yes|ok|okay|so|please),?\s+)*(?:can|could|would|will|may)\s+"
-    r"(?:you|i|we)\b"
+    r"(?:(?:hi|hello|hey|yes|ok|okay|so|please),?\s+)*"
+    r"(?:(?:can|could|may)\s+(?:i|we)|(?:can|could|would|will)\s+you)\b"
 )
+# "whether" too: "Can you tell me whether I'd need to speak to a manager?" asks about one.
 _CONDITION: Final = re.compile(
-    r"\b(?:if|unless|once|when|whenever|after|until|otherwise|in\s+case)\b"
+    r"\b(?:if|unless|once|when|whenever|after|until|otherwise|whether|in\s+case)\b"
 )
 
 
