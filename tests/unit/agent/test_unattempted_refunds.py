@@ -165,6 +165,38 @@ def test_the_memory_eval_openings_are_about_their_order(text: str, order_id: int
     assert found == order_id
 
 
+# Which order: the sentence that asks for the refund decides (review fixes)
+
+
+def test_an_order_named_only_in_another_sentence_gives_way_to_the_turns_lookup() -> None:
+    # The request names no order; "order 1003" belongs to a separate question.
+    order_id, _ = check(
+        "I want a full refund for my headphones. Also, where is order 1003?", lookups=[1002]
+    )
+
+    assert order_id == 1002
+
+
+def test_the_order_named_in_the_request_sentence_wins_over_one_in_another() -> None:
+    order_id, _ = check("I want a full refund on order 1002. Also, where is order 1003?")
+
+    assert order_id == 1002
+
+
+def test_the_order_named_in_the_request_sentence_wins_over_another_sentences_lookup() -> None:
+    order_id, _ = check(
+        "I want a full refund on order 1002. Also, where is order 1003?", lookups=[1003]
+    )
+
+    assert order_id == 1002
+
+
+def test_a_number_before_a_duration_is_no_order_so_the_lookup_is_used() -> None:
+    order_id, _ = check("I placed my order 3 weeks ago and want a full refund", lookups=[1002])
+
+    assert order_id == 1002
+
+
 # AC5: no order to escalate
 
 
@@ -211,6 +243,33 @@ def test_a_message_that_asks_for_no_such_refund_asks_the_store_nothing() -> None
 )
 def test_no_order_is_escalated(text: str) -> None:
     order_id, _ = check(text)
+
+    assert order_id is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Where is order 1002? I might ask for a full refund later.",
+        "A full refund is not what I want, I would like a replacement for order 1002.",
+        "Full refund or not, I need order 1002 delivered by Friday.",
+        "A $250 refund is not what I want for order 1002.",
+        "I may want a $250 refund for order 1002 at some point.",
+    ],
+)
+def test_a_request_negated_or_put_off_after_the_wording_asks_the_store_nothing(
+    text: str,
+) -> None:
+    order_id, store = check(text, lookups=[1002])
+
+    assert order_id is None
+    assert store.requests == []
+
+
+def test_a_full_refund_of_a_small_amount_on_a_large_order_is_not_escalated() -> None:
+    order_id, _ = check(
+        "Please refund me the full amount of $40 for the cable on order 1002.", lookups=[1002]
+    )
 
     assert order_id is None
 
