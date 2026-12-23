@@ -34,9 +34,11 @@ from tests.agent_fakes import (
     StepClock,
     function_call_item,
     message_item,
+    permanent,
     text_reply,
     tool_context,
     tool_request,
+    transient,
 )
 from tests.unit.agent.loop_harness import (
     INSTRUCTIONS,
@@ -448,3 +450,179 @@ def test_each_trimmed_request_logs_one_line_of_counts(caplog: pytest.LogCaptureF
         assert "purpose=turn" in message
         assert CUSTOMER_MARKER not in message
         assert not any(CUSTOMER_MARKER in s for s in strings(record.args))
+
+
+# Review fix: a rejected request is tried once more with every earlier turn left out.
+# The estimate can undercount (rare characters, long JSON), so a request the estimate let
+# through can still be too large; the model then rejects it as a bad request.
+
+EARLIER = "EARLIER-TURN-4b1d"
+
+
+def marked_history(turns: int, length: int) -> list[dict[str, Any]]:
+    """Earlier turns whose customer messages all carry EARLIER."""
+    return [
+        item
+        for number in range(1, turns + 1)
+        for item in [
+            user_item(f"{EARLIER} {_text(length, f'Turn {number}.')}").item,
+            message_item(f"Answer {number}."),
+        ]
+    ]
+
+
+def reject_earlier_turns(request: ModelRequest) -> None:
+    """A model whose context any earlier turn overflows: it rejects every such request."""
+    if holds(request, EARLIER):
+        raise permanent()
+
+
+def retry_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in fit_records(caplog) if "retry" in r.getMessage()]
+
+
+FITS_WHOLE = marked_history(2, 300)
+TRIMMED = marked_history(6, 3000)
+
+
+@pytest.mark.parametrize("history", [FITS_WHOLE, TRIMMED], ids=["fits-whole", "trimmed"])
+def test_a_rejected_request_is_retried_once_without_earlier_turns(
+    history: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    events = harness.run(QUESTION, history, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, retry = harness.model.requests
+    assert holds(first, EARLIER)  # at least one earlier turn was kept
+    assert retry.input == [NOTES_BLOCK, NOTE, user_item(QUESTION).item]
+    assert retry.instructions == first.instructions
+    assert retry.tools == first.tools
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (ANSWER, "answered")
+    assert harness.triggers() == []
+
+
+def test_the_retry_logs_one_line_of_counts(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    history = [
+        item
+        for number in range(2)
+        for item in [
+            user_item(f"{EARLIER} {CUSTOMER_MARKER} {_text(300, str(number))}").item,
+            message_item("Noted."),
+        ]
+    ]
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    harness.run(f"{QUESTION} {CUSTOMER_MARKER}", history, context_tokens=CONTEXT)
+
+    [record] = retry_records(caplog)
+    message = record.getMessage()
+    assert "purpose=turn" in message
+    assert re.search(r"\bleft_out=\d+\b", message)
+    assert CUSTOMER_MARKER not in message
+    assert EARLIER not in message
+    assert not any(CUSTOMER_MARKER in s or EARLIER in s for s in strings(record.args))
+
+
+def test_the_retry_records_each_attempt_and_saves_the_turn_once() -> None:
+    harness = Harness(text_reply(ANSWER))
+    harness.model.before_call = reject_earlier_turns
+
+    harness.run(QUESTION, FITS_WHOLE, context_tokens=CONTEXT)
+
+    calls = harness.recorder.model_calls
+    assert [(c.status, c.error_type) for c in calls] == [
+        ("error", "BadRequestError"),
+        ("ok", None),
+    ]
+    assert harness.recorder.purposes == ["turn", "turn"]
+    saved = [item.item for item in harness.recorder.items]
+    assert saved == [user_item(QUESTION).item, message_item(ANSWER)]
+
+
+def test_a_rejected_retry_hands_off_with_model_failure(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(permanent(), permanent())
+
+    events = harness.run(QUESTION, FITS_WHOLE, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, retry = harness.model.requests  # one retry, never a second
+    assert holds(first, EARLIER)
+    assert retry.input == [NOTES_BLOCK, NOTE, user_item(QUESTION).item]
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert harness.triggers() == ["model_failure"]
+    assert len(retry_records(caplog)) == 1
+
+
+def test_without_context_tokens_a_rejected_request_is_not_retried() -> None:
+    harness = Harness(permanent())
+
+    events = harness.run(QUESTION, FITS_WHOLE, context_items=[NOTES_BLOCK])
+
+    assert len(harness.model.requests) == 1
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert harness.triggers() == ["model_failure"]
+
+
+@pytest.mark.parametrize(
+    ("history", "context_items"),
+    [
+        ([], [NOTES_BLOCK]),
+        (
+            long_history(3, 600),
+            [{"role": "user", "content": _text(40_000, "Transcripts (data):")}],
+        ),
+    ],
+    ids=["first-turn", "every-earlier-turn-already-left-out"],
+)
+def test_a_rejected_request_that_kept_no_earlier_turn_is_not_retried(
+    history: list[dict[str, Any]],
+    context_items: list[dict[str, Any]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(permanent())
+
+    events = harness.run(QUESTION, history, context_items=context_items, context_tokens=CONTEXT)
+
+    assert len(harness.model.requests) == 1
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert harness.triggers() == ["model_failure"]
+    assert retry_records(caplog) == []
+
+
+def test_transient_errors_keep_the_usual_retries_with_the_same_request(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    harness = Harness(transient(), transient(), transient())
+
+    events = harness.run(QUESTION, FITS_WHOLE, context_items=[NOTES_BLOCK], context_tokens=CONTEXT)
+
+    first, *others = harness.model.requests
+    assert len(others) == 2
+    assert all(request == first for request in others)
+    assert holds(first, EARLIER)
+    assert harness.sleep.calls == [1.0, 2.0]
+    reply = last_reply(events)
+    assert (reply.text, reply.outcome) == (handed_off(), "model_failure")
+    assert retry_records(caplog) == []
+
+
+def test_a_transient_error_then_an_answer_sends_the_same_request_again() -> None:
+    harness = Harness(transient(), text_reply(ANSWER))
+
+    events = harness.run(QUESTION, FITS_WHOLE, context_tokens=CONTEXT)
+
+    first, again = harness.model.requests
+    assert again == first
+    assert holds(again, EARLIER)
+    assert last_reply(events).text == ANSWER
