@@ -368,3 +368,107 @@ def test_a_summary_naming_another_customers_order_is_stored_as_the_fallback(
     ticket = _only_ticket(store)
     assert ticket["handoff"]["source"] == "fallback"
     assert "2001" not in json.dumps(ticket["handoff"]) + ticket["summary"]
+
+
+# Feature 15: the real store accepts the tickets the loop opens in code
+
+
+LARGE_ORDER = 1004
+
+
+@pytest.fixture
+def large_order_store(client: TestClient) -> TestClient:
+    """The usual fixture plus customer 1's $300 order, delivered 5 days before BASE_TIME."""
+    load(client, _fixture().order(LARGE_ORDER, 1, total_cents=30_000, placed_days_ago=8).build())
+    return client
+
+
+def test_a_must_escalate_refund_is_stored_as_a_policy_ticket_and_nothing_is_refunded(
+    large_order_store: TestClient, agent_sessions: sessionmaker[Session], migrated_engine: Engine
+) -> None:
+    agent = Agent(large_order_store, agent_sessions)
+    conversation_id = agent.start()
+
+    events = agent.turn(
+        conversation_id,
+        f"Refund $150 on order 1004, it arrived broken. {CUSTOMER_MARKER}",
+        tool_request(
+            ("create_refund", {"order_id": LARGE_ORDER, "amount_cents": 15_000, "reason": "Broken"})
+        ),
+        summary_reply(
+            customer_goal="Get $150.00 back for a broken item on order 1004.",
+            next_step="Review the refund request for order 1004.",
+        ),
+    )
+
+    assert agent.outputs(events) == [("create_refund", "refund_above_agent_limit")]
+    ticket = _only_ticket(large_order_store)
+    assert (ticket["customer_id"], ticket["order_id"], ticket["status"]) == (1, LARGE_ORDER, "open")
+    assert ticket["reason"] == "policy_requires_escalation"
+    assert ticket["handoff"]["trigger"] == "policy_requires_escalation"
+    assert CUSTOMER_MARKER not in ticket["reason"]
+    assert count_rows(migrated_engine, "refunds") == 0
+    assert agent.transcript(conversation_id).status == "escalated"
+
+
+def test_a_request_for_a_person_is_stored_as_a_human_request_ticket(
+    agent: Agent, store: TestClient
+) -> None:
+    conversation_id = agent.start()
+
+    agent.turn(
+        conversation_id,
+        f"I want to talk to a person. {CUSTOMER_MARKER}",
+        text_reply("I can help with most things here. What seems to be the problem?"),
+        summary_reply(
+            customer_goal="Speak to a person.", next_step="Contact the customer to help."
+        ),
+    )
+
+    ticket = _only_ticket(store)
+    assert (ticket["customer_id"], ticket["order_id"]) == (1, None)
+    assert ticket["reason"] == "customer_requested_human"
+    assert ticket["handoff"]["trigger"] == "customer_requested_human"
+    assert CUSTOMER_MARKER not in ticket["reason"]
+
+
+@pytest.mark.parametrize(
+    ("text", "steps_before_summary", "trigger"),
+    [
+        (
+            "Refund $150 on order 1004.",
+            [
+                tool_request(
+                    (
+                        "create_refund",
+                        {"order_id": LARGE_ORDER, "amount_cents": 15_000, "reason": "Broken"},
+                    )
+                )
+            ],
+            "policy_requires_escalation",
+        ),
+        (
+            "A human, please.",
+            [text_reply("What seems to be the problem?")],
+            "customer_requested_human",
+        ),
+    ],
+    ids=["policy", "human"],
+)
+def test_the_store_accepts_the_fallback_summary_for_each_new_trigger(
+    large_order_store: TestClient,
+    agent_sessions: sessionmaker[Session],
+    text: str,
+    steps_before_summary: list[ModelResponse],
+    trigger: str,
+) -> None:
+    agent = Agent(large_order_store, agent_sessions)
+    conversation_id = agent.start()
+
+    agent.turn(conversation_id, f"{text} {CUSTOMER_MARKER}", *steps_before_summary, permanent())
+
+    ticket = _only_ticket(large_order_store)
+    assert (ticket["handoff"]["source"], ticket["handoff"]["trigger"]) == ("fallback", trigger)
+    assert ticket["reason"] == trigger
+    assert trigger in ticket["handoff"]["stop_reason"]
+    assert CUSTOMER_MARKER not in json.dumps(ticket["handoff"]) + ticket["summary"]

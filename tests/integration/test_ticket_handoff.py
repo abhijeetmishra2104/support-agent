@@ -128,6 +128,34 @@ def test_every_documented_handoff_shape_is_accepted(
     assert response.json()["handoff"] == handoff
 
 
+@pytest.mark.parametrize("trigger", ["policy_requires_escalation", "customer_requested_human"])
+@pytest.mark.parametrize("source", ["model", "fallback"])
+def test_the_triggers_the_agent_opens_in_code_are_accepted(
+    client: TestClient, trigger: str, source: str
+) -> None:
+    # Feature 15: the agent opens a ticket itself when policy requires it and when the
+    # customer asks for a person; the ticket's reason is the trigger's code.
+    handoff = handoff_summary(trigger=trigger, source=source)
+
+    response = create_ticket(client, ticket_body(reason=trigger, handoff=handoff))
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["handoff"] == handoff
+    assert body["reason"] == trigger
+    assert client.get(f"/tickets/{body['id']}").json()["handoff"]["trigger"] == trigger
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    ["policy_required", "customer_requested", "Customer_Requested_Human", "human", ""],
+)
+def test_a_trigger_close_to_a_new_one_is_still_rejected(
+    client: TestClient, migrated_engine: Engine, trigger: str
+) -> None:
+    assert_rejected(client, migrated_engine, with_handoff_change(("trigger",), trigger))
+
+
 def test_ticket_without_a_handoff_has_null_handoff(client: TestClient) -> None:
     body = {k: v for k, v in ticket_body().items() if k != "handoff"}
 
