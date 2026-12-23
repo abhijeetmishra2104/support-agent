@@ -92,6 +92,71 @@ def test_an_amount_describing_an_earlier_refund_does_not_count(text: str) -> Non
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "Please partially refund my $250 order by $30.",
+        "Can you refund my $250 order partially, maybe $20?",
+        "Refund my $250 item by $30, please.",
+        "Please refund the $300 purchase partially, $25 is fine.",
+        "Refund my $199 product by $15.",
+    ],
+)
+def test_the_price_of_the_order_being_refunded_does_not_count(text: str) -> None:
+    # "refund my $250 order" names what is refunded and its price, not the amount asked for.
+    assert asks_for_refund_above(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "My last refund of $150 took ages.",
+        "My previous refund of $200 never arrived.",
+        "The earlier refund of $150 was wrong.",
+    ],
+)
+def test_an_earlier_refund_named_as_last_previous_or_earlier_does_not_count(text: str) -> None:
+    assert asks_for_refund_above(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want a refund of $250.00 for order 1001.",
+        "Refund me the full $279.",
+        "Refund the full $249.00.",
+        "Please refund $1,299.99 on order 43005.",
+        "Refund my $250, please.",
+    ],
+)
+def test_a_refund_amount_not_followed_by_order_wording_still_counts(text: str) -> None:
+    assert asks_for_refund_above(text) is True
+
+
+HUGE_NUMBERS = {
+    "plain": "9" * 5000,
+    "grouped": "1" + ",999" * 2000,
+    "decimals": "9" * 5000 + ".99",
+}
+
+
+@pytest.mark.parametrize("digits", HUGE_NUMBERS.values(), ids=HUGE_NUMBERS.keys())
+def test_a_number_with_thousands_of_digits_is_not_an_amount(digits: str) -> None:
+    # Python refuses int() on more than 4,300 digits; the amount pattern must never hand it
+    # one, and a number that long is no amount anyone asks for.
+    for text in (
+        f"I want a refund of ${digits}.",
+        f"Refund me the full ${digits}.",
+        f"I want a refund of {digits} dollars.",
+        f"I want my ${digits} back.",
+    ):
+        assert asks_for_refund_above(text) is False
+
+
+def test_a_number_with_thousands_of_digits_does_not_break_the_human_check() -> None:
+    assert asks_for_human(f"Order {'9' * 5000}. Let me talk to a person.") is True
+
+
+@pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("I want a refund of $100.00.", False),
@@ -183,6 +248,68 @@ NOT_HUMAN_REQUESTS = [
 @pytest.mark.parametrize("text", NOT_HUMAN_REQUESTS)
 def test_a_message_that_does_not_clearly_ask_for_a_person_does_not_count(text: str) -> None:
     assert asks_for_human(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Put me through.",
+        "Put me through, please.",
+        "Please put me through to someone.",
+    ],
+)
+def test_put_me_through_counts_alone_or_to_a_person(text: str) -> None:
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You've put me through hell with this order.",
+        "This company has put me through so much stress.",
+        "You have put me through so much stress.",
+    ],
+)
+def test_put_me_through_in_another_sense_does_not_count(text: str) -> None:
+    # "put me through" asks for a person only when it names one or is the whole sentence.
+    assert asks_for_human(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Would I need to talk to a manager for that?",
+        "Will I have to speak to an agent to get this fixed?",
+        "Can you tell me whether I'd need to speak to a manager?",
+    ],
+)
+def test_a_question_about_whether_a_person_is_needed_does_not_count(text: str) -> None:
+    # A question counts only when it asks for the person: "can/could/may I (or we)", or
+    # "can/could/would/will you". "whether" makes what follows a condition.
+    assert asks_for_human(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Can I speak to a human?",
+        "Can you transfer me to a manager?",
+        "Could you please connect me with someone who can help?",
+        "May I speak to a manager?",
+        "Could we talk to a person?",
+        "Would you connect me to a human?",
+        "Will you put me through to a person?",
+        "Yes, can I speak to a human?",
+        "OK, could I talk to a person?",
+        "So can I speak to a manager?",
+        "Please, can I talk to someone?",
+        "Hi, can I speak to a human?",
+        "Hello, could I talk to a person?",
+        "Hey, can you connect me to an agent?",
+    ],
+)
+def test_a_question_asking_for_a_person_still_counts(text: str) -> None:
+    assert asks_for_human(text) is True
 
 
 def test_one_clear_sentence_is_enough_among_others() -> None:
