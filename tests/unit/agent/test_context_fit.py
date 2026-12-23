@@ -921,3 +921,533 @@ def test_log_fit_for_a_handoff_names_its_purpose(caplog: pytest.LogCaptureFixtur
     assert fitted.levelno == logging.INFO
     assert not_fitted.levelno == logging.WARNING
     assert "fits=False" in not_fitted.getMessage()
+
+
+# Feature 17, AC1 to AC3: recalled memory notes give way, lowest-ranked first, but only once
+# every earlier turn is already left out. The loop passes `fewer_notes`: entry i is the
+# context items with the i+1 lowest-ranked notes left out, the last entry none at all (no
+# memory block). A request that fits keeps every note; with no notes left and still too
+# large, it is sent as feature 16 sends it. The log line gains notes_left_out, a count.
+
+NOTE_COUNT = 5
+
+
+def note_text(number: int, length: int = 280) -> str:
+    """A note of `length` characters (the store keeps at most 300) carrying its marker."""
+    return _text(length, f"NOTE-{number}-MARK")
+
+
+def notes_of(texts: Sequence[str]) -> list[Any]:
+    from tests.agent_fakes import memory_note
+
+    return [memory_note(number, text) for number, text in enumerate(texts, start=1)]
+
+
+# Best-ranked first, as recall returns them and the service keeps them.
+NOTES = notes_of([note_text(n) for n in range(1, NOTE_COUNT + 1)])
+
+
+def block(notes: Sequence[Any]) -> dict[str, Any]:
+    from agent.prompts import memory_block
+
+    return memory_block(notes)
+
+
+def fewer_notes(notes: Sequence[Any]) -> tuple[list[dict[str, Any]], ...]:
+    """What the loop passes: the block with the 1, 2, ... lowest-ranked notes left out, the
+    last entry with every note out and so no block at all."""
+    return tuple([block(notes[:kept])] if kept else [] for kept in range(len(notes) - 1, -1, -1))
+
+
+def fit_with_notes(
+    earlier: Sequence[dict[str, Any]],
+    current: Sequence[dict[str, Any]],
+    *,
+    budget: int,
+    notes: Sequence[Any] = NOTES,
+    likely: bool = False,
+    instructions: str = INSTRUCTIONS,
+    tools: Sequence[dict[str, Any]] = TOOLS,
+) -> Any:
+    from agent.context_fit import fit_turn
+
+    return fit_turn(
+        instructions=instructions,
+        tools=tools,
+        context_items=[block(notes)],
+        earlier=earlier,
+        current=current,
+        context_tokens=budget,
+        likely=likely,
+        fewer_notes=fewer_notes(notes),
+    )
+
+
+def rule_size(
+    items: Sequence[dict[str, Any]],
+    *,
+    likely: bool,
+    instructions: str = INSTRUCTIONS,
+    tools: Sequence[dict[str, Any]] = TOOLS,
+) -> int:
+    """The size each rule compares with the context: the likely fit the divided estimate,
+    the conservative fit the estimate plus the answer reserve."""
+    if likely:
+        return likely_size(items, instructions, tools)
+    return estimate(items, instructions, tools) + reserve()
+
+
+def expected_notes_fit(
+    earlier: Sequence[dict[str, Any]],
+    current: Sequence[dict[str, Any]],
+    *,
+    budget: int,
+    notes: Sequence[Any] = NOTES,
+    likely: bool = False,
+    instructions: str = INSTRUCTIONS,
+    tools: Sequence[dict[str, Any]] = TOOLS,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """What the spec asks for: feature 16's fit first (everything, else the fewest oldest
+    turns left out); only when even every earlier turn left out does not fit, the fewest
+    lowest-ranked notes left out that make it fit, else every note. The fixed note stands
+    in for the turns only when there were earlier turns. With it, how many turns and how
+    many notes were left out."""
+    from agent.context_fit import split_turns
+
+    def fitting(items: Sequence[dict[str, Any]]) -> bool:
+        size = rule_size(items, likely=likely, instructions=instructions, tools=tools)
+        return size <= budget
+
+    full = [block(notes)]
+    everything = [*full, *earlier, *current]
+    if fitting(everything):
+        return everything, 0, 0
+    turns = split_turns(earlier)
+    for left_out in range(1, len(turns) + 1):
+        candidate = [*full, note(), *flatten(turns[left_out:]), *current]
+        if fitting(candidate):
+            return candidate, left_out, 0
+    tail = [note()] if earlier else []
+    for notes_out, items in enumerate(fewer_notes(notes), start=1):
+        candidate = [*items, *tail, *current]
+        if fitting(candidate):
+            return candidate, len(turns), notes_out
+    return [*tail, *current], len(turns), len(notes)
+
+
+def orders_output(count: int = 6) -> str:
+    """A list_orders result as the tool returns it: the order list fetched in the turn."""
+    orders = [
+        {
+            "id": 1000 + n,
+            "status": "delivered",
+            "placed_at": f"2026-11-0{n % 9 + 1}T10:00:00+00:00",
+            "total_cents": 4500 + n,
+            "refunded_cents": 0,
+        }
+        for n in range(count)
+    ]
+    return json.dumps({"ok": True, "data": orders})
+
+
+def first_turn() -> list[dict[str, Any]]:
+    """The demo's first turn: the question, then the order list fetched for it."""
+    return [
+        user("Where is order 1003?"),
+        function_call_item("c_orders", "list_orders", "{}"),
+        output("c_orders", orders_output()),
+    ]
+
+
+RULES = pytest.mark.parametrize("likely", [True, False], ids=["likely", "conservative"])
+
+
+@RULES
+def test_a_first_turn_over_the_budget_leaves_out_the_fewest_lowest_ranked_notes(
+    likely: bool,
+) -> None:
+    current = first_turn()
+    budget = rule_size([block(NOTES[:3]), *current], likely=likely)
+    assert rule_size([block(NOTES[:4]), *current], likely=likely) > budget  # 3 is the most
+
+    fitted = fit_with_notes([], current, budget=budget, likely=likely)
+
+    assert fitted.items == [block(NOTES[:3]), *current]
+    assert fitted.notes_left_out == 2
+    assert fitted.left_out == 0
+
+
+@RULES
+def test_the_kept_notes_are_the_best_ranked_in_their_order(likely: bool) -> None:
+    current = first_turn()
+    budget = rule_size([block(NOTES[:2]), *current], likely=likely)
+
+    fitted = fit_with_notes([], current, budget=budget, likely=likely)
+
+    sent = json.dumps(fitted.items)
+    kept = [n for n in range(1, NOTE_COUNT + 1) if f"NOTE-{n}-MARK" in sent]
+    assert kept == [1, 2]
+    assert sent.index("NOTE-1-MARK") < sent.index("NOTE-2-MARK")
+
+
+@RULES
+def test_a_first_turn_that_fits_without_notes_sends_no_trimmed_note(likely: bool) -> None:
+    # The fixed note says earlier messages are not shown: on a first turn there are none.
+    current = first_turn()
+    budget = rule_size([block(NOTES[:1]), *current], likely=likely)
+
+    fitted = fit_with_notes([], current, budget=budget, likely=likely)
+
+    assert note() not in fitted.items
+    assert fitted.items == [block(NOTES[:1]), *current]
+
+
+def test_every_note_out_and_still_too_large_sends_only_the_current_turn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    current = first_turn()
+
+    fitted = fit_with_notes([], current, budget=1)
+
+    assert fitted.items == current
+    assert fitted.notes_left_out == NOTE_COUNT
+    assert fitted.left_out == 0
+    [record] = fit_records(caplog)
+    assert record.levelno == logging.WARNING
+    assert "fits=False" in record.getMessage()
+    assert logged_number(record, "notes_left_out") == NOTE_COUNT
+
+
+def test_with_earlier_turns_and_every_note_out_only_the_trimmed_note_and_turn_are_sent() -> None:
+    earlier = flatten(text_turn(n, 600) for n in range(4))
+    current = first_turn()
+
+    fitted = fit_with_notes(earlier, current, budget=1)
+
+    assert fitted.items == [note(), *current]
+    assert (fitted.left_out, fitted.notes_left_out) == (4, NOTE_COUNT)
+
+
+@RULES
+def test_every_earlier_turn_leaves_before_any_note(likely: bool) -> None:
+    earlier = flatten(text_turn(n, 600) for n in range(4))
+    current = first_turn()
+    budget = rule_size([block(NOTES[:4]), note(), *current], likely=likely)
+    assert rule_size([block(NOTES), note(), *current], likely=likely) > budget
+
+    fitted = fit_with_notes(earlier, current, budget=budget, likely=likely)
+
+    assert fitted.items == [block(NOTES[:4]), note(), *current]
+    assert (fitted.left_out, fitted.notes_left_out) == (4, 1)
+
+
+@RULES
+def test_turns_leaving_out_is_enough_so_every_note_stays(likely: bool) -> None:
+    turns = [text_turn(n, 1200) for n in range(6)]
+    earlier, current = flatten(turns), first_turn()
+    budget = rule_size([block(NOTES), note(), *flatten(turns[4:]), *current], likely=likely)
+
+    fitted = fit_with_notes(earlier, current, budget=budget, likely=likely)
+
+    assert fitted.items == [block(NOTES), note(), *flatten(turns[4:]), *current]
+    assert (fitted.left_out, fitted.notes_left_out) == (4, 0)
+
+
+GRID_EARLIER = flatten([text_turn(1, 500), tool_turn(2, rounds=1), text_turn(3, 400)])
+GRID_CURRENT = [
+    user("Where is order 1003?"),
+    function_call_item("c_orders", "list_orders", "{}"),
+    output("c_orders", orders_output(3)),
+]
+
+
+@RULES
+@pytest.mark.parametrize("budget", range(100, 3001, 50))
+@pytest.mark.parametrize("history", ["first-turn", "later-turn"])
+def test_the_fit_with_notes_matches_the_spec_at_every_budget(
+    budget: int, likely: bool, history: str
+) -> None:
+    earlier = GRID_EARLIER if history == "later-turn" else []
+    args: dict[str, Any] = {"instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    fitted = fit_with_notes(earlier, GRID_CURRENT, budget=budget, likely=likely, **args)
+
+    expected = expected_notes_fit(earlier, GRID_CURRENT, budget=budget, likely=likely, **args)
+    assert (fitted.items, fitted.left_out, fitted.notes_left_out) == expected
+
+
+@RULES
+@pytest.mark.parametrize("budget", [1, 200, 500, 800, 1100, 1400, 1700, 2000, 3000, 6000])
+def test_the_whole_current_turn_with_its_order_list_is_always_kept(
+    budget: int, likely: bool
+) -> None:
+    args: dict[str, Any] = {"instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    fitted = fit_with_notes(GRID_EARLIER, GRID_CURRENT, budget=budget, likely=likely, **args)
+
+    assert fitted.items[len(fitted.items) - len(GRID_CURRENT) :] == GRID_CURRENT
+
+
+@RULES
+@pytest.mark.parametrize("budget", range(100, 3001, 50))
+def test_notes_are_left_out_only_when_every_earlier_turn_is(budget: int, likely: bool) -> None:
+    from agent.context_fit import split_turns
+
+    args: dict[str, Any] = {"instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    fitted = fit_with_notes(GRID_EARLIER, GRID_CURRENT, budget=budget, likely=likely, **args)
+
+    kept_earlier = [item for item in GRID_EARLIER if item in fitted.items]
+    if fitted.notes_left_out > 0:
+        assert fitted.left_out == len(split_turns(GRID_EARLIER))
+        assert kept_earlier == []
+    if kept_earlier:
+        assert fitted.items[0] == block(NOTES)
+
+
+@RULES
+@pytest.mark.parametrize("budget", range(100, 3001, 100))
+def test_the_block_sent_is_always_a_prefix_of_the_ranked_notes(budget: int, likely: bool) -> None:
+    args: dict[str, Any] = {"instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    fitted = fit_with_notes([], GRID_CURRENT, budget=budget, likely=likely, **args)
+
+    kept = NOTE_COUNT - fitted.notes_left_out
+    expected_head = [block(NOTES[:kept])] if kept else []
+    assert fitted.items == [*expected_head, *GRID_CURRENT]
+
+
+# AC2: a request that fits keeps every note
+
+
+@RULES
+def test_a_request_that_fits_keeps_every_note_and_logs_nothing(
+    likely: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    earlier = text_turn(1, 200)
+    current = first_turn()
+
+    fitted = fit_with_notes(earlier, current, budget=CONTEXT * 2, likely=likely)
+
+    assert fitted.items == [block(NOTES), *earlier, *current]
+    assert (fitted.left_out, fitted.notes_left_out) == (0, 0)
+    assert fit_records(caplog) == []
+
+
+@RULES
+@pytest.mark.parametrize("budget", range(2000, 6001, 250))
+def test_no_fewer_notes_gives_feature_16s_fit_at_every_budget(budget: int, likely: bool) -> None:
+    from agent.context_fit import fit_turn
+
+    earlier = flatten([text_turn(1, 900), tool_turn(2), text_turn(3, 700), tool_turn(4, 2)])
+    current = [user("Where is my order 1003?")]
+    common: dict[str, Any] = {
+        "instructions": SHORT_INSTRUCTIONS,
+        "tools": [],
+        "context_items": [block(NOTES)],
+        "earlier": earlier,
+        "current": current,
+        "context_tokens": budget,
+        "likely": likely,
+    }
+
+    with_empty = fit_turn(**common, fewer_notes=())
+    without = fit_turn(**common)
+
+    expected, left_out = expected_fit(
+        earlier,
+        current,
+        context_items=[block(NOTES)],
+        budget=budget,
+        instructions=SHORT_INSTRUCTIONS,
+        tools=[],
+        likely=likely,
+    )
+    assert with_empty.items == without.items == expected
+    assert with_empty.left_out == left_out
+    assert with_empty.notes_left_out == 0
+
+
+def test_no_fewer_notes_never_leaves_out_the_context_items_of_a_first_turn() -> None:
+    from agent.context_fit import fit_turn
+
+    current = first_turn()
+
+    fitted = fit_turn(
+        instructions=INSTRUCTIONS,
+        tools=TOOLS,
+        context_items=[block(NOTES)],
+        earlier=[],
+        current=current,
+        context_tokens=1,
+        fewer_notes=(),
+    )
+
+    assert fitted.items == [block(NOTES), *current]
+    assert fitted.notes_left_out == 0
+
+
+def test_a_context_size_of_zero_keeps_every_note(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    earlier = flatten(text_turn(n, 3000) for n in range(6))
+    current = first_turn()
+
+    fitted = fit_with_notes(earlier, current, budget=0)
+
+    assert fitted.items == [block(NOTES), *earlier, *current]
+    assert (fitted.left_out, fitted.notes_left_out) == (0, 0)
+    assert fit_records(caplog) == []
+
+
+def test_fit_turn_input_passes_fewer_notes_on() -> None:
+    from agent.context_fit import fit_turn_input
+
+    current = first_turn()
+    budget = rule_size([block(NOTES[:3]), *current], likely=False)
+
+    items = fit_turn_input(
+        instructions=INSTRUCTIONS,
+        tools=TOOLS,
+        context_items=[block(NOTES)],
+        earlier=[],
+        current=current,
+        context_tokens=budget,
+        fewer_notes=fewer_notes(NOTES),
+    )
+
+    assert items == [block(NOTES[:3]), *current]
+
+
+def test_the_given_items_and_fewer_notes_are_not_changed() -> None:
+    from agent.context_fit import fit_turn
+
+    context_items = [block(NOTES)]
+    earlier = flatten(text_turn(n, 900) for n in range(3))
+    current = first_turn()
+    fewer = fewer_notes(NOTES)
+    before = copy.deepcopy([context_items, earlier, current, list(fewer)])
+
+    fit_turn(
+        instructions=INSTRUCTIONS,
+        tools=TOOLS,
+        context_items=context_items,
+        earlier=earlier,
+        current=current,
+        context_tokens=1,
+        fewer_notes=fewer,
+    )
+
+    assert [context_items, earlier, current, list(fewer)] == before
+
+
+# AC3: the log line holds counts only
+
+
+def test_leaving_out_notes_logs_one_info_line_with_the_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    earlier = flatten(text_turn(n, 600) for n in range(3))
+    current = first_turn()
+    budget = rule_size([block(NOTES[:3]), note(), *current], likely=False)
+
+    fit_with_notes(earlier, current, budget=budget)
+
+    [record] = fit_records(caplog)
+    message = record.getMessage()
+    assert record.levelno == logging.INFO
+    assert "purpose=turn" in message
+    assert "fits=True" in message
+    assert logged_number(record, "left_out") == 3
+    assert logged_number(record, "notes_left_out") == 2
+    assert logged_number(record, "context_tokens") == budget
+
+
+def test_turns_left_out_without_notes_logs_notes_left_out_zero(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    turns = [text_turn(n, 1200) for n in range(6)]
+    current = first_turn()
+    budget = rule_size([block(NOTES), note(), *flatten(turns[4:]), *current], likely=False)
+
+    fit_with_notes(flatten(turns), current, budget=budget)
+
+    [record] = fit_records(caplog)
+    assert logged_number(record, "left_out") == 4
+    assert logged_number(record, "notes_left_out") == 0
+
+
+def test_the_notes_log_line_holds_no_note_or_customer_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    marked = notes_of([f"{CUSTOMER_MARKER} {note_text(n, 250)}" for n in range(1, 6)])
+    current = [user(f"Where is order 1003? {CUSTOMER_MARKER}")]
+
+    fitted = fit_with_notes([], current, budget=1, notes=marked)
+
+    assert fitted.notes_left_out == NOTE_COUNT
+    records = fit_records(caplog)
+    assert records
+    for record in records:
+        message = record.getMessage()
+        assert CUSTOMER_MARKER not in message
+        assert "NOTE-1-MARK" not in message
+        assert not any(CUSTOMER_MARKER in s or "MARK" in s for s in strings(record.args))
+
+
+def test_log_fit_adds_the_number_of_notes_left_out(caplog: pytest.LogCaptureFixture) -> None:
+    from agent.context_fit import log_fit
+
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    log_fit(
+        "turn",
+        left_out=2,
+        estimated_before=5000,
+        estimated_after=3900,
+        context_tokens=CONTEXT,
+        fitted=True,
+        rule="likely",
+        notes_left_out=3,
+    )
+    log_fit(
+        "turn",
+        left_out=2,
+        estimated_before=5000,
+        estimated_after=3900,
+        context_tokens=CONTEXT,
+        fitted=True,
+    )
+
+    with_notes, without = fit_records(caplog)
+    assert logged_number(with_notes, "notes_left_out") == 3
+    assert logged_number(with_notes, "left_out") == 2
+    assert logged_number(without, "notes_left_out") == 0
+
+
+def test_log_retry_names_the_no_notes_kind_and_its_count(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from agent.context_fit import log_retry
+
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+
+    log_retry(
+        attempt=4,
+        kind="no_notes",
+        left_out=3,
+        estimated=3900,
+        context_tokens=CONTEXT,
+        notes_left_out=NOTE_COUNT,
+    )
+
+    [record] = fit_records(caplog)
+    message = record.getMessage()
+    assert record.levelno == logging.WARNING
+    assert "kind=no_notes" in message
+    assert logged_number(record, "attempt") == 4
+    assert logged_number(record, "notes_left_out") == NOTE_COUNT
