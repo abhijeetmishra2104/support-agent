@@ -770,6 +770,7 @@ class AgentService:
             model=self.model,
             sleep=self.sleep,
             clock=self.clock,
+            context_tokens=self.context_tokens,
         )
 
 

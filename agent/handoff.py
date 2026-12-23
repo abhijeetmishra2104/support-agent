@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from agent.context_fit import estimate_request_tokens, fits, log_fit
 from agent.conversations import (
     DbTurnRecorder,
     StoredItem,
@@ -162,6 +163,7 @@ def summary_request(
     customer_id: int,
     *,
     in_progress: Sequence[TranscriptEntry] = (),
+    context_tokens: int = 0,
 ) -> ModelRequest:
     """The summary call: the prompt from a file, and the conversation as one JSON block.
 
@@ -169,10 +171,63 @@ def summary_request(
     the summariser; one block of data keeps them data. `in_progress` is the round still
     running, which includes the escalate_to_human call that started this handoff; its steps
     are marked so the summary does not report them as unfinished attempts.
+
+    With a context size (0 means none), more of the oldest steps are left out until the
+    request fits it, as for a turn request.
     """
     steps = [_step(entry) for entry in entries]
     steps += [{**_step(entry), "in_progress": True} for entry in in_progress]
-    steps, omitted = _fit_for_summary(steps)
+    total = len(steps)
+    steps, _ = _fit_for_summary(steps)
+    summary = _summary_call(steps, total - len(steps), request, customer_id)
+    if fits(summary, context_tokens, purpose="handoff"):
+        return summary
+    return _fit_to_context(summary, steps, total, request, customer_id, context_tokens)
+
+
+def _fit_to_context(
+    summary: ModelRequest,
+    steps: list[dict[str, Any]],
+    total: int,
+    request: EscalationRequest,
+    customer_id: int,
+    context_tokens: int,
+) -> ModelRequest:
+    """The summary call, built from `steps`, with the oldest steps left out one at a time
+    until it fits the context. The first customer message and the round in progress always
+    stay; if it still does not fit, it is sent with only those, and a summary the model
+    cannot write falls back to the code-written one."""
+    before = estimate_request_tokens(summary)
+    left_out = 0
+    while not fits(summary, context_tokens, purpose="handoff"):
+        oldest = _oldest_to_leave_out(steps)
+        if oldest is None:
+            break
+        steps = [*steps[:oldest], *steps[oldest + 1 :]]
+        left_out += 1
+        summary = _summary_call(steps, total - len(steps), request, customer_id)
+    log_fit(
+        "handoff",
+        left_out=left_out,
+        estimated_before=before,
+        estimated_after=estimate_request_tokens(summary),
+        context_tokens=context_tokens,
+        fitted=fits(summary, context_tokens, purpose="handoff"),
+    )
+    return summary
+
+
+def _oldest_to_leave_out(steps: Sequence[dict[str, Any]]) -> int | None:
+    """The oldest step that is neither the first customer message nor in progress."""
+    first = _first_customer_message(steps)
+    return next(
+        (i for i, step in enumerate(steps) if i != first and not step.get("in_progress")), None
+    )
+
+
+def _summary_call(
+    steps: list[dict[str, Any]], omitted: int, request: EscalationRequest, customer_id: int
+) -> ModelRequest:
     data = {
         "session_customer_id": customer_id,
         "escalation": {
@@ -199,7 +254,7 @@ def _step(entry: TranscriptEntry) -> dict[str, Any]:
 def _fit_for_summary(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """The first customer message, which usually states the goal, plus the newest steps
     within the caps; and how many steps were left out."""
-    first = next((i for i, step in enumerate(steps) if step["kind"] == "user"), None)
+    first = _first_customer_message(steps)
     budget = SUMMARY_INPUT_CHARS - (_chars(steps[first]) if first is not None else 0)
     kept: list[int] = []
     for index in reversed(range(len(steps))):
@@ -214,6 +269,10 @@ def _fit_for_summary(steps: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
         kept.append(first)
     kept.sort()
     return [steps[i] for i in kept], len(steps) - len(kept)
+
+
+def _first_customer_message(steps: Sequence[dict[str, Any]]) -> int | None:
+    return next((i for i, step in enumerate(steps) if step["kind"] == "user"), None)
 
 
 _STEP_FIELDS = {"kind", "text", "tool_name", "call_id", "arguments", "output", "trigger", "action"}
@@ -574,7 +633,10 @@ class ConversationHandoff:
         model: ModelClient,
         sleep: Callable[[float], None],
         clock: Callable[[], float],
+        context_tokens: int = 0,
     ) -> None:
+        """`context_tokens` is the model's context size, which the summary request is
+        fitted to; 0 sends it whole."""
         self._sessions = sessions
         self._conversation_id = conversation_id
         self._customer_id = customer_id
@@ -582,6 +644,7 @@ class ConversationHandoff:
         self._model = model
         self._sleep = sleep
         self._clock = clock
+        self._context_tokens = context_tokens
         self._recorder = DbTurnRecorder(sessions, conversation_id)
 
     def open_ticket_id(self) -> int | None:
@@ -799,7 +862,13 @@ class ConversationHandoff:
         try:
             response = complete_with_retries(
                 self._model,
-                summary_request(saved, request, self._customer_id, in_progress=in_progress),
+                summary_request(
+                    saved,
+                    request,
+                    self._customer_id,
+                    in_progress=in_progress,
+                    context_tokens=self._context_tokens,
+                ),
                 lambda record: self._recorder.add_model_call(record, purpose="handoff"),
                 self._sleep,
                 self._clock,
