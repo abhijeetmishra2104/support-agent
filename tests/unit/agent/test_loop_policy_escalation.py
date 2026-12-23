@@ -218,6 +218,105 @@ def test_an_allowed_refund_in_the_same_round_as_a_must_escalate_is_still_made_on
     assert last_reply(events) == ReplyEvent(handed_off(), "answered")
 
 
+# Once a call returns MustEscalate, the rest of its round is not run (review fix V1)
+
+NOT_RUN = {"ok": False, "error": "not_run", "message": "The tool call was not run."}
+PLACED_ORDER = 1008  # customer 1's $60.00 order, placed and not yet shipped
+
+
+def _saved_outputs(harness: Harness) -> dict[str, dict[str, Any]]:
+    return {
+        item.item["call_id"]: json.loads(item.item["output"])
+        for item in harness.recorder.items
+        if item.kind == "tool_result"
+    }
+
+
+def _store_with_a_placed_order() -> Any:
+    from tests.agent_fakes import order_body
+
+    store = policy_store()
+    store.orders[PLACED_ORDER] = order_body(
+        PLACED_ORDER, 1, product="Rug", total_cents=6000, status="placed"
+    )
+    return store
+
+
+def _must_escalate_then(second: tuple[str, dict[str, Any]], store: Any = None) -> Harness:
+    return Harness(
+        tool_request(("create_refund", refund(LARGE_ORDER, 15_000)), second, call_ids=["c1", "c2"]),
+        text_reply(NEVER),
+        store=store,
+    )
+
+
+def test_an_allowed_refund_after_a_must_escalate_in_the_same_round_is_not_made() -> None:
+    # $100 on the $300 order is within the limit on its own; after the $150 refund was
+    # refused for a person to decide, making it would split the refund the person reviews.
+    harness = _must_escalate_then(("create_refund", refund(LARGE_ORDER, 10_000)))
+
+    events = harness.run("Please refund my whole order, it arrived broken.")
+
+    assert harness.store.writes == []
+    assert harness.triggers() == [POLICY]
+    assert harness.escalator.requests[0].order_id == LARGE_ORDER
+    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+
+
+def test_the_call_after_a_must_escalate_is_saved_as_not_run() -> None:
+    harness = _must_escalate_then(("create_refund", refund(LARGE_ORDER, 10_000)))
+
+    harness.run("Please refund my whole order, it arrived broken.")
+
+    outputs = _saved_outputs(harness)
+    assert outputs["c1"]["error"] == "refund_above_agent_limit"
+    assert outputs["c2"] == NOT_RUN
+
+
+def test_an_address_change_after_a_must_escalate_in_the_same_round_is_not_made() -> None:
+    harness = _must_escalate_then(
+        ("change_shipping_address", {"order_id": PLACED_ORDER, **NEW_ADDRESS}),
+        store=_store_with_a_placed_order(),
+    )
+
+    events = harness.run("Please refund my whole order and send the rug to my new address.")
+
+    assert harness.store.writes == []
+    assert _saved_outputs(harness)["c2"] == NOT_RUN
+    assert harness.triggers() == [POLICY]
+    assert last_reply(events) == ReplyEvent(handed_off(), "answered")
+
+
+def test_the_address_change_alone_on_the_placed_order_is_made() -> None:
+    # Control for the test above: the address change is allowed on its own, so only the
+    # MustEscalate before it stops it.
+    harness = Harness(
+        tool_request(
+            ("change_shipping_address", {"order_id": PLACED_ORDER, **NEW_ADDRESS}),
+            call_ids=["c1"],
+        ),
+        text_reply("Your address is updated."),
+        store=_store_with_a_placed_order(),
+    )
+
+    events = harness.run("Please send the rug to my new address.")
+
+    assert results(events) == [("c1", "change_shipping_address", None)]
+    assert len(harness.store.writes) == 1
+    assert harness.escalator.requests == []
+
+
+def test_the_policy_ticket_is_still_opened_when_the_rest_of_the_round_is_not_run() -> None:
+    harness = _must_escalate_then(("create_refund", refund(SMALL_ORDER, 2000)))
+
+    harness.run("Refund $150 on order 1001 and $20 on order 1003.")
+
+    assert harness.triggers() == [POLICY]
+    assert [request.reason for request in harness.escalator.requests] == [POLICY]
+    assert harness.store.writes == []
+    assert harness.calls() == 1
+
+
 # The model's own escalation in the same round stands
 
 
