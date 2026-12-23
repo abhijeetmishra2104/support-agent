@@ -302,18 +302,23 @@ _PASSIVE_BEFORE: Final = re.compile(
 )
 
 
-def asks_for_full_refund(text: str) -> bool:
+def asks_for_full_refund(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
     """Whether the message asks for the whole of an order back ("I want a full refund"),
     under the same rules as the other requests: not negated in its clause, not under a
     condition earlier in the sentence, not a refund already made, and in a question only
-    when it asks for something ("Could I get a full refund?")."""
-    return any(_sentence_asks_for_full_refund(sentence) for sentence in _sentences(text))
+    when it asks for something ("Could I get a full refund?"). A sentence whose amounts are
+    all within `limit_cents` ("the full amount of $40") names what it asks for, so it asks
+    for no more than the limit, whatever the order cost."""
+    return any(_sentence_asks_for_full_refund(s, limit_cents) for s in _sentences(text))
 
 
-def _sentence_asks_for_full_refund(sentence: str) -> bool:
+def _sentence_asks_for_full_refund(sentence: str, limit_cents: int) -> bool:
     if sentence.endswith("?") and not _ASKING_QUESTION.match(sentence):
         return False
-    return any(_full_request_counts(sentence, m) for m in _FULL_REFUND.finditer(sentence))
+    if not any(_full_request_counts(sentence, m) for m in _FULL_REFUND.finditer(sentence)):
+        return False
+    amounts = [_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence)]
+    return not amounts or max(amounts) > limit_cents
 
 
 def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
