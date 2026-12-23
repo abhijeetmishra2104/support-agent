@@ -8,6 +8,11 @@ be reached. The last three hand the conversation to a person on their own.
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 
+A text-only reply that announces an action the turn has not taken ("Let me check your
+order", "I will escalate this") is held back once per turn: the model is called again with
+that reply and a fixed follow-up instruction, and asked to take the action or answer
+without promising it. Neither is saved or sent in any later request.
+
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
 saved, so they cannot pile up in the stored history.
@@ -22,6 +27,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from agent.announcements import unkept_announcement
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -36,6 +42,7 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
+from agent.prompts import follow_through_item
 from agent.tools import run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -143,10 +150,16 @@ def run_turn(
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
     offered = tool_definitions() if tools is None else list(tools)
+    # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
+    called: set[str] = set()
+    followed_up = False
+    # The held-back reply and the follow-up instruction, sent in the next request only.
+    follow_up: list[dict[str, Any]] = []
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = ModelRequest(instructions, [*context_items, *conversation], offered)
+        request = ModelRequest(instructions, [*context_items, *conversation, *follow_up], offered)
+        follow_up = []
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"
@@ -161,6 +174,10 @@ def run_turn(
             if not response.text.strip():
                 yield _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
                 return
+            if _needs_follow_up(response, called, followed_up, round_number):
+                followed_up = True
+                follow_up = [*response.output_items, follow_through_item()]
+                continue
             recorder.add_items(classify_output_items(response.output_items))
             yield ReplyEvent(response.text, "answered")
             return
@@ -195,11 +212,23 @@ def run_turn(
             round_items = _round_items(response, outputs)
             recorder.add_items(round_items)
         conversation.extend(item.item for item in round_items)
+        called.update(call.name for call in response.tool_calls)
         if failed_twice:
             yield _hand_off(
                 recorder, tool_context, "tool_failures", TOOL_FAILURE_MESSAGE, "tool_failures"
             )
             return
+
+
+def _needs_follow_up(
+    response: ModelResponse, called: set[str], followed_up: bool, round_number: int
+) -> bool:
+    """Whether a text-only reply should be held back for one more call. Once per turn, so a
+    turn costs at most one extra call; never in the last round, which could not run the
+    tool the follow-up asks for."""
+    if followed_up or round_number >= MAX_TOOL_ROUNDS:
+        return False
+    return unkept_announcement(response.text, called)
 
 
 def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:
