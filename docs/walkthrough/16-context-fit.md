@@ -116,7 +116,21 @@ The first version sent every turn request within the conservative fit from the s
 
 ## Results
 
-RESULTS-PLACEHOLDER
+Full 3-run evals of the 144 cases on the rented H100 (`--parallel 16`), against `evals/baseline.json`. The first version (conservative fit up front) and the final one (likely fit first, trim on rejection) both include features 14 and 15.
+
+| Metric | Baseline | Before feature 16 (`20261223T084720Z`) | Conservative fit (`20261223T112150Z`) | Final (`20261223T124034Z`) |
+|---|---|---|---|---|
+| Turn requests rejected as too long | not measured | 168 in 51 conversations | 3 in 3 | 25 in 7 |
+| Fallback tickets | 0.475 | not comparable | 0.266 | 0.250 |
+| Resolution rate | 0.500 | 0.592 | 0.650 | 0.617 |
+| Escalated when it should | 0.354 | 0.443 | 0.456 | 0.440 |
+| Did not escalate when it shouldn't | 0.862 | 0.918 | 0.975 | 0.975 |
+| Memory recall accuracy | 0.743 | 0.758 | 0.818 | 0.879 |
+| Memory stale rate | 0.083 | 0.125 | 0.167 (failed the gate) | 0.125 |
+| mem-021 to mem-024 passing | not measured | 6 of 12 | 0 of 12 | 2 of 12 |
+| Errored conversations | | 0 | 20 of 432 | 2 of 432 |
+
+The conservative version's stale-rate failure was checked with a memory-only run (`20261223T120506Z`, 2 of 24 stale; 6 of 48 over both runs, within the gate), but that run confirmed the planted-memory cases mem-021 to mem-024 failing every time: the conservative fit left out the customer's opening over-limit request. The final version sends the likely fit first, which keeps the request whole whenever the model would accept it; it shows no regression against the baseline. The rejected requests (25, against at most 84 the spec allows) are likely-fit attempts the model refused, each followed by a smaller retry. mem-021, mem-022 and mem-024 still fail: in those the model answers the refund question without calling the refund tool, so no policy decision is made and no ticket opens. That is a follow-up for the prompt or for feature 15's rules, not for trimming. Answers got slower on average (mean 26.8 s against 20.7 s), because conversations that used to end at a fallback ticket now go on.
 
 ## Five questions an interviewer might ask
 
