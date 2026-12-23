@@ -166,7 +166,9 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
 
 
 async def _unhandled_error(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled error on %s %s", request.method, request.url.path, exc_info=exc)
+    # The route template, like the request log: the path itself holds ids.
+    route = getattr(request.scope.get("route"), "path", None)
+    logger.error("Unhandled error on %s %s", request.method, route, exc_info=exc)
     return error_response(500, "internal_error", INTERNAL_ERROR_MESSAGE)
 
 
