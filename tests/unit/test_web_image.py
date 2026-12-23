@@ -631,6 +631,18 @@ def test_methods_other_than_get_and_head_get_405() -> None:
     assert [r.args for r in checks[0].find("return")] == [["405"]]
 
 
+def test_the_405_answer_carries_the_security_headers() -> None:
+    # The method check answers at server level, before any location, so only headers set
+    # at server level reach the 405.
+    assert _includes_snippet(_app_server()), "the app server misses the header snippet"
+
+
+def test_the_default_servers_400_carries_the_security_headers() -> None:
+    [default] = [server for server in _servers() if _is_default(server)]
+
+    assert _includes_snippet(default), "the default server misses the header snippet"
+
+
 def test_the_server_does_not_send_its_version() -> None:
     tokens = [d.args for d in _nginx(SERVER_TEMPLATE).find("server_tokens")]
     tokens += [d.args for server in _servers() for d in server.find("server_tokens")]
@@ -704,3 +716,21 @@ def test_the_ci_prod_stack_job_checks(check: str) -> None:
 
     assert match is not None, "the CI workflow has no prod-stack job"
     assert check in match.group(1).lower()
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/assets/missing.js",
+        "-X POST http://localhost:5173/",
+        "-H 'Host: evil.example' http://localhost:5173/",
+    ],
+    ids=["missing-asset-404", "post-405", "foreign-host-400"],
+)
+def test_the_ci_prod_stack_job_reads_the_headers_of_nginxs_own_answers(target: str) -> None:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    match = re.search(r"^  prod-stack:\n(.*?)(?=^  \S|\Z)", workflow, re.MULTILINE | re.DOTALL)
+
+    assert match is not None, "the CI workflow has no prod-stack job"
+    calls = [line for line in match.group(1).splitlines() if re.search(r"\bheaders\s", line)]
+    assert any(target in line for line in calls), f"no `headers ... {target}` call"
