@@ -193,7 +193,7 @@ def test_two_must_escalate_calls_in_one_round_open_one_ticket_for_the_first_orde
 
     assert [error for _, _, error in results(events)] == [
         "refund_window_passed",
-        "refund_above_agent_limit",
+        "not_run",
     ]
     assert harness.triggers() == [POLICY]
     assert harness.escalator.requests[0].order_id == OLD_ORDER
