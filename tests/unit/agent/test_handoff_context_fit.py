@@ -14,6 +14,7 @@ from every step, as before (see tests/integration/agent/test_context_fit_api.py)
 
 import json
 import logging
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -246,3 +247,65 @@ def test_fitting_the_summary_logs_counts_and_no_customer_text(
     assert "estimated_before=" in message
     assert CUSTOMER_MARKER not in message
     assert CUSTOMER_MARKER not in json.dumps(record.args, default=str)
+
+
+# Review fix: a safety factor for JSON-heavy summary input. The summary request is one block
+# of JSON, which the character estimate can undercount by up to about 10%, so the fit
+# leaves out steps until the estimate times HANDOFF_ESTIMATE_FACTOR, plus the answer
+# reserve, fits.
+
+HANDOFF_ESTIMATE_FACTOR = 1.15
+
+
+def _estimate(request: ModelRequest) -> int:
+    from agent.context_fit import estimate_request_tokens
+
+    return estimate_request_tokens(request)
+
+
+def _fits_with_factor(request: ModelRequest) -> bool:
+    from agent.context_fit import HANDOFF_ANSWER_RESERVE_TOKENS
+
+    factored = math.ceil(_estimate(request) * HANDOFF_ESTIMATE_FACTOR)
+    return factored + HANDOFF_ANSWER_RESERVE_TOKENS <= CONTEXT
+
+
+def _fits_only_without_the_factor() -> list[TranscriptEntry]:
+    """The shortest conversation whose summary request fits by the plain estimate but not
+    once the estimate is multiplied by the factor."""
+    for turns in range(1, 40):
+        entries = _long_conversation(turns, 600)
+        request = summary_request(entries, _request(), 1, in_progress=_in_progress())
+        if _fits(request) and not _fits_with_factor(request):
+            return entries
+    raise AssertionError("no conversation size falls between the two estimates")
+
+
+def test_a_summary_that_fits_only_without_the_factor_is_trimmed_further() -> None:
+    entries = _fits_only_without_the_factor()
+    plain = summary_request(entries, _request(), 1, in_progress=_in_progress())
+
+    fitted = summary_request(
+        entries, _request(), 1, in_progress=_in_progress(), context_tokens=CONTEXT
+    )
+
+    assert _fits_with_factor(fitted)
+    assert _data(fitted)["omitted_steps"] > _data(plain)["omitted_steps"]
+    first = _data(fitted)["conversation"][0]
+    assert (first["kind"], first["text"]) == ("user", FIRST_MESSAGE)
+
+
+def test_the_fitted_long_summary_fits_with_the_factor() -> None:
+    fitted = summary_request(
+        _long_conversation(), _request(), 1, in_progress=_in_progress(), context_tokens=CONTEXT
+    )
+
+    assert _fits_with_factor(fitted)
+
+
+def test_with_context_size_zero_the_factor_changes_nothing() -> None:
+    entries = _fits_only_without_the_factor()
+
+    fitted = summary_request(entries, _request(), 1, in_progress=_in_progress(), context_tokens=0)
+
+    assert fitted == summary_request(entries, _request(), 1, in_progress=_in_progress())
