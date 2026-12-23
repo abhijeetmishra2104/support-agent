@@ -184,3 +184,18 @@ def _recent_agent_refunds(past_refunds: Sequence[PastRefund], now: datetime) -> 
         if refund.approved_by == "agent"
         and days_between(refund.created_at, now) <= AGENT_REFUNDS_WINDOW_DAYS
     )
+
+
+def unattempted_request_escalates(*, customer_id: int, order: OrderFacts) -> bool:
+    """Whether a customer's request for a refund above the agent's limit, which the model
+    never tried with the refund tool, needs a person.
+
+    Only the customer's own order. Not a cancelled or fully refunded one, for the same
+    reason the refund rules deny before they escalate: a person could not approve it
+    either. Otherwise it needs a person when more than the agent's limit is left to refund;
+    the window and the delivery status do not matter, because a person reviews the request
+    whatever they are.
+    """
+    if order.customer_id != customer_id or order.status == "cancelled":
+        return False
+    return order.total_cents - order.refunded_cents > AGENT_REFUND_LIMIT_CENTS
