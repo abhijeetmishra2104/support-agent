@@ -151,6 +151,23 @@ def test_estimate_is_at_most_25_percent_above_the_reported_input_tokens(label: s
     )
 
 
+def test_the_smallest_overcount_is_below_every_samples_overcount() -> None:
+    from agent.context_fit import ESTIMATE_MIN_OVERCOUNT
+
+    # The likely fit divides the estimate by ESTIMATE_MIN_OVERCOUNT. Below every sample's
+    # estimate/real ratio, the divided estimate is still at least the real count.
+    ratios = {
+        sample["label"]: _estimate(sample) / sample["input_tokens"]
+        for sample in _fixture()["requests"]
+    }
+    smallest = min(ratios, key=ratios.__getitem__)
+
+    assert ratios[smallest] > ESTIMATE_MIN_OVERCOUNT, (
+        f"{smallest}: estimate/real {ratios[smallest]:.4f}, "
+        f"ESTIMATE_MIN_OVERCOUNT {ESTIMATE_MIN_OVERCOUNT}"
+    )
+
+
 def test_todays_fixed_parts_leave_room_for_a_conversation() -> None:
     from agent.context_fit import TURN_ANSWER_RESERVE_TOKENS, estimate_request_tokens
 
