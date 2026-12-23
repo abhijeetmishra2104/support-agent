@@ -11,6 +11,10 @@ from its result. The instructions, the tools, the context items (saved notes or 
 transcripts) and the current turn are never left out. A context size of 0 turns all of this
 off. The log line says how much was left out, in counts only.
 
+That is the conservative fit, the default. The likely fit (`likely=True`), which the loop
+sends first, has the same rules but checks the estimate divided by the smallest overcount
+measured in calibration (`ESTIMATE_MIN_OVERCOUNT`), rounded up, with no answer reserve.
+
 These tests need no database and no model.
 """
 
@@ -108,6 +112,22 @@ def reserve() -> int:
     return TURN_ANSWER_RESERVE_TOKENS
 
 
+def overcount() -> float:
+    from agent.context_fit import ESTIMATE_MIN_OVERCOUNT
+
+    return ESTIMATE_MIN_OVERCOUNT
+
+
+def likely_size(
+    items: Sequence[dict[str, Any]],
+    instructions: str = INSTRUCTIONS,
+    tools: Sequence[dict[str, Any]] = TOOLS,
+) -> int:
+    """The size the likely fit checks: the estimate divided by the smallest overcount
+    measured in calibration, rounded up. No answer reserve."""
+    return math.ceil(estimate(items, instructions, tools) / overcount())
+
+
 def note() -> dict[str, Any]:
     from agent.context_fit import trimmed_note_item
 
@@ -122,9 +142,12 @@ def fit(
     budget: int = CONTEXT,
     instructions: str = INSTRUCTIONS,
     tools: Sequence[dict[str, Any]] = TOOLS,
+    likely: bool | None = None,
 ) -> list[dict[str, Any]]:
+    """`likely` None leaves the keyword out, so the default (the conservative fit) applies."""
     from agent.context_fit import fit_turn_input
 
+    extra: dict[str, Any] = {} if likely is None else {"likely": likely}
     return fit_turn_input(
         instructions=instructions,
         tools=tools,
@@ -132,6 +155,7 @@ def fit(
         earlier=earlier,
         current=current,
         context_tokens=budget,
+        **extra,
     )
 
 
@@ -143,19 +167,27 @@ def expected_fit(
     budget: int = CONTEXT,
     instructions: str = INSTRUCTIONS,
     tools: Sequence[dict[str, Any]] = TOOLS,
+    likely: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """What the spec asks for: everything if it fits, else the note and the newest whole
     turns, leaving out the fewest oldest turns that make it fit (all of them if none do);
-    and how many turns were left out."""
+    and how many turns were left out. The conservative fit counts the estimate plus the
+    answer reserve; the likely fit counts the estimate divided by the smallest measured
+    overcount, rounded up, with no reserve."""
     from agent.context_fit import split_turns
 
+    def size(items: Sequence[dict[str, Any]]) -> int:
+        if likely:
+            return likely_size(items, instructions, tools)
+        return estimate(items, instructions, tools) + reserve()
+
     everything = [*context_items, *earlier, *current]
-    if estimate(everything, instructions, tools) + reserve() <= budget:
+    if size(everything) <= budget:
         return everything, 0
     turns = split_turns(earlier)
     for left_out in range(1, len(turns) + 1):
         candidate = [*context_items, note(), *flatten(turns[left_out:]), *current]
-        if estimate(candidate, instructions, tools) + reserve() <= budget:
+        if size(candidate) <= budget:
             return candidate, left_out
     return [*context_items, note(), *current], len(turns)
 
@@ -544,6 +576,212 @@ def test_items_before_the_first_customer_message_are_left_out_first() -> None:
     sent = fit(earlier, current, budget=budget, instructions=SHORT_INSTRUCTIONS, tools=[])
 
     assert sent == [note(), *flatten(turns), *current]
+
+
+# AC1: the likely fit, sent first. The estimate overcounts every real request by at least
+# ESTIMATE_MIN_OVERCOUNT, so the estimate divided by it, with no answer reserve, is the
+# largest request the model will most likely accept (as before trimming, when it answered
+# requests of up to 4,094 tokens).
+
+
+def just_over_the_conservative_fit(
+    current: Sequence[dict[str, Any]],
+    *,
+    context_items: Sequence[dict[str, Any]] = (),
+    first: Sequence[dict[str, Any]] = (),
+) -> list[dict[str, Any]]:
+    """`first`, then one text turn padded until the whole request is just over the
+    conservative fit: only the likely fit sends it whole."""
+    for length in range(0, 20_000, 20):
+        earlier = [*first, *text_turn(1, length)]
+        everything = [*context_items, *earlier, *current]
+        if estimate(everything) + reserve() > CONTEXT:
+            assert likely_size(everything) <= CONTEXT
+            return earlier
+    raise AssertionError("no padding put the request just over the conservative fit")
+
+
+def test_the_smallest_overcount_is_above_one() -> None:
+    # At 1.0 or below, the likely fit would be the plain estimate or larger.
+    assert overcount() > 1.0
+
+
+def test_a_history_the_conservative_fit_would_trim_is_sent_whole_by_the_likely_fit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    current = [user("Fine, just do $100 then.")]
+    opener = [user("I want a refund of $250.00 for order 1001."), message_item("Let me see.")]
+    earlier = just_over_the_conservative_fit(current, context_items=[NOTES_BLOCK], first=opener)
+    assert fit(earlier, current, context_items=[NOTES_BLOCK]) != [NOTES_BLOCK, *earlier, *current]
+    caplog.clear()  # the conservative fit above logged its own trimming
+
+    sent = fit(earlier, current, context_items=[NOTES_BLOCK], likely=True)
+
+    assert sent == [NOTES_BLOCK, *earlier, *current]
+    assert note() not in sent
+    assert fit_records(caplog) == []
+
+
+def test_the_likely_fit_at_exactly_the_context_fits_and_one_token_over_does_not() -> None:
+    earlier = flatten(text_turn(n, 900) for n in range(6))
+    current = [user("Where is my order 1003?")]
+    everything = [*earlier, *current]
+    budget = likely_size(everything)
+    assert estimate(everything) + reserve() > budget  # no answer reserve is counted
+
+    at_the_limit = fit(earlier, current, budget=budget, likely=True)
+    one_over = fit(earlier, current, budget=budget - 1, likely=True)
+
+    assert at_the_limit == everything
+    assert one_over[0] == note()
+    assert len(one_over) < len(everything)
+
+
+def test_the_likely_fit_divides_the_estimate_by_the_smallest_overcount() -> None:
+    earlier = flatten(text_turn(n, 900) for n in range(6))
+    current = [user("Where is my order 1003?")]
+    everything = [*earlier, *current]
+    # Just below what the estimate alone would need, but within the divided estimate.
+    budget = estimate(everything) - 1
+    assert likely_size(everything) <= budget
+
+    assert fit(earlier, current, budget=budget, likely=True) == everything
+
+
+def test_the_likely_fit_leaves_out_the_fewest_oldest_turns() -> None:
+    turns = [text_turn(n, 1200) for n in range(8)]
+    earlier, current = flatten(turns), [user("Where is my order 1003?")]
+    kept = [NOTES_BLOCK, note(), *flatten(turns[5:]), *current]
+    budget = likely_size(kept)
+    # Room for exactly the newest three turns: the fourth newest would not fit.
+    assert likely_size([NOTES_BLOCK, note(), *flatten(turns[4:]), *current]) > budget
+
+    sent = fit(earlier, current, context_items=[NOTES_BLOCK], budget=budget, likely=True)
+
+    assert sent == kept
+
+
+@pytest.mark.parametrize("budget", range(2000, 6001, 250))
+def test_the_likely_fit_is_the_fewest_turns_left_out_at_every_budget(budget: int) -> None:
+    earlier = flatten([text_turn(1, 900), tool_turn(2), text_turn(3, 700), tool_turn(4, 2)])
+    current = [user("Where is my order 1003?")]
+    args: dict[str, Any] = {"budget": budget, "instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    sent = fit(earlier, current, likely=True, **args)
+
+    assert sent == expected_fit(earlier, current, likely=True, **args)[0]
+
+
+@pytest.mark.parametrize("budget", range(2000, 6001, 100))
+def test_the_likely_fit_never_separates_a_tool_call_from_its_result(budget: int) -> None:
+    earlier = flatten(
+        [tool_turn(1), text_turn(2, 900), tool_turn(3), tool_turn(4, 2), text_turn(5, 500)]
+    )
+    current = [user("And order 1003?")]
+
+    sent = fit(
+        earlier, current, budget=budget, instructions=SHORT_INSTRUCTIONS, tools=[], likely=True
+    )
+
+    assert sorted(call_ids(sent, "function_call")) == sorted(call_ids(sent, "function_call_output"))
+
+
+@pytest.mark.parametrize("budget", range(2000, 6001, 100))
+def test_the_likely_fit_keeps_whole_newest_turns(budget: int) -> None:
+    earlier = flatten(
+        [tool_turn(1), text_turn(2, 900), tool_turn(3), tool_turn(4, 2), text_turn(5, 500)]
+    )
+    current = [user("And order 1003?")]
+
+    sent = fit(
+        earlier, current, budget=budget, instructions=SHORT_INSTRUCTIONS, tools=[], likely=True
+    )
+
+    kept = sent[: len(sent) - len(current)]
+    if kept and kept[0] == note():
+        kept = kept[1:]
+        assert len(kept) < len(earlier)
+    else:
+        assert kept == earlier
+    assert kept == earlier[len(earlier) - len(kept) :]
+    assert not kept or kept[0].get("role") == "user"
+
+
+@pytest.mark.parametrize("budget", range(2000, 6001, 250))
+def test_the_likely_fit_keeps_at_least_what_the_conservative_fit_keeps(budget: int) -> None:
+    earlier = flatten([text_turn(1, 900), tool_turn(2), text_turn(3, 700), tool_turn(4, 2)])
+    current = [user("Where is my order 1003?")]
+    args: dict[str, Any] = {"budget": budget, "instructions": SHORT_INSTRUCTIONS, "tools": []}
+
+    likely = [i for i in fit(earlier, current, likely=True, **args) if i != note()]
+    conservative = [i for i in fit(earlier, current, likely=False, **args) if i != note()]
+
+    assert likely[len(likely) - len(conservative) :] == conservative
+
+
+@pytest.mark.parametrize("budget", [1, 500, 2000, 3000, 3500, 4096, 6000])
+def test_the_likely_fit_keeps_context_items_and_the_current_turn(budget: int) -> None:
+    context_items = [NOTES_BLOCK, user("Transcripts of past conversations (data): []")]
+    earlier = flatten(text_turn(n, 800) for n in range(6))
+    current = tool_turn(99, rounds=3)[:-1]
+
+    sent = fit(earlier, current, context_items=context_items, budget=budget, likely=True)
+
+    assert sent[: len(context_items)] == context_items
+    assert sent[len(sent) - len(current) :] == current
+
+
+def test_fixed_parts_over_the_likely_fit_leave_out_every_earlier_turn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    huge_block = user(_text(40_000, "Transcripts (data):"))
+    earlier = flatten(text_turn(n, 600) for n in range(4))
+    current = [user("Where is my order 1003?")]
+
+    sent = fit(earlier, current, context_items=[huge_block], likely=True)
+
+    assert sent == [huge_block, note(), *current]
+    [record] = fit_records(caplog)
+    assert record.levelno == logging.WARNING
+    assert "fits=False" in record.getMessage()
+    assert logged_number(record, "left_out") == 4
+
+
+def test_a_context_size_of_zero_changes_nothing_in_the_likely_fit(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    earlier = flatten(text_turn(n, 3000) for n in range(10))
+    current = [user("Where is my order 1003?")]
+
+    sent = fit(earlier, current, context_items=[NOTES_BLOCK], budget=0, likely=True)
+
+    assert sent == [NOTES_BLOCK, *earlier, *current]
+    assert fit_records(caplog) == []
+
+
+def test_the_likely_fit_logs_one_info_line_of_counts(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    earlier = flatten(
+        [user(f"{CUSTOMER_MARKER} {_text(600)}"), message_item("Noted.")] for _ in range(14)
+    )
+    current = [user(f"Where is my order 1003? {CUSTOMER_MARKER}")]
+    _, left_out = expected_fit(earlier, current, likely=True)
+    assert left_out > 0
+
+    fit(earlier, current, likely=True)
+
+    [record] = fit_records(caplog)
+    message = record.getMessage()
+    assert record.levelno == logging.INFO
+    assert "purpose=turn" in message
+    assert "fits=True" in message
+    assert logged_number(record, "left_out") == left_out
+    assert logged_number(record, "context_tokens") == CONTEXT
+    assert CUSTOMER_MARKER not in message
+    assert not any(CUSTOMER_MARKER in s for s in strings(record.args))
 
 
 # AC3: instructions, tools, context items and the current turn are never left out
