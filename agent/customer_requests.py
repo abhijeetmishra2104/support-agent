@@ -127,9 +127,11 @@ _REFUND_REQUESTS: Final = tuple(
         # "a $250 refund", "a $150 partial refund", but not "the $500 refund limit"
         rf"{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
         r"(?!\s+(?:limit|policy|window|rule|cap)\b)",
-        # "refund me the full $279", "refund the remaining amount of $120"
+        # "refund me the full $279", "refund the remaining amount of $120", but not "refund
+        # my $250 order by $30", where the amount is the order's price
         r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
-        rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
+        rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}"
+        r"(?!\s+(?:order|item|purchase|product)s?\b)",
         # "I want my $120 back", "give me 250 dollars back"
         r"\b(?:want|need|get|like|have|give\s+me)\s+(?:(?:my|the|all)\s+)?(?:full\s+)?"
         rf"{_AMOUNT}\s+back\b",
@@ -138,9 +140,10 @@ _REFUND_REQUESTS: Final = tuple(
     )
 )
 # An amount that describes a refund already made: "I already got a $150 refund", "a $50
-# refund already given", "the $250 refund you gave me last week".
+# refund already given", "the $250 refund you gave me last week", "my last refund of $150".
 _EARLIER_BEFORE: Final = re.compile(
     r"\b(?:already|previously|earlier)\b(?:\s+\S+){0,3}\s*$"
+    r"|\b(?:last|previous)\s+(?:(?:full|partial)\s+)?$"
     r"|\b(?:got|received|had|given|issued|gave\s+me)\s+"
     r"(?:(?:a|an|the|my|that|this|your|full|partial|another)\s+)*$"
 )
