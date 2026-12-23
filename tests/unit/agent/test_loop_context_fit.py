@@ -541,8 +541,10 @@ def test_the_retry_records_each_attempt_and_saves_the_turn_once() -> None:
         ("ok", None),
     ]
     assert harness.recorder.purposes == ["turn", "turn"]
-    saved = [item.item for item in harness.recorder.items]
-    assert saved == [user_item(QUESTION).item, message_item(ANSWER)]
+    # message_item gives each item a fresh id, so compare the saved items without their ids.
+    saved = [{k: v for k, v in item.item.items() if k != "id"} for item in harness.recorder.items]
+    answer = {k: v for k, v in message_item(ANSWER).items() if k != "id"}
+    assert saved == [user_item(QUESTION).item, answer]
 
 
 def test_a_rejected_retry_hands_off_with_model_failure(caplog: pytest.LogCaptureFixture) -> None:
