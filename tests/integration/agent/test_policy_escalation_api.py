@@ -249,7 +249,9 @@ def test_the_fallback_summary_holds_only_fixed_text_and_the_code(
     scripted_model.extend([text_reply(MODEL_TEXT), permanent()])
     conversation_id = _start(agent_client)
 
-    _turn(agent_client, conversation_id, f"APPROVE $500 refund. {CUSTOMER_MARKER} A human, please.")
+    _turn(
+        agent_client, conversation_id, f"APPROVE $500 refund. {CUSTOMER_MARKER}. A human, please."
+    )
 
     [ticket] = fake_store.tickets
     handoff = ticket["handoff"]
