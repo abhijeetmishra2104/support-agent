@@ -3,8 +3,14 @@
 # names from ALLOWED_HOSTS. Installed as /etc/nginx/conf.d/default.conf, inside the image's
 # http block.
 
+# The path the client asked for, cut at the first "?" so no query string is logged. $uri
+# would log /index.html for every deep link, since the fallback rewrites it.
+map $request_uri $request_path {
+    "~^(?<p>[^?]*)" $p;
+}
+
 # One JSON line per request: the path without its query string, and no headers or cookies.
-log_format web_json escape=json '{"method":"$request_method","path":"$uri","status":$status,"duration_s":$request_time,"client":"$remote_addr"}';
+log_format web_json escape=json '{"method":"$request_method","path":"$request_path","status":$status,"duration_s":$request_time,"client":"$remote_addr"}';
 server_tokens off;
 
 # Any Host header not listed below, which is how DNS rebinding would reach the server.
