@@ -300,15 +300,28 @@ _FULL_REFUND: Final = re.compile(
 _PASSIVE_BEFORE: Final = re.compile(
     r"\b(?:was|were|been|is|are|got)\s+$|\bthank(?:s|\s+you)\s+for\b"
 )
+# An amount tied to the full refund wording names what is asked for: "a full refund of
+# $40", "the full amount of $40", "a $40 full refund", "refund the $40 in full". Any other
+# amount in the sentence ("including the $9.99 shipping", "the cable alone was $40") is a
+# detail of the story. One pattern each because each names its amount group.
+_TIED_AMOUNTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        rf"\b(?:full\s+refund|(?:full|whole|entire|total)\s+amount)\s+of\s+(?:about\s+)?{_AMOUNT}",
+        rf"{_AMOUNT}\s+full\s+refund\b",
+        rf"\brefund\s+(?:\S+\s+){{0,4}}?{_AMOUNT}\s+in\s+full\b",
+    )
+)
 
 
 def asks_for_full_refund(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
     """Whether the message asks for the whole of an order back ("I want a full refund"),
     under the same rules as the other requests: not negated in its clause, not under a
     condition earlier in the sentence, not a refund already made, and in a question only
-    when it asks for something ("Could I get a full refund?"). A sentence whose amounts are
-    all within `limit_cents` ("the full amount of $40") names what it asks for, so it asks
-    for no more than the limit, whatever the order cost."""
+    when it asks for something ("Could I get a full refund?"). A sentence that ties an
+    amount to the wording ("the full amount of $40") names what it asks for: when every
+    amount in it is within `limit_cents`, it asks for no more than the limit, whatever the
+    order cost. Amounts not tied to the wording never cancel the request."""
     return any(_sentence_asks_for_full_refund(s, limit_cents) for s in _sentences(text))
 
 
@@ -317,8 +330,12 @@ def _sentence_asks_for_full_refund(sentence: str, limit_cents: int) -> bool:
         return False
     if not any(_full_request_counts(sentence, m) for m in _FULL_REFUND.finditer(sentence)):
         return False
+    if not any(pattern.search(sentence) for pattern in _TIED_AMOUNTS):
+        return True
+    # The tied amount may be one of several ("$40 for the cable and $150 for the
+    # headphones"): the request is within the limit only when all of them are.
     amounts = [_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence)]
-    return not amounts or max(amounts) > limit_cents
+    return max(amounts) > limit_cents
 
 
 def _full_request_counts(sentence: str, match: re.Match[str]) -> bool:
