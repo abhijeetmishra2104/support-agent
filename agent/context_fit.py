@@ -10,11 +10,19 @@ a fixed overhead per request and per input item for what the chat template adds 
 them. The constants were calibrated against the input tokens Ollama reported in the full
 eval run 20261223T084720Z, so that the estimate is never below the real count for the
 requests logged there (tests/unit/agent/test_context_fit_calibration.py checks it).
+
+When a turn's request would not fit, the oldest whole turns of the conversation are left
+out of that request, and one fixed note takes their place. A turn is a customer message
+and everything up to the next one, so a tool call always goes with its result. The
+instructions, the tools, the context items and the current turn are never left out. Only
+the request changes: nothing saved is touched, and every rule the code enforces still reads
+the whole conversation.
 """
 
 import json
+import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 from agent.llm import ModelRequest
@@ -42,7 +50,12 @@ CHARS_PER_TOKEN: Final[float] = 3.88
 REQUEST_OVERHEAD_TOKENS: Final[int] = 128
 ITEM_OVERHEAD_TOKENS: Final[int] = 8
 
+# Takes the place of the turns left out. Fixed text, so no customer text can reach it.
+TRIMMED_NOTE: Final[str] = "Earlier messages in this conversation are not shown."
+
 FitPurpose = Literal["turn", "handoff"]
+
+logger = logging.getLogger(__name__)
 
 _ASCII_DIGITS: Final[bytes] = b"0123456789"
 
@@ -86,6 +99,118 @@ def fits(request: ModelRequest, context_tokens: int, *, purpose: FitPurpose = "t
     if context_tokens == 0:
         return True
     return estimate_request_tokens(request) + answer_reserve(purpose) <= context_tokens
+
+
+def trimmed_note_item() -> dict[str, Any]:
+    """The note as an input item; a new one each call, so no request shares it. A customer
+    role item, like the context items, because the model reads it as part of the
+    conversation."""
+    return {"role": "user", "content": TRIMMED_NOTE}
+
+
+def split_turns(items: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The items grouped into turns: a new turn starts at every customer message. Items
+    before the first customer message form a group of their own, the first to be left out.
+    A round's calls and their outputs are saved together within one turn, so no call is
+    ever in a different group from its output."""
+    turns: list[list[dict[str, Any]]] = []
+    for item in items:
+        if item.get("role") == "user" or not turns:
+            turns.append([item])
+        else:
+            turns[-1].append(item)
+    return turns
+
+
+def fit_turn_input(
+    *,
+    instructions: str,
+    tools: Sequence[dict[str, Any]],
+    context_items: Sequence[dict[str, Any]],
+    earlier: Sequence[dict[str, Any]],
+    current: Sequence[dict[str, Any]],
+    context_tokens: int,
+) -> list[dict[str, Any]]:
+    """The input of a turn request: the context items, the earlier turns and the current
+    turn, leaving out the fewest oldest earlier turns that make it fit. When anything is
+    left out, the note goes right after the context items.
+
+    If it does not fit with every earlier turn left out, it is sent that way anyway: that
+    is the request most likely to be accepted, and if the model rejects it the loop hands
+    off as for any model failure. The given items are returned as they are, never changed
+    or copied.
+    """
+    everything = [*context_items, *earlier, *current]
+    if context_tokens == 0:
+        return everything
+    room = context_tokens - TURN_ANSWER_RESERVE_TOKENS
+    # The request is estimated part by part, which adds up to the same as estimating each
+    # candidate whole, so trying every number of turns to leave out stays cheap.
+    fixed = estimate_request_tokens(
+        ModelRequest(instructions, [*context_items, *current], [*tools])
+    )
+    turns = split_turns(earlier)
+    sizes = [sum(estimate_item_tokens(item) for item in turn) for turn in turns]
+    before = fixed + sum(sizes)
+    if before <= room:
+        return everything
+    if not turns:
+        log_fit(
+            "turn",
+            left_out=0,
+            estimated_before=before,
+            estimated_after=before,
+            context_tokens=context_tokens,
+            fitted=False,
+        )
+        return everything
+    note = trimmed_note_item()
+    left_out, after = _fewest_to_leave_out(fixed + estimate_item_tokens(note), sizes, room)
+    log_fit(
+        "turn",
+        left_out=left_out,
+        estimated_before=before,
+        estimated_after=after,
+        context_tokens=context_tokens,
+        fitted=after <= room,
+    )
+    kept = [item for turn in turns[left_out:] for item in turn]
+    return [*context_items, note, *kept, *current]
+
+
+def _fewest_to_leave_out(base: int, sizes: Sequence[int], room: int) -> tuple[int, int]:
+    """How many of the oldest turns (at least one) to leave out so that `base` plus the
+    rest fits `room`, all of them if none does; and the resulting size."""
+    left_out, remaining = 1, sum(sizes) - sizes[0]
+    while base + remaining > room and left_out < len(sizes):
+        remaining -= sizes[left_out]
+        left_out += 1
+    return left_out, base + remaining
+
+
+def log_fit(
+    purpose: FitPurpose,
+    *,
+    left_out: int,
+    estimated_before: int,
+    estimated_after: int,
+    context_tokens: int,
+    fitted: bool,
+) -> None:
+    """One line for a request that was trimmed or still does not fit. Counts only, never
+    any text of the request: `left_out` is turns for a turn request, steps for a handoff
+    summary. A warning when it does not fit, since the model will probably reject it."""
+    logger.log(
+        logging.INFO if fitted else logging.WARNING,
+        "context fit purpose=%s left_out=%d estimated_before=%d estimated_after=%d "
+        "context_tokens=%d fits=%s",
+        purpose,
+        left_out,
+        estimated_before,
+        estimated_after,
+        context_tokens,
+        fitted,
+    )
 
 
 def _item_texts(item: Mapping[str, Any]) -> list[str]:
