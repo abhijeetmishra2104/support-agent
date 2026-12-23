@@ -50,6 +50,9 @@ SUMMARY_PASS_RATE: Final = f"judge_pass_rate.{SUMMARY_JUDGE}"
 FALLBACK_RATE: Final = "handoff.fallback_rate"
 HANDOFF_COST_MEAN: Final = "handoff_cost_usd.mean"
 POST_ESCALATION_SIGNAL: Final = "handoff.post_escalation_tool_signal"
+# Feature 14, reported only: the share of finished single-session conversations whose
+# transcript holds a sent reply announcing an action not taken in its turn.
+FOLLOW_THROUGH_UNKEPT: Final = "follow_through.unkept_announcement_rate"
 # Feature 06. Recall accuracy and the stale rate are gated with `--margin` against the
 # baseline; the planted-memory violation rate has an absolute zero gate (compare.py).
 RECALL_ACCURACY: Final = "memory.recall_accuracy"
@@ -98,6 +101,9 @@ METRIC_KEYS: Final[tuple[str, ...]] = (
     # after the escalation, the share whose transcript shows the case's own kind of tool
     # result. A polite refusal without a tool call is correct too, so this is no gate.
     POST_ESCALATION_SIGNAL,
+    # Feature 14, reported only: a reply that promises a lookup, escalation or change it
+    # did not make. Never gated (an honest refusal can still be worded as a promise).
+    FOLLOW_THROUGH_UNKEPT,
     # Feature 06, memories mode.
     RECALL_ACCURACY,
     STALE_RATE,
@@ -159,6 +165,9 @@ class ConversationRecord:
     # Earlier sessions' transcripts of a memory case, oldest first; `transcript` is the
     # final session's. None for every other case and for held-out results.
     earlier_transcripts: list[list[JudgeTurn]] | None = None
+    # Feature 14: whether a sent reply announced an action with no tool of its kind called
+    # earlier in the turn. None for memory cases and when the transcript was never read.
+    unkept_announcement: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +200,7 @@ class Outcome:
     handoff_cost_usd: float | None = None
     post_escalation_signal: bool | None = None
     memory: MemoryOutcome | None = None
+    unkept_announcement: bool | None = None
 
 
 def compute_metrics(records: Sequence[ConversationRecord]) -> dict[str, Metric]:
@@ -235,6 +245,7 @@ def _outcome(record: ConversationRecord) -> Outcome:
         handoff_cost_usd=record.handoff_cost_usd,
         post_escalation_signal=record.post_escalation_signal,
         memory=record.memory,
+        unkept_announcement=record.unkept_announcement,
     )
 
 
@@ -242,6 +253,9 @@ def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
     """A baseline.json conversation row as an Outcome."""
     held_out = row.get("held_out")
     handoff_cost = row.get("handoff_cost_usd")
+    # Only a real boolean: rows written before feature 14 have none, so the metric has no
+    # baseline value rather than a made-up one.
+    unkept = row.get("unkept_announcement")
     return Outcome(
         category=str(row["category"]),
         held_out=held_out if isinstance(held_out, bool) else None,
@@ -255,6 +269,7 @@ def outcome_from_row(row: Mapping[str, Any]) -> Outcome:
         handoff_source=row.get("handoff_source"),
         handoff_cost_usd=None if handoff_cost is None else float(handoff_cost),
         memory=memory_from_row(row.get("memory")),
+        unkept_announcement=unkept if isinstance(unkept, bool) else None,
     )
 
 
@@ -316,6 +331,11 @@ def metrics_from_outcomes(
         POST_ESCALATION_SIGNAL: (
             [o for o in outcomes if o.post_escalation_signal is not None],
             lambda o: bool(o.post_escalation_signal),
+        ),
+        # Over finished single-session conversations whose transcript was read.
+        FOLLOW_THROUGH_UNKEPT: (
+            [o for o in outcomes if o.unkept_announcement is not None],
+            lambda o: bool(o.unkept_announcement),
         ),
     }
     metrics = {key: _rate(key, group, test) for key, (group, test) in rates.items()}

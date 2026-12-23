@@ -144,6 +144,9 @@ def _row(line: Mapping[str, Any]) -> dict[str, Any]:
         "handoff_cost_usd": line.get("handoff_cost_usd"),
         # Feature 06: a memory case's booleans and counts; None for every other case.
         "memory": _memory(line.get("memory")),
+        # Feature 14: a single-session conversation's unkept-announcement flag; None for
+        # memory cases and lines written before the feature.
+        "unkept_announcement": _flag(line.get("unkept_announcement")),
     }
 
 
@@ -156,6 +159,11 @@ def _verdicts(line: Mapping[str, Any]) -> dict[str, str]:
         name: (line.get("verdicts") or {}).get(name, {}).get("result", "error")
         for name in JUDGE_NAMES
     }
+
+
+def _flag(value: Any) -> bool | None:
+    """A boolean as it is, anything else as None, so no other value can reach the file."""
+    return value if isinstance(value, bool) else None
 
 
 def _memory(value: Any) -> dict[str, Any] | None:

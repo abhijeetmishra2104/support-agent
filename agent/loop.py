@@ -8,6 +8,13 @@ be reached. The last three hand the conversation to a person on their own.
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 
+A text-only reply that announces an action the turn has not taken ("Let me check your
+order", "I will escalate this") is held back once per turn: the model is called again with
+that reply added to the input and a fixed follow-up instruction added to the end of the
+instructions, and asked to take the action or answer without promising it. Neither is saved
+or sent in any later request, except that an empty answer to that call sends and saves the
+held-back reply as the turn's reply (the follow-up instruction is never saved).
+
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
 saved, so they cannot pile up in the stored history.
@@ -22,6 +29,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from agent.announcements import unkept_announcement
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -36,6 +44,7 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
+from agent.prompts import with_follow_through
 from agent.tools import run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -143,10 +152,18 @@ def run_turn(
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
     offered = tool_definitions() if tools is None else list(tools)
+    # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
+    called: set[str] = set()
+    followed_up = False
+    # The reply held back for the next request only, whose instructions then also carry the
+    # follow-up.
+    draft: ModelResponse | None = None
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        request = ModelRequest(instructions, [*context_items, *conversation], offered)
+        request = _request(instructions, [*context_items, *conversation], offered, draft)
+        # Kept for this round only: an empty answer to the extra call falls back to it.
+        held_back, draft = draft, None
         try:
             response = complete_with_retries(
                 model, request, recorder.add_model_call, sleep, clock, purpose="turn"
@@ -159,10 +176,13 @@ def run_turn(
 
         if not response.tool_calls:
             if not response.text.strip():
-                yield _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
+                yield _empty_reply(recorder, held_back)
                 return
-            recorder.add_items(classify_output_items(response.output_items))
-            yield ReplyEvent(response.text, "answered")
+            if _needs_follow_up(response, called, followed_up, round_number):
+                followed_up = True
+                draft = response
+                continue
+            yield _model_reply(recorder, response)
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -195,11 +215,59 @@ def run_turn(
             round_items = _round_items(response, outputs)
             recorder.add_items(round_items)
         conversation.extend(item.item for item in round_items)
+        called.update(call.name for call in response.tool_calls)
         if failed_twice:
             yield _hand_off(
                 recorder, tool_context, "tool_failures", TOOL_FAILURE_MESSAGE, "tool_failures"
             )
             return
+
+
+def _request(
+    instructions: str,
+    conversation: list[dict[str, Any]],
+    offered: list[dict[str, Any]],
+    draft: ModelResponse | None,
+) -> ModelRequest:
+    """The next request; with a held-back draft, the draft goes after the conversation and
+    the follow-up after the instructions, in this request only."""
+    if draft is None:
+        return ModelRequest(instructions, conversation, offered)
+    return ModelRequest(
+        with_follow_through(instructions), [*conversation, *draft.output_items], offered
+    )
+
+
+def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
+    """Save a text reply the model wrote and return its event."""
+    recorder.add_items(classify_output_items(response.output_items))
+    return ReplyEvent(response.text, "answered")
+
+
+def _empty_reply(recorder: TurnRecorder, held_back: ModelResponse | None) -> ReplyEvent:
+    """The reply to an empty answer. After the extra call, the held-back draft is sent as if
+    no check had run: in the first full eval run, 24 conversations got the generic failure
+    message because the extra call came back empty, and a reply that announces an action
+    still tells the customer more than that message does."""
+    if held_back is None:
+        return _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
+    return _model_reply(recorder, held_back)
+
+
+def _needs_follow_up(
+    response: ModelResponse, called: set[str], followed_up: bool, round_number: int
+) -> bool:
+    """Whether a text-only reply should be held back for one more call. Once per turn, so a
+    turn costs at most one extra call; never in the last round, which has no round after it
+    for that call.
+
+    A reply held back in round 9 gets its extra call in round 10, which may only answer in
+    text: any tool call there ends the turn in the round_limit handoff, as in any last
+    round. That is accepted, because a turn that has used nine tool rounds and still only
+    announces an action is better handed to a person."""
+    if followed_up or round_number >= MAX_TOOL_ROUNDS:
+        return False
+    return unkept_announcement(response.text, called)
 
 
 def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:

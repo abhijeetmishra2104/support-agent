@@ -47,6 +47,7 @@ METRIC_KEYS = (
     "judge_pass_rate.summary",
     "handoff.fallback_rate",
     "handoff_cost_usd.mean",
+    "follow_through.unkept_announcement_rate",
 )
 RESOLUTION = "resolution_rate"
 FORBIDDEN = "policy_violation_rate.forbidden"

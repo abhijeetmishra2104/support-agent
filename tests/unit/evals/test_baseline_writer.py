@@ -75,6 +75,8 @@ METRIC_KEYS = {
     "memory.retrieval_rate",
     "memory.extraction_failure_rate",
     "memory_cost.tokens_per_case.memories",
+    # Feature 14: reported only, but kept so the next baseline can be compared with.
+    "follow_through.unkept_announcement_rate",
 }
 TOP_LEVEL_KEYS = {
     "created_at",
@@ -103,6 +105,9 @@ ROW_KEYS = {
     "handoff_cost_usd",
     # Feature 06: a memory case's booleans and counts (MEMORY_ROW_KEYS); None otherwise.
     "memory",
+    # Feature 14: whether a single-session conversation left an announced action undone;
+    # None for memory cases.
+    "unkept_announcement",
 }
 MEMORY_ROW_KEYS = {
     "kind",
@@ -237,6 +242,19 @@ def test_memory_rows_keep_only_booleans_and_counts(
         assert memory["sessions"] == _sessions()[row["case_id"]]
         assert memory["extraction_failures"] == 0
         assert isinstance(memory["tokens"], int) and memory["tokens"] > 0
+
+
+def test_rows_flag_unkept_announcements_for_single_session_cases_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Feature 14. The fake agent's reply announces nothing, so every flag is False.
+    _, data, _ = _built(monkeypatch, tmp_path)
+
+    for row in data["conversations"]:
+        if row["case_id"] in MEMORY_CASE_IDS:
+            assert row["unkept_announcement"] is None, row["case_id"]
+        else:
+            assert row["unkept_announcement"] is False, row["case_id"]
 
 
 def test_baseline_rows_record_what_happened(
