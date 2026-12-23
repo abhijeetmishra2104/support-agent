@@ -165,6 +165,16 @@ jobs:
           expect 404 http://localhost:5173/assets/missing.js
           expect 400 -H 'Host: evil.example' http://localhost:5173/
           expect 405 -X POST http://localhost:5173/
+          # A missing asset must not be cached for a year, and nginx's own error pages
+          # carry the security headers too.
+          missing=$(headers http://localhost:5173/assets/missing.js)
+          if echo "$missing" | grep -qF 'immutable'; then echo "a missing asset is cached"; echo "$missing"; exit 1; fi
+          refused=$(headers -X POST http://localhost:5173/)
+          foreign=$(headers -H 'Host: evil.example' http://localhost:5173/)
+          for answer in "$refused" "$foreign"; do
+            has "$answer" 'content-security-policy:'
+            has "$answer" 'x-content-type-options: nosniff'
+          done
           uid=$(docker compose -f docker-compose.prod.yml exec -T web id -u)
           echo "web runs as uid $uid"
           test "$uid" != "0"
