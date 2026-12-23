@@ -152,12 +152,18 @@ _PART_OF_IT: Final = re.compile(
     rf"\bpartial(?:ly)?\b|\bpart\s+of\b|\b(?:by|maybe)\s+(?:about\s+)?{_AMOUNT}"
 )
 # An amount that describes a refund already made: "I already got a $150 refund", "a $50
-# refund already given", "the $250 refund you gave me last week", "my last refund of $150".
+# refund already given", "the $250 refund you gave me last week". Read before the match.
 _EARLIER_BEFORE: Final = re.compile(
     r"\b(?:already|previously|earlier)\b(?:\s+\S+){0,3}\s*$"
-    r"|\b(?:last|previous)\s+(?:(?:full|partial)\s+)?$"
     r"|\b(?:got|received|had|given|issued|gave\s+me)\s+"
     r"(?:(?:a|an|the|my|that|this|your|full|partial|another)\s+)*$"
+)
+# "My last refund of $150 took ages": read just before the amount, so "last" only marks an
+# earlier refund when "refund of" or "refund for" follows it. "I want the last $150
+# refunded" still asks for the money.
+_EARLIER_REFUND_OF: Final = re.compile(
+    r"\b(?:last|previous|earlier)\s+(?:(?:full|partial)\s+)?refund\s+(?:of|for)\s+"
+    r"(?:about\s+)?$"
 )
 _EARLIER_AFTER: Final = re.compile(
     r"\s*(?:(?:that|which)\s+)?(?:you|i|we|they|someone|the\s+store)\s+(?:\w+\s+)?"
@@ -187,6 +193,8 @@ def _request_counts(sentence: str, match: re.Match[str]) -> bool:
     ):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
+        return False
+    if _EARLIER_REFUND_OF.search(_clause_before(sentence, match.start("amount"))):
         return False
     return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
 
