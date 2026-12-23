@@ -15,7 +15,7 @@ Standard library and the policy limits only, so the module stays small and easy 
 
 import re
 from collections.abc import Iterable, Mapping
-from typing import Any, Final
+from typing import Final
 
 from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
 
@@ -178,11 +178,16 @@ def _amount_cents(amount: str) -> int:
 # The customer's own messages
 
 
-def customer_messages(history: Iterable[Mapping[str, Any]]) -> list[str]:
+def customer_messages(history: Iterable[object]) -> list[str]:
     """The text of every message the customer typed, in order. Only user items with plain
-    text content: the model's replies, tool results and the context blocks never count."""
+    text content: the model's replies, tool results and the context blocks never count.
+
+    Takes any items, not only mappings, because saved history is loaded from JSON and
+    anything that is not a user message is simply skipped."""
     return [
         item["content"]
         for item in history
-        if item.get("role") == "user" and isinstance(item.get("content"), str)
+        if isinstance(item, Mapping)
+        and item.get("role") == "user"
+        and isinstance(item.get("content"), str)
     ]
