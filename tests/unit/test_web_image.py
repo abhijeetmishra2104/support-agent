@@ -676,6 +676,96 @@ def test_the_access_log_leaves_out_query_strings_cookies_and_headers() -> None:
         assert "$status" in pattern and "$request_method" in pattern
 
 
+# The logged path is the one the client asked for, without its query string
+
+
+_MAP_KEYWORDS = {"default", "hostnames", "volatile", "include"}
+_PCRE_NAMED_GROUP = re.compile(r"\(\?<(?=[A-Za-z_])")
+_MAP_VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+
+
+def _log_path_variable() -> str:
+    [log_format] = _nginx(SERVER_TEMPLATE).find("log_format")
+    pattern = " ".join(log_format.args[1:])
+    match = re.search(r'"path":"(\$\w+)"', pattern)
+    assert match is not None, f"the log format has no path field: {pattern}"
+    return match.group(1)
+
+
+def _map_for(variable: str) -> Directive:
+    maps = [d for d in _nginx(SERVER_TEMPLATE).find("map") if d.args[1:] == [variable]]
+    assert len(maps) == 1, f"no single `map ... {variable}` in the template"
+    return maps[0]
+
+
+def _substitute(value: str, match: re.Match[str]) -> str:
+    def variable(found: re.Match[str]) -> str:
+        name = found.group(1) or found.group(2)
+        if name.isdigit():
+            return match.group(int(name)) or ""
+        groups = match.groupdict()
+        assert name in groups, f"the map's value uses ${name}, which no capture sets"
+        return groups[name] or ""
+
+    return _MAP_VARIABLE.sub(variable, value)
+
+
+def _map_value(directive: Directive, source: str) -> str:
+    """What nginx's `map` gives for `source`: an exact match first, then the regular
+    expressions in order, then the default ("" when none)."""
+    entries = [entry for entry in directive.block or [] if entry.name not in _MAP_KEYWORDS]
+    for entry in entries:
+        if not entry.name.startswith("~") and entry.name == source:
+            return entry.args[0]
+    for entry in entries:
+        if entry.name.startswith("~"):
+            flags = re.IGNORECASE if entry.name.startswith("~*") else 0
+            expression = _PCRE_NAMED_GROUP.sub("(?P<", entry.name.lstrip("~*"))
+            match = re.search(expression, source, flags)
+            if match is not None:
+                return _substitute(entry.args[0], match)
+    defaults = [entry.args[0] for entry in directive.block or [] if entry.name == "default"]
+    return defaults[0] if defaults else ""
+
+
+def test_the_map_reader_reads_a_named_capture() -> None:
+    # Guards the reader: if it returned its input unchanged, the checks below could pass.
+    directives, _ = _nginx_block(
+        _nginx_tokens('map $request_uri $p { "~^(?<p>[^?]*)" $p; default x; }'), 0
+    )
+
+    assert _map_value(directives[0], "/a?b") == "/a"
+
+
+def test_the_access_log_does_not_log_the_rewritten_uri() -> None:
+    # $uri is index.html after the SPA fallback, so every deep link would log as /index.html.
+    [log_format] = _nginx(SERVER_TEMPLATE).find("log_format")
+    pattern = " ".join(log_format.args[1:])
+
+    assert re.search(r"\$uri\b", pattern) is None, pattern
+
+
+def test_the_logged_path_is_mapped_from_the_requested_uri() -> None:
+    variable = _log_path_variable()
+
+    assert _map_for(variable).args[0] == "$request_uri"
+
+
+@pytest.mark.parametrize(
+    ("requested", "logged"),
+    [
+        ("/", "/"),
+        ("/console/tickets/7", "/console/tickets/7"),
+        ("/assets/index-3f9a1c.js", "/assets/index-3f9a1c.js"),
+        ("/console/tickets/7?token=secret-canary", "/console/tickets/7"),
+        ("/?", "/"),
+        ("/a?b=1?c=2", "/a"),
+    ],
+)
+def test_the_logged_path_leaves_out_the_query_string(requested: str, logged: str) -> None:
+    assert _map_value(_map_for(_log_path_variable()), requested) == logged
+
+
 def test_the_templates_use_only_the_known_placeholders() -> None:
     found: set[str] = set()
     for template in (SERVER_TEMPLATE, HEADERS_TEMPLATE):
