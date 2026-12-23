@@ -290,3 +290,161 @@ def test_a_conversation_handoff_with_a_context_size_fits_its_summary_request(
     [ticket] = fake_store.tickets
     transcript = json.dumps(ticket["transcript"], ensure_ascii=False)
     assert all(marker(number) in transcript for number in range(1, 7))
+
+
+# Feature 17, AC1 and AC3: recalled notes give way in the demo's first turn, and nothing
+# stored changes. Five saved notes, the real instructions and tools, and the order list the
+# turn fetched were too large for 4,096 tokens with no earlier turn to leave out.
+
+NOTE_COUNT = 5
+DEMO_QUESTION = "Where is order 1003? I ordered it for delivery to my office."
+
+
+def note_marker(number: int) -> str:
+    return f"NOTE-{number}-MARK"
+
+
+def saved_note(number: int) -> str:
+    """A note at the store's 300-character limit, about orders and delivery, so recall picks
+    it for the question."""
+    head = f"{note_marker(number)} The customer asked about order delivery to the office. "
+    return (head + FILLER * 3)[:300]
+
+
+def seed_notes(engine: Engine) -> list[int]:
+    from tests.integration.agent.memory_helpers import seed_memory
+
+    return [seed_memory(engine, 1, saved_note(n)) for n in range(1, NOTE_COUNT + 1)]
+
+
+def add_orders(store: FakeStore, count: int = 6) -> None:
+    """More of customer 1's orders, so the order list the turn fetches is long."""
+    from tests.agent_fakes import order_body
+
+    for n in range(count):
+        order_id = 1101 + n
+        store.orders[order_id] = order_body(
+            order_id, 1, product=f"Item number {n}", total_cents=4500 + 100 * n
+        )
+
+
+def context_ids(engine: Engine, conversation_id: int) -> Any:
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT context_memory_ids FROM conversations WHERE id = :id"),
+            {"id": conversation_id},
+        ).scalar_one()
+
+
+def note_ids_sent(request: ModelRequest) -> list[int]:
+    """The ids of the notes in the request's memory block; none when it has no block."""
+    from tests.integration.agent.memory_helpers import MEMORY_BLOCK_HEADER, block_notes
+
+    first = request.input[0].get("content")
+    if not (isinstance(first, str) and first.startswith(MEMORY_BLOCK_HEADER)):
+        return []
+    return [note["id"] for note in block_notes(first)]
+
+
+def demo_turn(
+    client: TestClient, model: ScriptedModel, store: FakeStore, engine: Engine
+) -> tuple[int, list[int]]:
+    seeded = seed_notes(engine)
+    add_orders(store)
+    model.extend(
+        [
+            tool_request(("list_orders", {}), call_ids=["c_orders"]),
+            text_reply("Order 1003 is on its way."),
+        ]
+    )
+    conversation_id = start(client)
+    turn(client, conversation_id, DEMO_QUESTION)
+    return conversation_id, seeded
+
+
+def test_the_demo_turn_leaves_out_the_lowest_ranked_notes_and_is_answered(
+    fitted_client: TestClient,
+    scripted_model: ScriptedModel,
+    fake_store: FakeStore,
+    agent_migrated_engine: Engine,
+) -> None:
+    import math
+
+    from agent.context_fit import ESTIMATE_MIN_OVERCOUNT, estimate_request_tokens
+    from tests.integration.agent.memory_helpers import turn_requests
+
+    conversation_id, seeded = demo_turn(
+        fitted_client, scripted_model, fake_store, agent_migrated_engine
+    )
+
+    first, second = turn_requests(scripted_model)
+    chosen = note_ids_sent(first)
+    assert sorted(chosen) == sorted(seeded)  # every recalled note fitted the first request
+    current = second.input[-3:]
+    assert current[0] == user_item(DEMO_QUESTION).item
+    assert current[2]["call_id"] == "c_orders"
+    whole = ModelRequest(second.instructions, [first.input[0], *current], second.tools)
+    assert math.ceil(estimate_request_tokens(whole) / ESTIMATE_MIN_OVERCOUNT) > CONTEXT
+    sent = note_ids_sent(second)
+    assert len(sent) < NOTE_COUNT
+    assert sent == chosen[: len(sent)]  # the lowest-ranked went first
+    assert NOTE not in second.input  # a first turn has no earlier messages to stand in for
+    assert fake_store.tickets == []
+    assert context_ids(agent_migrated_engine, conversation_id) == chosen
+
+
+def test_leaving_out_notes_changes_no_stored_memory(
+    fitted_client: TestClient,
+    scripted_model: ScriptedModel,
+    fake_store: FakeStore,
+    agent_migrated_engine: Engine,
+) -> None:
+    from tests.integration.agent.memory_helpers import memory_rows
+
+    assert memory_rows(agent_migrated_engine) == []
+
+    demo_turn(fitted_client, scripted_model, fake_store, agent_migrated_engine)
+
+    rows = memory_rows(agent_migrated_engine, 1)
+    assert [(row.text, row.status, row.superseded_by) for row in rows] == [
+        (saved_note(n), "active", None) for n in range(1, NOTE_COUNT + 1)
+    ]
+
+
+def test_leaving_out_notes_changes_nothing_in_the_transcript(
+    fitted_client: TestClient,
+    scripted_model: ScriptedModel,
+    fake_store: FakeStore,
+    agent_migrated_engine: Engine,
+) -> None:
+    conversation_id, _ = demo_turn(fitted_client, scripted_model, fake_store, agent_migrated_engine)
+
+    response = fitted_client.get(f"/conversations/{conversation_id}")
+
+    assert response.status_code == 200, response.text
+    messages = response.json()["messages"]
+    assert [m["text"] for m in messages if m["kind"] == "user"] == [DEMO_QUESTION]
+    assert [m["text"] for m in messages if m["kind"] == "assistant"] == [
+        "Order 1003 is on its way."
+    ]
+    assert not any(
+        note_marker(1) in json.dumps(m) or "Background notes" in json.dumps(m) for m in messages
+    )
+
+
+def test_memory_extraction_still_reads_the_turn_after_notes_were_left_out(
+    fitted_client: TestClient,
+    scripted_model: ScriptedModel,
+    fake_store: FakeStore,
+    agent_migrated_engine: Engine,
+) -> None:
+    conversation_id, _ = demo_turn(fitted_client, scripted_model, fake_store, agent_migrated_engine)
+    sent_before = len(scripted_model.requests)
+    scripted_model.extend([extraction_reply()])
+
+    body = end(fitted_client, conversation_id)
+
+    assert body["extraction"] == "ok"
+    extraction = scripted_model.requests[sent_before:]
+    assert extraction
+    assert holds(extraction[0], DEMO_QUESTION)
