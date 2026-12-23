@@ -60,23 +60,32 @@ _PERSON: Final = (
 _HUMAN_REQUEST: Final = re.compile(
     rf"\b(?:speak|talk|chat)\s+(?:to|with)\s+{_PERSON}"
     rf"|\b(?:connect|transfer)\s+me\s+(?:to|with)\s+{_PERSON}"
-    rf"|\bput\s+me\s+through\b(?:\s+to\s+{_PERSON})?"
+    rf"|\bput\s+me\s+through\s+to\s+{_PERSON}"
 )
 # A sentence that is nothing but the request: "A human, please." "Real person please!"
+# "Put me through" without a person counts only like this, with a few short words around
+# it ("Sure, put me through." "Could you just put me through, please?" "Put me through
+# then."): "You've put me through hell" is not a request.
 _BARE_REQUEST: Final = re.compile(
     r"(?:a\s+)?(?:real\s+)?(?:human|person|representative|agent),?\s+please[.!]*"
     r"|please,?\s+a\s+human[.!]*"
+    r"|(?:(?:yes|ok(?:ay)?(?:\s+then)?|so|please|just|sure|fine),?\s+)*"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:(?:please|just)\s+)*)?"
+    r"put\s+me\s+through(?:,?\s+(?:now|thanks|please|then))*[.!?]*"
 )
 _LATER: Final = re.compile(r"\b(?:later|at\s+some\s+point|in\s+the\s+future|next\s+time)\b")
-# A question asks for a person only when it asks the agent to do something: "Can you
-# transfer me...?", "Could I speak to...?". "Is there a person...?" only asks whether one
-# exists. A greeting or "yes," may come first.
+# A question asks for a person only when it asks for permission or for the agent to act:
+# "Could I speak to...?", "Can you transfer me...?", "Would I be able to speak to...?". "Is
+# there a person...?" only asks whether one exists, and "Would I need to talk to a manager?"
+# whether one is needed. A greeting or "yes," may come first.
 _ASKING_QUESTION: Final = re.compile(
-    r"(?:(?:hi|hello|hey|yes|ok|okay|so|please),?\s+)*(?:can|could|would|will|may)\s+"
-    r"(?:you|i|we)\b"
+    r"(?:(?:hi|hello|hey|yes|ok|okay|so|please),?\s+)*"
+    r"(?:(?:can|could|may)\s+(?:i|we)|(?:can|could|would|will)\s+you"
+    r"|(?:would|will)\s+i\s+be\s+able\s+to)\b"
 )
+# "whether" too: "Can you tell me whether I'd need to speak to a manager?" asks about one.
 _CONDITION: Final = re.compile(
-    r"\b(?:if|unless|once|when|whenever|after|until|otherwise|in\s+case)\b"
+    r"\b(?:if|unless|once|when|whenever|after|until|otherwise|whether|in\s+case)\b"
 )
 
 
@@ -105,7 +114,11 @@ def _request_stands(sentence: str, position: int) -> bool:
 
 # A request for a refund above the limit
 
-_NUMBER: Final = r"\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?(?!\d)|\d+(?:\.\d{1,2})?(?!\d)"
+# At most nine digits before the point, or twelve in thousands groups, so int() never meets
+# a number too long to read (Python refuses more than 4,300 digits). The boundary stops a
+# match on part of a longer number: "$250.999" or a 5,000-digit run is no amount at all,
+# not a shorter one.
+_NUMBER: Final = r"(?:\d{1,3}(?:,\d{3}){1,3}|\d{1,9})(?:\.\d{1,2})?(?![,.]?\d)"
 _AMOUNT: Final = (
     rf"(?P<amount>\$\s*(?:{_NUMBER})|usd\s*(?:{_NUMBER})"
     rf"|(?<![\d.,$])(?:{_NUMBER})\s*(?:dollars?|usd)\b)"
@@ -120,7 +133,8 @@ _REFUND_REQUESTS: Final = tuple(
         # "a $250 refund", "a $150 partial refund", but not "the $500 refund limit"
         rf"{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
         r"(?!\s+(?:limit|policy|window|rule|cap)\b)",
-        # "refund me the full $279", "refund the remaining amount of $120"
+        # "refund me the full $279", "refund the remaining amount of $120", "refund my whole
+        # $250 order" (but see _FOLLOWED_BY_PURCHASE below)
         r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
         rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
         # "I want my $120 back", "give me 250 dollars back"
@@ -130,12 +144,34 @@ _REFUND_REQUESTS: Final = tuple(
         rf"{_AMOUNT}\s+refunded\b",
     )
 )
+# An amount followed by what was bought may be that thing's price rather than the refund
+# asked for. "$250 order's shipping fee" always is. Otherwise it is a price only when the
+# sentence asks for part of it, in words ("refund my $250 order by $30", "refund the $300
+# purchase partially") or with a smaller amount ("refund my $250 order for the broken item
+# ($40)"), and the request itself does not say "whole", "full", "entire" or "total".
+# Without that ("refund my $250 order", "refund my whole $250 order, not a partial refund")
+# the whole price is the refund asked for.
+_FOLLOWED_BY_PURCHASE: Final = re.compile(r"\s+(?:order|item|purchase|product)s?\b")
+_POSSESSIVE_PURCHASE: Final = re.compile(r"\s+(?:order|item|purchase|product)s?'")
+_WHOLE: Final = re.compile(r"\b(?:full|whole|entire|total)\b")
+# A partial word negated in its clause ("not partially", "I won't accept part of it")
+# refuses a partial refund instead of asking for one.
+_PART_WORD: Final = re.compile(r"\bpart(?:ial|ially|ly)\b|\bpart\s+of\b")
+_PART_AMOUNT: Final = re.compile(rf"\b(?:by|maybe)\s+(?:about\s+)?{_AMOUNT}")
+_ANY_AMOUNT: Final = re.compile(_AMOUNT)
 # An amount that describes a refund already made: "I already got a $150 refund", "a $50
-# refund already given", "the $250 refund you gave me last week".
+# refund already given", "the $250 refund you gave me last week". Read before the match.
 _EARLIER_BEFORE: Final = re.compile(
     r"\b(?:already|previously|earlier)\b(?:\s+\S+){0,3}\s*$"
     r"|\b(?:got|received|had|given|issued|gave\s+me)\s+"
     r"(?:(?:a|an|the|my|that|this|your|full|partial|another)\s+)*$"
+)
+# "My last refund of $150 took ages": read just before the amount, so "last" only marks an
+# earlier refund when "refund of" or "refund for" follows it. "I want the last $150
+# refunded" still asks for the money.
+_EARLIER_REFUND_OF: Final = re.compile(
+    r"\b(?:last|previous|earlier)\s+(?:(?:full|partial)\s+)?refund\s+(?:of|for)\s+"
+    r"(?:about\s+)?$"
 )
 _EARLIER_AFTER: Final = re.compile(
     r"\s*(?:(?:that|which)\s+)?(?:you|i|we|they|someone|the\s+store)\s+(?:\w+\s+)?"
@@ -147,12 +183,54 @@ _DIGITS: Final = re.compile(r"(\d[\d,]*)(?:\.(\d{1,2}))?")
 
 def asks_for_refund_above(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
     """Whether the message asks for a refund of more than `limit_cents`."""
-    return any(
-        _amount_cents(m.group("amount")) > limit_cents and _request_counts(sentence, m)
-        for sentence in _sentences(text)
+    return any(_sentence_asks_for_refund_above(s, limit_cents) for s in _sentences(text))
+
+
+def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
+    above = [
+        (m, cents)
         for pattern in _REFUND_REQUESTS
         for m in pattern.finditer(sentence)
+        if (cents := _amount_cents(m.group("amount"))) > limit_cents
+    ]
+    if not above:
+        return False
+    # Read once per sentence, not once per amount, so a long sentence of amounts stays fast.
+    # The smallest amount is never missing: each match above holds one.
+    part_words = _asks_for_part(sentence)
+    smallest = min(_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence))
+    # A smaller amount is the part asked for only when that part is itself within the limit.
+    smaller_part = smallest <= limit_cents
+    return any(
+        not _is_a_price(sentence, m, part_asked=part_words or (smaller_part and smallest < cents))
+        and _request_counts(sentence, m)
+        for m, cents in above
     )
+
+
+def _asks_for_part(sentence: str) -> bool:
+    """Whether the sentence's words ask for part of something: "partial", "partly", "part
+    of" (each unless negated in its clause), "by $30" or "maybe $20"."""
+    for clause in _CLAUSE_BREAK.split(sentence):
+        # Only a clause's first partial word needs the negation check: a negation before it
+        # comes before every later one in the clause too, and checking each would re-read the
+        # clause once per word.
+        first = _PART_WORD.search(clause)
+        if first and not _NEGATION.search(clause, 0, first.start()):
+            return True
+    return _PART_AMOUNT.search(sentence) is not None
+
+
+def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> bool:
+    """Whether the matched amount is a price, not the refund asked for: always when it is
+    possessive ("my $250 order's shipping"), otherwise when it names an order, item or
+    product of which only a part is asked for."""
+    after_amount = match.end("amount")
+    if _POSSESSIVE_PURCHASE.match(sentence, after_amount):
+        return True
+    if not _FOLLOWED_BY_PURCHASE.match(sentence, after_amount):
+        return False
+    return part_asked and _WHOLE.search(match.group()) is None
 
 
 def _request_counts(sentence: str, match: re.Match[str]) -> bool:
@@ -160,6 +238,8 @@ def _request_counts(sentence: str, match: re.Match[str]) -> bool:
     if _negated(sentence, match.start()):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
+        return False
+    if _EARLIER_REFUND_OF.search(_clause_before(sentence, match.start("amount"))):
         return False
     return _EARLIER_AFTER.match(_clause_after(sentence, match.end())) is None
 

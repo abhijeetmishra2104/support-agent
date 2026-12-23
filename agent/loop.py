@@ -7,9 +7,10 @@ be reached. The last three hand the conversation to a person on their own.
 
 A policy decision of MustEscalate also hands the conversation to a person as soon as its
 tool round ends, unless a ticket is already open: the model is told why, but in practice it
-often answered in text without escalating. Once the customer has asked in this conversation
-for a refund above the agent's limit, the refund tool is told so, and a smaller refund on a
-larger order must escalate rather than split that request.
+often answered in text without escalating. Writes later in that round are saved as not run.
+Once the customer has asked in this conversation for a refund above the agent's limit, the
+refund tool is told so, and a smaller refund on a larger order must escalate rather than
+split that request.
 
 When this turn's customer message clearly asks for a person and the turn ends in a reply
 without any escalation, the loop opens a ticket before replying, and the reply is the
@@ -72,7 +73,7 @@ from agent.llm import (
     user_item,
 )
 from agent.prompts import with_follow_through
-from agent.tools import run_tool, tool_definitions
+from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
     TOOL_NOT_RUN,
@@ -245,7 +246,9 @@ def run_turn(
                 yield ToolCallEvent(call.call_id, call.name, call.arguments)
                 # A ticket opened by this call can then show the round that led to it.
                 pending = _round_so_far(response, outputs)
-                result = _run_call(index, call, dataclasses.replace(tool_context, pending=pending))
+                result = _run_call(
+                    index, call, dataclasses.replace(tool_context, pending=pending), must_escalate
+                )
                 outputs.append(result.to_output())
                 yield ToolResultEvent(call.call_id, call.name, result.ok, result.error)
                 if result.decision == "MustEscalate":
@@ -435,9 +438,17 @@ def _error_code(output: object) -> str | None:
     return error if isinstance(error, str) else None
 
 
-def _run_call(index: int, call: ToolCall, context: ToolContext) -> ToolResult:
+def _run_call(
+    index: int, call: ToolCall, context: ToolContext, must_escalate: Sequence[ToolCall]
+) -> ToolResult:
+    """Run one call of a round. Once a call in the round returned MustEscalate, a later write
+    is not run: a refund or address change made next to the refused one would decide part
+    of the case the person is about to review. Lookups and escalate_to_human still run, so
+    the model can still escalate on its own."""
     if index >= MAX_TOOL_CALLS_PER_ROUND:
         return TOO_MANY_TOOL_CALLS
+    if must_escalate and is_write(call.name):
+        return TOOL_NOT_RUN
     return run_tool(call.name, call.arguments, context)
 
 

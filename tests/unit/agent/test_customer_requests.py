@@ -12,6 +12,7 @@ refund wording in the same sentence; a price, or an earlier refund, does not cou
 
 import ast
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -129,6 +130,129 @@ def test_an_earlier_refund_named_as_last_previous_or_earlier_does_not_count(text
     ],
 )
 def test_a_refund_amount_not_followed_by_order_wording_still_counts(text: str) -> None:
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my whole $250 order.",
+        "Please refund my $250 order.",
+        "Refund the full $279 order.",
+        "Refund my $250 order in full.",
+        "Refund the $300 purchase in full please.",
+        "Refund the total $200 order amount.",
+    ],
+)
+def test_refunding_a_whole_order_above_the_limit_counts(text: str) -> None:
+    # Re-review fix W1: an amount before an order word is only the price of what is being
+    # partly refunded when the sentence asks for part of it ("partially", "by $30");
+    # otherwise refunding the whole order is a request for that amount.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my whole $250 order, not a partial refund.",
+        "I want you to refund my entire $250 order, not partially.",
+        "Refund my whole $250 order, I won't accept part of it.",
+        "Refund my whole $250 order, I'm done with partial refunds.",
+    ],
+)
+def test_insisting_on_the_whole_order_counts_even_when_partial_is_mentioned(text: str) -> None:
+    # Second re-review fix X1: when the request itself says whole/entire/full/total, the
+    # amount is what is asked for, whatever the rest of the sentence says about partial
+    # refunds.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund the $250 order fully, not partially.",
+    ],
+)
+def test_a_negated_partial_word_is_not_partial_wording(text: str) -> None:
+    # Second re-review fix X1: "not partially", "not a partial", "won't accept part" refuse a
+    # partial refund, so they do not make the amount a price.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my $250 order's shipping fee.",
+        "Can you refund the $250 order's damaged mug?",
+        "Just refund my $250 order's missing item already!",
+        "Refund my $300 order's $30 delivery charge.",
+    ],
+)
+def test_the_price_of_an_order_whose_part_is_refunded_does_not_count(text: str) -> None:
+    # Second re-review fix X2: "$250 order's ..." is always the price of the order a part of
+    # which is being refunded.
+    assert asks_for_refund_above(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my $250 order $30 for the scratch.",
+        "Refund my $250 order for the broken item ($40).",
+    ],
+)
+def test_a_second_smaller_amount_makes_the_order_amount_a_price(text: str) -> None:
+    # Second re-review fix X2: a smaller amount in the same sentence is the part asked for.
+    assert asks_for_refund_above(text) is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my $300 order and my $250 order.",
+    ],
+)
+def test_a_second_amount_above_the_limit_is_not_a_part(text: str) -> None:
+    # A smaller amount that is itself above the limit cannot be a part within the limit.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Refund my $250 order partly, $30 is fine.",
+    ],
+)
+def test_partly_is_partial_wording(text: str) -> None:
+    assert asks_for_refund_above(text) is False
+
+
+def test_many_order_prices_in_one_sentence_are_read_quickly() -> None:
+    # Second re-review fix X3: the partial-wording check runs once per sentence, not once per
+    # amount, so a long run of "refund my $999 order" stays linear. The bound is far above
+    # what a linear reading takes (a few ms) and far below what re-scanning the sentence for
+    # every amount takes at this length, so it does not depend on the machine's speed.
+    text = "refund my $999 order " * 760 + "partially"
+
+    fastest = min(_seconds_to_read(text) for _ in range(3))
+
+    assert fastest < 0.2
+
+
+def _seconds_to_read(text: str) -> float:
+    start = time.perf_counter()
+    asks_for_refund_above(text)
+    return time.perf_counter() - start
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I want the last $150 refunded.",
+    ],
+)
+def test_last_before_an_amount_asked_to_be_refunded_still_counts(text: str) -> None:
+    # Re-review fix W3: only "last/previous refund of/for $X" describes an earlier refund.
     assert asks_for_refund_above(text) is True
 
 
@@ -278,6 +402,41 @@ def test_put_me_through_in_another_sense_does_not_count(text: str) -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "Yes, put me through.",
+        "Ok, put me through.",
+        "Just put me through.",
+        "Put me through, thanks.",
+        "Can you put me through?",
+        "Could you put me through, please?",
+        "Would you put me through?",
+        "Yes, can you put me through?",
+    ],
+)
+def test_a_short_put_me_through_reply_counts(text: str) -> None:
+    # Re-review fix W2: a bare "put me through" still counts with a leading yes/ok/so/
+    # please/just, a "can/could/would/will you" before it, or now/thanks/please after it.
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sure, put me through.",
+        "Fine, put me through.",
+        "Ok then, put me through.",
+        "Put me through then.",
+        "Can you just put me through?",
+    ],
+)
+def test_a_short_put_me_through_reply_with_sure_fine_or_then_counts(text: str) -> None:
+    # Second re-review fix X4: leading "sure", "fine" or "ok then", a trailing "then", and
+    # "can you just" also make a bare "put me through" a reply asking for the person.
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "Would I need to talk to a manager for that?",
         "Will I have to speak to an agent to get this fixed?",
         "Can you tell me whether I'd need to speak to a manager?",
@@ -309,6 +468,19 @@ def test_a_question_about_whether_a_person_is_needed_does_not_count(text: str) -
     ],
 )
 def test_a_question_asking_for_a_person_still_counts(text: str) -> None:
+    assert asks_for_human(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Would I be able to speak to a manager?",
+        "Will I be able to speak to a person?",
+    ],
+)
+def test_asking_whether_i_would_be_able_to_speak_to_a_person_counts(text: str) -> None:
+    # Re-review fix W2: "would/will I be able to speak to..." asks for the person, unlike
+    # "would I need to" or "will I have to", which ask whether one is needed.
     assert asks_for_human(text) is True
 
 
