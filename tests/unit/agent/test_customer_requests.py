@@ -209,6 +209,17 @@ def test_a_second_smaller_amount_makes_the_order_amount_a_price(text: str) -> No
 @pytest.mark.parametrize(
     "text",
     [
+        "Refund my $300 order and my $250 order.",
+    ],
+)
+def test_a_second_amount_above_the_limit_is_not_a_part(text: str) -> None:
+    # A smaller amount that is itself above the limit cannot be a part within the limit.
+    assert asks_for_refund_above(text) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "Refund my $250 order partly, $30 is fine.",
     ],
 )
