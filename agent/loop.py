@@ -37,7 +37,10 @@ request changes. What the loop saves, and everything it decides from the history
 over-limit refund request, the tool-failure count), still reads the whole conversation.
 Each request is first sent with as much history as the model will most likely accept (the
 likely fit). Only when the model rejects it is it sent again trimmed to the conservative
-fit, and then with every earlier turn left out: at most three requests, none sent twice.
+fit, then with every earlier turn left out, and then with every recalled memory note left
+out too: at most four requests (three on a first turn), none sent twice. Notes give way
+only once every earlier turn is out, lowest-ranked first, and only from the memory block
+built from the recalled notes; any other context item is never left out.
 """
 
 import dataclasses
@@ -74,7 +77,7 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
-from agent.prompts import with_follow_through
+from agent.prompts import memory_block, with_follow_through
 from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -194,6 +197,8 @@ def run_turn(
     # Rebuilt from saved history, so failures in earlier turns count too.
     failures = failure_counts(history if recent_history is None else recent_history)
     offered = tool_definitions() if tools is None else list(tools)
+    # Smaller memory blocks the fit may use in place of the whole one; none without a size.
+    fewer_notes = _fewer_notes(context_items, context_notes) if context_tokens else ()
     # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
     called: set[str] = set()
     followed_up = False
@@ -211,6 +216,7 @@ def run_turn(
             earlier=history,
             current=current,
             context_tokens=context_tokens,
+            fewer_notes=fewer_notes,
         )
         # Kept for this round only: an empty answer to the extra call falls back to it.
         held_back, draft = draft, None
@@ -297,9 +303,12 @@ class _RequestParts:
     earlier: Sequence[dict[str, Any]]
     current: list[dict[str, Any]]
     context_tokens: int
+    # The memory block with the 1, 2, ... lowest-ranked notes left out; see _fewer_notes.
+    fewer_notes: tuple[list[dict[str, Any]], ...] = ()
 
-    def fitted(self, *, likely: bool) -> tuple[ModelRequest, int]:
-        """The likely or the conservative fit, and how many earlier turns it leaves out."""
+    def fitted(self, *, likely: bool) -> tuple[ModelRequest, int, int]:
+        """The likely or the conservative fit, and how many earlier turns and notes it
+        leaves out."""
         fit = fit_turn(
             instructions=self.instructions,
             tools=self.tools,
@@ -308,13 +317,18 @@ class _RequestParts:
             current=self.current,
             context_tokens=self.context_tokens,
             likely=likely,
+            fewer_notes=self.fewer_notes,
         )
-        return ModelRequest(self.instructions, fit.items, self.tools), fit.left_out
+        request = ModelRequest(self.instructions, fit.items, self.tools)
+        return request, fit.left_out, fit.notes_left_out
 
-    def without_earlier_turns(self) -> tuple[ModelRequest, int]:
-        """Every earlier turn left out, and how many that is."""
-        items = without_earlier_turns(self.context_items, self.current)
-        return ModelRequest(self.instructions, items, self.tools), len(split_turns(self.earlier))
+    def without_earlier_turns(self, notes_left_out: int = 0) -> tuple[ModelRequest, int, int]:
+        """Every earlier turn left out and `notes_left_out` notes, and how many turns that
+        is."""
+        context = self.fewer_notes[notes_left_out - 1] if notes_left_out else self.context_items
+        items = without_earlier_turns(context, self.current, had_earlier=bool(self.earlier))
+        request = ModelRequest(self.instructions, items, self.tools)
+        return request, len(split_turns(self.earlier)), notes_left_out
 
 
 def _request_parts(
@@ -326,6 +340,7 @@ def _request_parts(
     earlier: Sequence[dict[str, Any]],
     current: list[dict[str, Any]],
     context_tokens: int,
+    fewer_notes: tuple[list[dict[str, Any]], ...] = (),
 ) -> _RequestParts:
     """The parts of the next request; with a held-back draft, the draft goes after the
     conversation and the follow-up after the instructions, in this request only. Both count
@@ -333,36 +348,66 @@ def _request_parts(
     if draft is not None:
         instructions = with_follow_through(instructions)
         current = [*current, *draft.output_items]
-    return _RequestParts(instructions, offered, context_items, earlier, current, context_tokens)
+    return _RequestParts(
+        instructions, offered, context_items, earlier, current, context_tokens, fewer_notes
+    )
+
+
+def _fewer_notes(
+    context_items: Sequence[dict[str, Any]], notes: Sequence[MemoryNote]
+) -> tuple[list[dict[str, Any]], ...]:
+    """The context items with the 1, 2, ... lowest-ranked notes left out, the last with every
+    note out and so no memory block at all. The notes come best-ranked first, as recall
+    ranks them. Only when the context items are exactly the memory block built from
+    `notes`: a past-transcripts block, or anything next to the block, is never left out."""
+    if not notes or list(context_items) != [memory_block(notes)]:
+        return ()
+    return tuple(
+        [memory_block(notes[:kept])] if kept else [] for kept in range(len(notes) - 1, -1, -1)
+    )
 
 
 def _attempts(parts: _RequestParts) -> Iterator[ModelRequest]:
     """The requests to send, in order: the likely fit, then the conservative fit, then every
-    earlier turn left out. A generator, so each later one is built only when the one before
-    was rejected. One whose input was already sent is skipped: it would be rejected again.
-    Without a context size, or with no earlier turn, there is only the first."""
-    first, _ = parts.fitted(likely=True)
+    earlier turn left out (keeping the notes the conservative fit kept), then every earlier
+    turn and every note left out. A generator, so each later one is built only when the one
+    before was rejected. One whose input was already sent is skipped: it would be rejected
+    again. Without a context size, or with neither an earlier turn nor notes that may be
+    left out, there is only the first."""
+    first, _, _ = parts.fitted(likely=True)
     yield first
-    if parts.context_tokens == 0 or not parts.earlier:
+    if parts.context_tokens == 0 or not (parts.earlier or parts.fewer_notes):
         return
     sent = [first.input]
-    retries: list[tuple[RetryKind, Callable[[], tuple[ModelRequest, int]]]] = [
-        ("conservative", lambda: parts.fitted(likely=False)),
-        ("no_earlier_turns", parts.without_earlier_turns),
-    ]
-    for kind, build in retries:
-        request, left_out = build()
-        if request.input in sent:
-            continue
-        sent.append(request.input)
-        log_retry(
-            attempt=len(sent),
-            kind=kind,
-            left_out=left_out,
-            estimated=estimate_request_tokens(request),
-            context_tokens=parts.context_tokens,
-        )
-        yield request
+    conservative = parts.fitted(likely=False)
+    yield from _unsent("conservative", conservative, sent, parts.context_tokens)
+    no_turns = parts.without_earlier_turns(conservative[2])
+    yield from _unsent("no_earlier_turns", no_turns, sent, parts.context_tokens)
+    if parts.fewer_notes:
+        no_notes = parts.without_earlier_turns(len(parts.fewer_notes))
+        yield from _unsent("no_notes", no_notes, sent, parts.context_tokens)
+
+
+def _unsent(
+    kind: RetryKind,
+    built: tuple[ModelRequest, int, int],
+    sent: list[list[dict[str, Any]]],
+    context_tokens: int,
+) -> Iterator[ModelRequest]:
+    """The built retry, logged, unless its input was already sent."""
+    request, left_out, notes_left_out = built
+    if request.input in sent:
+        return
+    sent.append(request.input)
+    log_retry(
+        attempt=len(sent),
+        kind=kind,
+        left_out=left_out,
+        estimated=estimate_request_tokens(request),
+        context_tokens=context_tokens,
+        notes_left_out=notes_left_out,
+    )
+    yield request
 
 
 def _complete_turn(
