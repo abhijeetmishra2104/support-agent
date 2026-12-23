@@ -75,6 +75,15 @@ _VERBS: Final[Mapping[ActionKind, tuple[tuple[str, str], ...]]] = MappingProxyTy
             (r"update", r"updating"),
             (r"change", r"changing"),
             (r"apply", r"applying"),
+            # "create" and "make" alone are too broad; only these objects are a write.
+            (
+                r"create\s+(?:a|an|the|your)\s+(?:\$[\d.,]+\s+)?refund",
+                r"creating\s+(?:a|an|the|your)\s+(?:\$[\d.,]+\s+)?refund",
+            ),
+            (
+                r"make\s+(?:the|this|that)\s+(?:address\s+)?change",
+                r"making\s+(?:the|this|that)\s+(?:address\s+)?change",
+            ),
         ),
     }
 )
