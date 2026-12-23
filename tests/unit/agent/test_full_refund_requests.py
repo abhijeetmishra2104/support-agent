@@ -30,6 +30,12 @@ def asks_for_refund_above(text: str) -> bool:
     return detect(text)
 
 
+def refund_request_sentences(text: str) -> list[str]:
+    from agent.customer_requests import refund_request_sentences as pick
+
+    return pick(text)
+
+
 def named_order_ids(text: str) -> list[int]:
     from agent.customer_requests import named_order_ids as find
 
@@ -155,6 +161,32 @@ def test_an_amount_negated_or_put_off_after_the_wording_does_not_count(text: str
     assert asks_for_refund_above(text) is False
 
 
+# Time words that tell the story do not put a request off (second re-review fix: Q2)
+#
+# "Two weeks later it broke", "it arrived a week later", "now rather than later" say when
+# something happened or that the customer wants it now; only "later", "at some point" or
+# "eventually" attached to the asking itself puts it off.
+
+STORY_TIME_WORDS_FULL = [
+    "Two weeks later it broke and I want a full refund on order 1002.",
+    "I want a full refund because it arrived a week later.",
+    "I want a full refund now rather than later.",
+    "I want a full refund for order 1002 because it eventually broke.",
+    "I need a full refund since next time I'll shop elsewhere.",
+]
+
+
+@pytest.mark.parametrize("text", STORY_TIME_WORDS_FULL)
+def test_a_full_refund_with_time_words_in_the_story_counts(text: str) -> None:
+    assert asks_for_full_refund(text) is True
+
+
+def test_an_amount_with_a_time_word_in_the_story_counts() -> None:
+    text = "I want a $250 refund because the package showed up a week later."
+
+    assert asks_for_refund_above(text) is True
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -246,6 +278,37 @@ def test_a_long_message_without_the_wording_is_read_quickly() -> None:
 
     assert fastest < 0.2
     assert asks_for_full_refund(text) is False
+
+
+# Long requests that end in a put-off word (second re-review fix: Q3)
+#
+# About 4,000 characters, the most a customer message holds. Deciding whether the word at
+# the end puts off each of hundreds of requests must not re-read the sentence for each one:
+# a linear reading takes about a millisecond here, a quadratic one far more than 20.
+
+
+def test_many_amount_requests_ending_in_later_are_read_quickly() -> None:
+    text = "$250 refund " * 333 + "later"
+
+    fastest = min(_seconds(asks_for_refund_above, text) for _ in range(3))
+
+    assert fastest < 0.02
+
+
+def test_many_full_refund_requests_ending_in_later_are_read_quickly() -> None:
+    text = "full refund " * 333 + "later"
+
+    fastest = min(_seconds(asks_for_full_refund, text) for _ in range(3))
+
+    assert fastest < 0.02
+
+
+def test_many_full_refunds_of_an_amount_are_picked_out_quickly() -> None:
+    text = "$250 full refund " * 235
+
+    fastest = min(_seconds(refund_request_sentences, text) for _ in range(3))
+
+    assert fastest < 0.02
 
 
 # named_order_ids
