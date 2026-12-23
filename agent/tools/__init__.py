@@ -56,6 +56,12 @@ def tool_definitions(leave_out: Collection[str] = ()) -> list[dict[str, Any]]:
     return [tool.definition() for tool in TOOLS if tool.name not in leave_out]
 
 
+def is_write(name: str) -> bool:
+    """Whether the named tool changes an order. An unknown name is not a write."""
+    tool = _BY_NAME.get(name)
+    return tool is not None and tool.writes
+
+
 def run_tool(name: str, arguments: str, context: ToolContext) -> ToolResult:
     tool = _BY_NAME.get(name)
     if tool is None:
