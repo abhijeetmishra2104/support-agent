@@ -30,6 +30,10 @@ server {
     # For answers nginx gives before any location is chosen, such as the 405 below.
     include /etc/nginx/snippets/security-headers.conf;
 
+    # The UI only reads files, so no real request has a body. A larger one is refused
+    # rather than read, so none of it can end up in nginx's error log.
+    client_max_body_size 1k;
+
     # The UI only reads files.
     if ($request_method !~ ^(GET|HEAD)$) {
         return 405;
