@@ -134,7 +134,7 @@ _REFUND_REQUESTS: Final = tuple(
         rf"{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
         r"(?!\s+(?:limit|policy|window|rule|cap)\b)",
         # "refund me the full $279", "refund the remaining amount of $120", "refund my whole
-        # $250 order" (but see _PRICE_OF_A_PART below)
+        # $250 order" (but see _FOLLOWED_BY_PURCHASE below)
         r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
         rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
         # "I want my $120 back", "give me 250 dollars back"
@@ -176,21 +176,37 @@ _DIGITS: Final = re.compile(r"(\d[\d,]*)(?:\.(\d{1,2}))?")
 
 def asks_for_refund_above(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
     """Whether the message asks for a refund of more than `limit_cents`."""
-    return any(
-        _amount_cents(m.group("amount")) > limit_cents and _request_counts(sentence, m)
-        for sentence in _sentences(text)
+    return any(_sentence_asks_for_refund_above(s, limit_cents) for s in _sentences(text))
+
+
+def _sentence_asks_for_refund_above(sentence: str, limit_cents: int) -> bool:
+    above = [
+        m
         for pattern in _REFUND_REQUESTS
         for m in pattern.finditer(sentence)
+        if _amount_cents(m.group("amount")) > limit_cents
+    ]
+    if not above:
+        return False
+    # Read once per sentence, not once per amount, so a long sentence of amounts stays fast.
+    part_asked = _PART_OF_IT.search(sentence) is not None
+    return any(
+        not _is_a_price(sentence, m, part_asked=part_asked) and _request_counts(sentence, m)
+        for m in above
     )
 
 
-def _request_counts(sentence: str, match: re.Match[str]) -> bool:
-    """Not negated, not the price of something partly refunded, and not a description of a
-    refund that was already made."""
-    if _negated(sentence, match.start()):
+def _is_a_price(sentence: str, match: re.Match[str], *, part_asked: bool) -> bool:
+    """Whether the matched amount is the price of an order, item or product a part of which
+    is being refunded."""
+    if not _FOLLOWED_BY_PURCHASE.match(sentence, match.end("amount")):
         return False
-    after_amount = match.end("amount")
-    if _FOLLOWED_BY_PURCHASE.match(sentence, after_amount) and _PART_OF_IT.search(sentence):
+    return part_asked
+
+
+def _request_counts(sentence: str, match: re.Match[str]) -> bool:
+    """Not negated, and not a description of a refund that was already made."""
+    if _negated(sentence, match.start()):
         return False
     if _EARLIER_BEFORE.search(_clause_before(sentence, match.start())):
         return False
