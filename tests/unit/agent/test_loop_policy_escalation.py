@@ -576,12 +576,16 @@ def test_customer_text_reaches_neither_the_reason_nor_the_trigger() -> None:
 # AC3 in the loop: a smaller refund after an over-limit request in this conversation
 
 OVER_LIMIT_ASK = "I want a refund of $250.00 for order 1001, it arrived broken."
+# The same request naming no order. Since feature 17 a turn that names an order it owns and
+# ends without trying the refund opens a ticket itself (test_loop_unattempted_refund.py), so
+# the split rule is set up with no identifiable order in the first turn.
+OVER_LIMIT_ASK_NO_ORDER = "I want a refund of $250.00, it arrived broken."
 
 
 def _asked_earlier(*steps: Any) -> tuple[Harness, list[dict[str, Any]]]:
     """A conversation whose first turn asked for $250 and was answered in text only."""
     harness = Harness(text_reply("I can't process a refund above $100 on my own."), *steps)
-    harness.run(OVER_LIMIT_ASK)
+    harness.run(OVER_LIMIT_ASK_NO_ORDER)
     return harness, harness.history()
 
 

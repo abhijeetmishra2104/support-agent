@@ -175,7 +175,9 @@ def test_a_split_after_an_earlier_over_limit_request_opens_a_ticket_and_refunds_
         ]
     )
     conversation_id = _start(agent_client)
-    _turn(agent_client, conversation_id, "I want a refund of $250.00 for order 1003.")
+    # No order named: since feature 17 a named order of the customer's would be escalated in
+    # this turn already, and the split rule is what this test is about.
+    _turn(agent_client, conversation_id, "I want a refund of $250.00, it arrived broken.")
 
     body = _turn(agent_client, conversation_id, "Fine, just do $100 then.")
 
