@@ -233,8 +233,13 @@ def _needs_follow_up(
     response: ModelResponse, called: set[str], followed_up: bool, round_number: int
 ) -> bool:
     """Whether a text-only reply should be held back for one more call. Once per turn, so a
-    turn costs at most one extra call; never in the last round, which could not run the
-    tool the follow-up asks for."""
+    turn costs at most one extra call; never in the last round, which has no round after it
+    for that call.
+
+    A reply held back in round 9 gets its extra call in round 10, which may only answer in
+    text: any tool call there ends the turn in the round_limit handoff, as in any last
+    round. That is accepted, because a turn that has used nine tool rounds and still only
+    announces an action is better handed to a person."""
     if followed_up or round_number >= MAX_TOOL_ROUNDS:
         return False
     return unkept_announcement(response.text, called)
