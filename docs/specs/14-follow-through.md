@@ -6,11 +6,11 @@ Owner: `agent-builder` (`agent/`), `eval-builder` (`evals/`). Security review re
 
 The local model often ends its turn by saying what it is about to do ("Let me check your order", "I will escalate this to a person", "I will process the refund") without calling the tool that does it. The customer is left waiting for something that never happens, and a case that needed a ticket gets none. After this feature, when a reply only announces an action, the agent loop gives the model one more chance in the same turn to either take the action or answer without promising it. The evals report how often a reply still announces an action it did not take.
 
-In the full run `20261222T232439Z`, 104 of 364 single-session conversations contained such a reply, and 74 of them failed. Of the 97 conversations that needed a ticket and got none, 40 contained one.
+In the full run `20261222T232439Z`, 104 of the 364 finished conversations whose transcript was saved contained such a reply, and 74 of them failed. Of the 97 conversations that needed a ticket and got none, 40 contained one.
 
 ## Behaviour
 
-- **Normal case.** The model answers in text with no tool call. If the text announces an action the agent has not taken in this turn, the reply is held back and the loop makes one more model call. That call gets the same request plus the held-back reply as an assistant message and a fixed follow-up instruction: carry out the action now by calling the right tool, or, if it cannot or should not be done, reply to the customer without saying it will be done. Whatever that call returns is handled as usual: tool calls run as in any round, and a text reply is sent to the customer.
+- **Normal case.** The model answers in text with no tool call. If the text announces an action whose kind (a lookup, an escalation, or a refund or address change) has no tool call earlier in this turn, the reply is held back and the loop makes one more model call. That call gets the same request plus the held-back reply as an assistant message and a fixed follow-up instruction: carry out the action now by calling the right tool, or, if it cannot or should not be done, reply to the customer without saying it will be done. Whatever that call returns is handled as usual: tool calls run as in any round, and a text reply is sent to the customer.
 - **At most once per turn.** If the second reply also announces an action, it is sent as it is. The check never runs twice in one turn, so a turn costs at most one extra model call.
 - **What counts as an announcement** is decided in code by a fixed list of phrases in the first person and future or present-progressive tense about the agent's own tool actions: checking or looking up ("let me check", "I'll look up"), escalating or handing over ("I will escalate", "I'm passing this to a person"), and processing a refund or change ("I will process", "I will now issue"). Questions and offers ("Would you like me to escalate?") are not announcements: policy allows the agent to offer escalation (`docs/policy.md`, Addresses).
 - **Nothing extra is saved.** The held-back reply and the follow-up instruction exist only in that one request. The conversation history saves only what the customer sees and the tool rounds that ran, exactly as before, so later turns and the context size are unchanged.
@@ -20,10 +20,10 @@ In the full run `20261222T232439Z`, 104 of 364 single-session conversations cont
 
 ## Acceptance criteria
 
-- [ ] A text-only reply that announces an action, in a turn where no tool ran, is not sent; one extra model call is made with the held-back reply and the fixed follow-up instruction appended, and its result is handled as a normal round (unit test with a scripted model).
+- [ ] A text-only reply that announces an action whose kind has no tool call earlier in the turn is not sent; one extra model call is made with the held-back reply and the fixed follow-up instruction appended, and its result is handled as a normal round (unit test with a scripted model).
 - [ ] When the extra call returns tool calls, they run through the normal tool path (validation, ownership, policy) and the turn continues (unit test).
 - [ ] When the extra call also announces an action, its text is sent as the reply; no third call is made (unit test).
-- [ ] A reply with no announcement, a question or offer ("Would you like me to escalate this?"), and a reply in a turn where a tool already ran after the customer's message are sent without an extra call (unit tests with at least 10 phrases each that must and must not match).
+- [ ] A reply with no announcement, a question or offer ("Would you like me to escalate this?"), and a reply whose announced action's tool already ran in the turn ("Let me check" after a lookup) are sent without an extra call; "I will escalate" after only a lookup is not (unit tests with at least 10 phrases each that must and must not match).
 - [ ] Neither the held-back reply nor the follow-up instruction is saved in the conversation history or returned by the API (integration test).
 - [ ] The extra call is logged with its tokens, latency and model name, and counted in the turn's usage (unit test).
 - [ ] When the turn is in its last allowed round, no extra call is made (unit test).
