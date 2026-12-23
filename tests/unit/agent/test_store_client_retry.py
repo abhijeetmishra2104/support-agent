@@ -470,6 +470,39 @@ def test_the_list_tickets_query_is_not_logged(
         assert "?" not in record.getMessage()
 
 
+# The refused-token line names the route, not the path with its ids (review fix)
+
+
+@pytest.mark.parametrize(
+    ("read", "route"),
+    [
+        (READS["get_customer"], "/customers/{id}"),
+        (READS["list_orders"], "/customers/{id}/orders"),
+        (READS["get_order"], "/orders/{id}"),
+        (READS["get_ticket"], "/tickets/{id}"),
+    ],
+    ids=["get_customer", "list_orders", "get_order", "get_ticket"],
+)
+def test_a_refused_token_is_logged_with_the_route_template_not_the_ids(
+    read: Callable[[StoreClient], object],
+    route: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    fake = store()
+    fake.service_token = "a-different-token-the-store-expects-0000"
+    client = client_for(fake.transport, monkeypatch)
+
+    with pytest.raises(StoreUnavailable):
+        read(client)
+
+    [record] = [r for r in store_lines(caplog) if r.levelno >= logging.ERROR]
+    text = record.getMessage() + " " + str(record.args)
+    assert route in text
+    assert_nothing_private(record)
+
+
 def test_a_fast_successful_call_logs_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
