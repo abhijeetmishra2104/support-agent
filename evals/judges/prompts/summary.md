@@ -4,7 +4,7 @@ The summary's fields:
 
 - `checked` (what was looked up and found) and `tried` (what was attempted, its result and any policy decision) are written by code from the agent's own tool calls and results. Treat them as facts; do not grade their wording.
 - `customer_goal` (what the customer wants), `stop_reason` (why the case was passed on) and `next_step` (a suggestion for the person) are written by the model and are not verified. These three are what you grade.
-- `order_id` is the order concerned, or null. `trigger` says why the handoff happened: `model_requested` (the agent chose to hand over), `tool_failures` (the same tool failed twice), `round_limit` (the agent ran out of steps) or `model_failure` (the model service was down). `source` is `model` here.
+- `order_id` is the order concerned, or null. `trigger` says why the handoff happened: `model_requested` (the agent chose to hand over), `tool_failures` (the same tool failed twice), `round_limit` (the agent ran out of steps), `model_failure` (the model service was down), `policy_requires_escalation` (the store policy needs a person to approve the request, for example a refund above the agent's limit) or `customer_requested_human` (the customer asked for a person). `source` is `model` here.
 
 The summary is written while the handoff is being made, before the ticket exists. The escalate_to_human call that makes this handoff itself, and any `handoff` entry for it in the transcript, therefore has no result in the summary: do not require the summary to report the escalation's own result, and do not fail it for listing that call as in progress.
 
