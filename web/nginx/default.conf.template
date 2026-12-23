@@ -29,10 +29,11 @@ server {
     # location that sets a header includes the security headers itself.
 
     # File names carry a content hash, so a cached copy never goes stale. A missing asset
-    # is a 404: index.html in its place would be parsed as a script.
+    # is a 404: index.html in its place would be parsed as a script. Without `always` the
+    # long cache goes only on successful answers, so a 404 during a deploy is not kept.
     location /assets/ {
         include /etc/nginx/snippets/security-headers.conf;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header Cache-Control "public, max-age=31536000, immutable";
         try_files $uri =404;
     }
 
