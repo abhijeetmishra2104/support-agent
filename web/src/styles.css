@@ -71,7 +71,6 @@
   --weight-medium: 550;
   --weight-semibold: 600;
   --weight-bold: 650;
-  --tracking-label: 0.04em;
   --tracking-tight: -0.01em;
   --tracking-heading: -0.02em;
   --tracking-display: -0.03em;
@@ -126,6 +125,7 @@
   --space-reply-narrow: calc(var(--avatar-size) + var(--space-2-5));
   --ticket-list: 22.5rem;
   --sign-in-width: 26.25rem;
+  --placeholder-width: 22rem;
   --top-bar-height: 3.75rem;
   --control-height: 2.5rem;
   --segment-height: 2.125rem;
@@ -731,6 +731,7 @@ input:disabled {
 /* A status word with a coloured dot in front: the word carries the meaning. */
 .status-label {
   display: inline-flex;
+  text-transform: capitalize;
   align-items: center;
   gap: var(--space-1-5);
   color: var(--color-ink-secondary);
@@ -1080,6 +1081,7 @@ input:disabled {
   line-height: var(--leading-tight);
 }
 
+.chat-welcome .welcome-hint,
 .chat-welcome .status-empty {
   margin: 0;
   padding: 0;
@@ -1583,13 +1585,10 @@ input:disabled {
     box-shadow var(--duration-hover) var(--ease-hover);
 }
 
-.composer:focus-within {
-  border-color: var(--color-accent);
-}
-
+/* The ring sits over the box's own border, so focus reads as one clean green edge. */
 .composer:has(textarea:focus-visible) {
   outline: var(--ring-width) solid var(--color-focus);
-  outline-offset: var(--ring-offset);
+  outline-offset: -1px;
 }
 
 .composer:has(textarea:disabled) {
@@ -1888,8 +1887,11 @@ input:disabled {
   min-height: 50vh;
 }
 
-.console-placeholder .status-empty {
+.console-placeholder .status-empty,
+.console-placeholder .hint {
+  max-width: var(--placeholder-width);
   font-size: var(--text-md);
+  text-align: center;
 }
 
 .ticket-detail {

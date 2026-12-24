@@ -20,7 +20,7 @@ export const DEMO_CUSTOMERS: readonly DemoAccount[] = [
     name: "Uma Patel",
     email: "uma.patel.1@example.com",
     password: "demo-customer-pass", // gitleaks:allow
-    description: "Demo customer: the chat's suggestions use her orders",
+    description: "Demo customer whose orders the suggestions use",
   },
   {
     role: "customer",

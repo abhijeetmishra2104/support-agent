@@ -37,11 +37,15 @@ export function ConsoleView({ focusHeading, panel }: ConsoleViewProps) {
           {selectedId !== null ? (
             <TicketDetail key={selectedId} ticketId={selectedId} onChanged={tickets.refresh} />
           ) : (
-            hasTickets && (
-              <div className="console-placeholder">
+            <div className="console-placeholder">
+              {hasTickets ? (
                 <Empty>Pick a ticket to read the agent's summary and reply.</Empty>
-              </div>
-            )
+              ) : (
+                tickets.data !== undefined && (
+                  <p className="hint">When Harbor hands a conversation over, its summary and transcript open here.</p>
+                )
+              )}
+            </div>
           )}
         </div>
       </div>

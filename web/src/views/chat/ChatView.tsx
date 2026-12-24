@@ -115,6 +115,18 @@ function ChatThread({ customerId, session, panel, items, traces }: ChatThreadPro
             <Empty>Press New conversation to chat with the agent as this customer.</Empty>
           </div>
         )}
+        {conversation !== null &&
+          !session.starting &&
+          items.length === 0 &&
+          session.pending === null &&
+          session.unconfirmed.length === 0 &&
+          session.error === null && (
+            <div className="chat-welcome">
+              <HarborMark labelled={false} className="welcome-mark" />
+              <p className="welcome-title">How can Harbor help?</p>
+              <p className="hint welcome-hint">Pick a suggestion below or write your own message.</p>
+            </div>
+          )}
         {transcript?.human_replies_complete === false && (
           <p className="note">The store could not be reached, so human replies may be missing.</p>
         )}
