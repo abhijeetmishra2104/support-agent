@@ -83,6 +83,7 @@ from agent.llm import (
     assistant_item,
     classify_output_items,
     complete_with_retries,
+    function_call_item,
     tool_output_item,
     user_item,
 )
@@ -553,22 +554,12 @@ def _make_refund(
     reply should go out as before (the call failed, or a person already has the case)."""
     call_id = f"refund_guard_{uuid.uuid4().hex}"
     arguments = refund_arguments(action)
-    call_item = {
-        "type": "function_call",
-        "call_id": call_id,
-        "name": "create_refund",
-        "arguments": arguments,
-    }
+    call = function_call_item(call_id, "create_refund", arguments)
     yield ToolCallEvent(call_id, "create_refund", arguments)
     result = run_tool(
-        "create_refund", arguments, dataclasses.replace(context, pending=(call_item,))
+        "create_refund", arguments, dataclasses.replace(context, pending=(call.item,))
     )
-    recorder.add_items(
-        [
-            HistoryItem(kind="tool_call", item=call_item),
-            tool_output_item(call_id, result.to_output()),
-        ]
-    )
+    recorder.add_items([call, tool_output_item(call_id, result.to_output())])
     yield ToolResultEvent(call_id, "create_refund", result.ok, result.error)
     if result.decision == "Allowed":
         return _canned_reply(
