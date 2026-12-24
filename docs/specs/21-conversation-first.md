@@ -124,6 +124,21 @@ Chosen by the user on 2026-12-24 from three mockups (workspace, conversation fir
 
 No eval metric: the web UI is not part of the eval runs, so no eval run is needed (and none is to be made: the month's GPU budget is spent). The built bundle should stay within about 15% of today's.
 
+## Decisions made at planning
+
+- **Ticket list.** The ticket list response has no customer name or preview text and the API does not change, so each card shows "Customer #N", a neutral person glyph as avatar (hidden from assistive technology), a preview line "Ticket #T · order O · status" and the reason in words. The ticket detail keeps whatever it shows today.
+- **Input outlines.** Text-entry boundaries (sign-in fields, composer, staff reply box) use a stronger 1 px outline `#8A857D` (3.51:1 on the background) so inputs stay visible (WCAG 1.4.11); other borders stay hairline.
+- **Unknown tools.** An unknown tool's name is used in a title only when it matches `^[a-z0-9_]{1,64}$`; otherwise the title says "an unknown tool". The raw name still appears in the monospace line.
+- **Refused versus failed.** "(refused)" only for a `Denied` decision; a step that failed without one says "(failed)", for example "Tried a refund (failed)". The pill uses the full titles with their qualifiers, so colour is never the only signal.
+- **Handoff-only turns** (no tools, no notes, but a handoff) get a pill: "Handed to a person".
+- **Notes-only turns** get a pill: "Used 1 note" / "Used N notes".
+- **Demo tiles** no longer show emails and passwords (the README lists them).
+- **Tagline.** "Sorted, or handed to a person." is removed.
+- **View order.** Chat, Memory, Console.
+- **Handoff pips** are amber, for an ok `escalate_to_human` and for a handoff added from the turn.
+- **Lead lines.** Customer: "Ask about an order, a refund or your address, and Harbor brings in a person when it needs one." Staff: "Read what Harbor handed over, then reply to the customer or close the ticket."
+- **Escape** closes the open panel from anywhere; focus returns to the opener only when focus was inside the panel (or on the page body).
+
 ## Open questions
 
 None.
