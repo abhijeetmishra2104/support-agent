@@ -1446,3 +1446,16 @@ input:disabled {
     --duration-enter: 150ms;
   }
 }
+
+/* Forced colours (Windows High Contrast and the like) drop box shadows and repaint
+   backgrounds, which would erase the current tab's underline and the selected ticket's
+   fill and bar. A border in a system colour survives and keeps both visible. */
+@media (forced-colors: active) {
+  .tab[aria-current="page"] {
+    border-bottom: var(--ring-width) solid Highlight;
+  }
+
+  .ticket-item[aria-current="true"] {
+    border-left: var(--ring-width) solid Highlight;
+  }
+}
