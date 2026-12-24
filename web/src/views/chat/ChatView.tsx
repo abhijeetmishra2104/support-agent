@@ -52,9 +52,18 @@ export function ChatView({ focusHeading, customerId, session, panel }: ChatViewP
         Chat
       </ViewHeading>
       <ChatThread customerId={customerId} session={session} panel={panel} items={items} traces={traces} />
-      {stepsTurn !== null && (
-        <SidePanel title="What Harbor did" open={panel.open} contentKey={`steps-${stepsTurn}`} onClose={panel.close}>
-          <StepsContent trace={traces.get(stepsTurn)} memories={session.memories.get(stepsTurn) ?? []} />
+      {/* Rendered whenever the panel holds steps, even a previous conversation's (then
+          empty): the openers' aria-controls must always name an element on the page. */}
+      {content?.kind === "steps" && (
+        <SidePanel
+          title="What Harbor did"
+          open={panel.open}
+          contentKey={stepsTurn === null ? "steps-none" : `steps-${stepsTurn}`}
+          onClose={panel.close}
+        >
+          {stepsTurn !== null && (
+            <StepsContent trace={traces.get(stepsTurn)} memories={session.memories.get(stepsTurn) ?? []} />
+          )}
         </SidePanel>
       )}
       {content?.kind === "orders" && (
