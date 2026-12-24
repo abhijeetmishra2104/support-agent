@@ -10,10 +10,16 @@ interface HandoffSummaryProps {
   summary: unknown;
 }
 
-const SOURCE_LABELS: Record<string, string> = {
+const SOURCE_LABELS: Readonly<Record<string, string>> = {
   model: "written by the model",
   fallback: "written by code (the model summary failed)",
 };
+
+/** The source in words. The value comes from stored JSON, so only the table's own keys are
+ * looked up: a name like "__proto__" would otherwise reach Object.prototype. */
+function sourceLabel(source: string): string {
+  return Object.hasOwn(SOURCE_LABELS, source) ? (SOURCE_LABELS[source] ?? source) : source;
+}
 
 const NOT_GIVEN = "Not given";
 
@@ -56,12 +62,20 @@ function attempts(raw: unknown): Attempt[] {
   });
 }
 
-/** The decision in words, so the dot's colour is never the only signal. */
-const DECISION_WORDS: Record<string, string> = {
-  Allowed: "allowed",
-  Denied: "refused",
-  MustEscalate: "needs a person",
-};
+/** The decision in words, so the dot's colour is never the only signal. A switch rather
+ * than a table lookup, since the decision is text from stored JSON. */
+function decisionWords(decision: string | null): string | null {
+  switch (decision) {
+    case "Allowed":
+      return "allowed";
+    case "Denied":
+      return "refused";
+    case "MustEscalate":
+      return "needs a person";
+    default:
+      return null;
+  }
+}
 
 function attemptOutcome(decision: string | null): "ok" | "refused" | "escalate" | "unknown" {
   switch (decision) {
@@ -118,7 +132,7 @@ function HandoffFacts({ handoff }: { handoff: Record<string, unknown> }) {
         </div>
         <div className="fact-card">
           <dt>Summary</dt>
-          <dd>{source === null ? NOT_GIVEN : (SOURCE_LABELS[source] ?? source)}</dd>
+          <dd>{source === null ? NOT_GIVEN : sourceLabel(source)}</dd>
         </div>
         <div className="fact-card fact-card-wide">
           <dt>Suggested next step</dt>
@@ -157,9 +171,7 @@ function HandoffFacts({ handoff }: { handoff: Record<string, unknown> }) {
                     <p className="timeline-title">{attempt.action}</p>
                     <p className="timeline-reason">
                       {attempt.result}
-                      {attempt.decision !== null && DECISION_WORDS[attempt.decision] !== undefined && (
-                        <> · {DECISION_WORDS[attempt.decision]}</>
-                      )}
+                      {decisionWords(attempt.decision) !== null && <> · {decisionWords(attempt.decision)}</>}
                     </p>
                     {attempt.reason !== null && <p className="timeline-reason">{attempt.reason}</p>}
                     {attempt.decision !== null && (
