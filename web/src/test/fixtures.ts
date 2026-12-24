@@ -782,8 +782,42 @@ export async function startConversation(user: UserEvent): Promise<HTMLTextAreaEl
   return box;
 }
 
-/** Fills in the sign-in form on screen and submits it. */
+/** The visible headings of the two sign-in pages. */
+export const SIGN_IN_HEADING = {
+  customer: "Help with your orders, any time",
+  staff: "Answer what Harbor hands over",
+} as const;
+
+/** The summary of the disclosure that holds the email-and-password form. */
+export const EMAIL_FORM_SUMMARY = "Sign in with email and password";
+
+/** The <details> that holds the email-and-password form. */
+export async function findEmailFormDisclosure(): Promise<HTMLDetailsElement> {
+  const email = await screen.findByLabelText<HTMLInputElement>(/^email/i);
+  const details = email.closest("details");
+  if (details === null) {
+    throw new Error("the email field is not inside a <details> disclosure");
+  }
+  return details;
+}
+
+/** Opens the email-and-password disclosure, as a person would, if it is closed. */
+export async function openEmailForm(user: UserEvent): Promise<HTMLDetailsElement> {
+  const details = await findEmailFormDisclosure();
+  if (!details.open) {
+    const summary = details.querySelector("summary");
+    if (summary === null || summary.parentElement !== details) {
+      throw new Error("the email form's disclosure has no summary");
+    }
+    await user.click(summary);
+  }
+  await waitFor(() => expect(details.open).toBe(true));
+  return details;
+}
+
+/** Opens the email-and-password form, fills it in and submits it. */
 export async function signIn(user: UserEvent, account: Pick<FakeAccount, "email" | "password">): Promise<void> {
+  await openEmailForm(user);
   const email = await screen.findByLabelText<HTMLInputElement>(/^email/i);
   const password = screen.getByLabelText<HTMLInputElement>(/^password/i);
   await user.clear(email);
