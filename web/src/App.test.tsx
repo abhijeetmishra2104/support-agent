@@ -41,6 +41,14 @@ describe("app shell", () => {
     }
   });
 
+  it("orders the tabs Chat, Memory, Console", () => {
+    renderApp("#/chat");
+    const names = within(tabs())
+      .getAllByRole("button")
+      .map((button) => button.textContent.trim());
+    expect(names).toEqual(["Chat", "Memory", "Console"]);
+  });
+
   it.each([
     ["#/chat", "Chat"],
     ["#/console", "Console"],
