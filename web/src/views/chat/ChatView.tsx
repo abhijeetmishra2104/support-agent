@@ -36,7 +36,7 @@ export function ChatView({ focusHeading, customerId, session }: ChatViewProps) {
   }, [turnsFinished, refreshOrders]);
 
   return (
-    <section className="view" aria-labelledby="view-heading">
+    <section className="view view-chat" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading}>Chat</ViewHeading>
       <div className="chat-layout">
         <ChatThread customerId={customerId} session={session} />
