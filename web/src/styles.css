@@ -581,26 +581,57 @@ input:disabled {
   }
 }
 
-/* Sign-in pages */
+/* Sign-in pages: the brand and tagline over a hairline, then the form and the demo
+   accounts side by side. */
 
-.sign-in > .hint {
-  margin-bottom: var(--space-3);
+.sign-in {
+  max-width: 60rem;
+  margin: 0 auto;
+}
+
+.sign-in-brand {
+  --mark-size: 3.5rem;
+
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin: var(--space-4) 0 var(--space-8);
+  padding-bottom: var(--space-8);
+  border-bottom: 1px solid var(--color-rule);
+}
+
+.tagline {
+  max-width: 22ch;
+  margin: 0;
+  color: var(--color-ink);
+  font-family: var(--font-serif);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-regular);
+  letter-spacing: -0.015em;
+  line-height: var(--leading-tight);
+  text-wrap: balance;
+}
+
+.sign-in > .status-warn {
+  margin: 0 0 var(--space-6);
 }
 
 .sign-in-layout {
   display: grid;
   grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
-  gap: var(--space-4);
+  gap: var(--space-8);
   align-items: start;
 }
 
 .sign-in-form {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .sign-in-form label {
+  font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
 }
 
@@ -610,40 +641,60 @@ input:disabled {
 }
 
 .sign-in-form button[type="submit"] {
-  align-self: flex-start;
+  width: 100%;
+  margin-top: var(--space-2);
 }
 
+.demo-accounts > .hint {
+  margin-bottom: var(--space-2);
+}
+
+/* A hairline list rather than boxed cards. */
 .demo-account-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 0 var(--space-6);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .demo-account {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--color-rule);
 }
 
-/* Labels above values, so a whole email fits on one line in a narrow card. */
+/* Labels above values, so a whole email fits on one line in a narrow column. */
 .demo-account .facts {
   grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  align-self: stretch;
 }
 
 .demo-account .facts dd {
-  margin-bottom: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.demo-account code {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-sunken);
+  color: var(--color-ink);
 }
 
 .demo-account-name {
-  margin: 0 0 var(--space-1);
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
 }
 
 .demo-account .hint {
-  margin: var(--space-1) 0;
+  margin: 0 0 var(--space-3);
 }
 
 @media (max-width: 700px) {

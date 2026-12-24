@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { errorMessage } from "../../api/client.ts";
 import type { SessionRole } from "../../api/types.ts";
+import { HarborMark } from "../../components/HarborMark.tsx";
 import { ErrorMessage } from "../../components/Status.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { demoAccountsFor, type DemoAccount } from "./demoAccounts.ts";
@@ -9,6 +10,8 @@ const TITLES: Record<SessionRole, string> = {
   customer: "Sign in",
   staff: "Staff sign-in",
 };
+
+const TAGLINE = "Sorted, or handed to a person.";
 
 const PURPOSES: Record<SessionRole, string> = {
   customer: "Sign in as a customer to chat with the agent and see what it remembers about you.",
@@ -66,6 +69,11 @@ export function SignInView({ role, focusHeading, expired, draftKept, onSignIn }:
 
   return (
     <section className="view sign-in" aria-labelledby="view-heading">
+      {/* The one place the mark stands for the brand on its own, so here it is named. */}
+      <div className="sign-in-brand">
+        <HarborMark labelled />
+        <p className="tagline">{TAGLINE}</p>
+      </div>
       <ViewHeading focusOnMount={focusHeading}>{TITLES[role]}</ViewHeading>
       {expired ? (
         <p className="status status-warn" role="status">
