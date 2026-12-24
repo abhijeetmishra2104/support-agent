@@ -272,6 +272,23 @@ input:disabled {
   }
 }
 
+/* The Harbor mark: posts in ink, the mooring line in coral. */
+.harbor-mark {
+  flex: none;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  color: var(--color-ink);
+}
+
+.harbor-mark-line {
+  stroke: var(--color-accent);
+  stroke-linecap: round;
+}
+
+.harbor-mark-post {
+  fill: currentColor;
+}
+
 /* Layout */
 
 .app {
