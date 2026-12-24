@@ -2173,6 +2173,17 @@ input:disabled {
   min-height: var(--control-height);
 }
 
+/* On a phone the hint takes the whole row and the two buttons sit under it, right-aligned. */
+@media (max-width: 700px) {
+  .reply-form .composer-row {
+    justify-content: flex-end;
+  }
+
+  .reply-form .composer-hint {
+    flex-basis: 100%;
+  }
+}
+
 /* Usage in the side panel: a compact table and the limit line. */
 .usage-table {
   width: 100%;
