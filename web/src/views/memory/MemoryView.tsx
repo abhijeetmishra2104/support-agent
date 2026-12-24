@@ -15,7 +15,7 @@ interface MemoryViewProps {
 
 export function MemoryView({ focusHeading, customerId }: MemoryViewProps) {
   return (
-    <section className="view" aria-labelledby="view-heading">
+    <section className="view view-memory" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading}>Memory</ViewHeading>
       <p className="hint">What the agent remembers about you across conversations.</p>
       {/* Keyed by customer, so a pending confirmation or error never carries over. */}

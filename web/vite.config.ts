@@ -41,6 +41,9 @@ export default defineConfig(({ mode }) => {
       environment: "jsdom",
       setupFiles: ["src/test/setup.ts"],
       include: ["src/**/*.test.{ts,tsx}"],
+      // The stylesheet tests import styles.css?raw; without this Vitest hands them an
+      // empty string for every CSS file.
+      css: { include: [/styles\.css/] },
     },
   };
 });
