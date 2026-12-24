@@ -105,6 +105,11 @@ export function SignInView({ role, focusHeading, expired, draftKept, onSignIn }:
             </li>
           ))}
         </ul>
+        {/* aria-busy on the pressed tile is not read out, so the wait is announced here. The
+            region stays on the page, empty when idle, so a change to it is noticed. */}
+        <p className="visually-hidden" role="status">
+          {busy?.kind === "tile" ? "Signing in…" : ""}
+        </p>
         <p className="sign-in-note">These are public demo accounts with made-up data.</p>
 
         <details className="sign-in-details" open={formOpen} onToggle={(event) => setFormOpen(event.currentTarget.open)}>
