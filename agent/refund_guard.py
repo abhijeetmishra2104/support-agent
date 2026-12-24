@@ -21,6 +21,7 @@ as for the model's own call. Any doubt about the order or the amount means doing
 """
 
 import json
+import logging
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -28,15 +29,21 @@ from typing import Any, Final
 
 from agent.customer_requests import (
     asks_about_refund,
+    asks_for_full_refund,
+    asks_for_refund_above,
     named_order_ids,
-    refund_request_sentences,
     requested_refund_cents,
 )
+from agent.policy.decisions import Allowed
 from agent.policy.facts import PastRefund, format_usd
-from agent.policy.refunds import RefundRoom, agent_refunds_used_up, refund_room
+from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
+from agent.policy.refunds import RefundRoom, check_refund, refund_room
 from agent.tools.base import ToolContext, order_facts
+from agent.tools.schemas import RefundView
 from agent.tools.store_client import StoreNotFound, StoreUnavailable
 from agent.unattempted_refunds import looked_up_orders
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -76,28 +83,24 @@ def refund_guard(
     called: Collection[str],
     context: ToolContext,
 ) -> GuardAction | None:
-    """The action for a turn ending in text, or None. Reads the store only to correct a refusal."""
+    """The action for a turn ending in text, or None. Reads the store only after every
+    check on the words has passed."""
     if "create_refund" in called or not refuses_refund(reply_text):
         # Either the policy already had its say in this turn, or the model did not turn a
         # refund down: only a refusal is the failure this guards against.
         return None
-    if refund_request_sentences(user_text):
-        # A full refund, or one above the limit: feature 17's check
-        # (agent/unattempted_refunds.py) owns it.
+    if asks_for_refund_above(user_text):
+        # Above the agent's limit: feature 17's check (agent/unattempted_refunds.py) owns it.
         return None
     amount = requested_refund_cents(user_text)
     if amount is None and not asks_about_refund(user_text):
         return None
-    order_id = order_meant(user_text, turn_items, earlier)
+    order_id = order_meant(user_text, turn_items, earlier, amount=amount)
     if order_id is None:
         return None
     if amount is not None:
-        if _refund_tried_before(earlier, order_id):
-            # A refund on this order was already tried in the conversation; a repeat of the
-            # amount may be the customer talking about it, so the model answers.
-            return None
-        return MakeRefund(order_id, amount)
-    return _correction(order_id, context)
+        return _refund_to_make(order_id, amount, earlier, context)
+    return _correction(order_id, context, full=asks_for_full_refund(user_text))
 
 
 def refuses_refund(text: str) -> bool:
@@ -110,12 +113,18 @@ def refuses_refund(text: str) -> bool:
 
 
 def order_meant(
-    user_text: str, turn_items: Sequence[Mapping[str, Any]], earlier: Sequence[Mapping[str, Any]]
+    user_text: str,
+    turn_items: Sequence[Mapping[str, Any]],
+    earlier: Sequence[Mapping[str, Any]],
+    *,
+    amount: int | None = None,
 ) -> int | None:
     """The one order the customer means: the one their message names; else the one this
-    turn looked up; else, when this turn looked nothing up and the message mentions no
-    order, the one the previous turn looked up. Two or more at the step that finds any, or
-    nothing anywhere, is None."""
+    turn looked up; else the one the previous turn looked up, but only when this turn
+    looked nothing up, the message mentions no order, the previous message asked about a
+    refund, and, when an amount is asked for, the previous reply named that amount (the
+    customer is answering "how much would you like back?"). Two or more at the step that
+    finds any, or nothing anywhere, is None."""
     named = named_order_ids(user_text)
     if named:
         return _only(named)
@@ -124,38 +133,59 @@ def order_meant(
         return _only(this_turn)
     if _ORDER_WORD.search(user_text) or _called(turn_items, "list_orders"):
         return None
-    return _only(looked_up_orders(_previous_turn(earlier)))
+    previous = _previous_turn(earlier)
+    if not asks_about_refund(_previous_message(earlier)):
+        return None
+    if amount is not None and not _names_amount(_replies(previous), amount):
+        return None
+    return _only(looked_up_orders(previous))
 
 
-def _correction(order_id: int, context: ToolContext) -> CorrectRefusal | None:
-    """The correction for a refusal on `order_id`, or None when the policy would not let the
-    agent refund it now. The customer's agent refunds this month are read too, so the reply
-    never promises a refund that rule 8 would then send to a person."""
+def _refund_to_make(
+    order_id: int, amount: int, earlier: Sequence[Mapping[str, Any]], context: ToolContext
+) -> MakeRefund | None:
+    """The refund to make, or None when one may already have been made: a refund tried on
+    the order earlier in this conversation, or any money already refunded on it (perhaps in
+    another conversation, or by a person). Then the customer may be talking about that
+    refund, so the model answers."""
+    if _refund_tried_before(earlier, order_id):
+        return None
+    try:
+        order = context.store.get_order(order_id, owner_id=context.customer_id)
+    except (StoreNotFound, StoreUnavailable):
+        return None
+    return MakeRefund(order_id, amount) if order.refunded_cents == 0 else None
+
+
+def _correction(order_id: int, context: ToolContext, *, full: bool) -> CorrectRefusal | None:
+    """The correction for a refusal on `order_id`, or None unless check_refund would allow
+    the most the reply offers: the same rules, the customer's refunds this month and the
+    split rule included, so the reply never promises what create_refund would refuse or
+    send to a person. A full refund of more than the agent's limit is feature 17's."""
     try:
         if context.escalator.is_escalated():
             # A person has the case: no refund is offered here.
             return None
         order = context.store.get_order(order_id, owner_id=context.customer_id)
         refunds = context.store.list_refunds(context.customer_id)
-    except (StoreNotFound, StoreUnavailable):
-        return None
-    except Exception:
-        # The open-ticket check failed: offer nothing rather than guess.
+    except Exception as error:
+        # The class only: the message may name the database's host.
+        logger.warning("Checking a refund correction failed (%s)", type(error).__name__)
         return None
     now = context.now()
-    past = [
-        PastRefund(
-            order_id=refund.order_id,
-            amount_cents=refund.amount_cents,
-            approved_by=refund.approved_by,
-            created_at=refund.created_at,
-        )
-        for refund in refunds
-    ]
-    if agent_refunds_used_up(past, now):
+    facts = order_facts(order)
+    room = refund_room(facts, now)
+    if room.agent_cents == 0 or (full and room.person_cents > AGENT_REFUND_LIMIT_CENTS):
         return None
-    room = refund_room(order_facts(order), now)
-    return CorrectRefusal(order_id, room) if room.agent_cents > 0 else None
+    decision = check_refund(
+        customer_id=context.customer_id,
+        order=facts,
+        amount_cents=room.agent_cents,
+        past_refunds=[_past_refund(refund) for refund in refunds],
+        now=now,
+        over_limit_requested=context.over_limit_refund_requested,
+    )
+    return CorrectRefusal(order_id, room) if isinstance(decision, Allowed) else None
 
 
 def correction_text(action: CorrectRefusal) -> str:
@@ -167,10 +197,7 @@ def correction_text(action: CorrectRefusal) -> str:
         f"{format_usd(room.agent_cents)} on it right now."
     )
     if room.person_cents > room.agent_cents:
-        text += (
-            f" More than that, up to {format_usd(room.person_cents)}, would need a person from our "
-            "team to approve."
-        )
+        text += " A refund above that would need a person from our team to approve."
     return text + " How much would you like back?"
 
 
@@ -216,3 +243,47 @@ def _refund_tried_before(earlier: Sequence[Mapping[str, Any]], order_id: int) ->
         if not isinstance(arguments, dict) or arguments.get("order_id") in (order_id, None):
             return True
     return False
+
+
+def _past_refund(refund: RefundView) -> PastRefund:
+    return PastRefund(
+        order_id=refund.order_id,
+        amount_cents=refund.amount_cents,
+        approved_by=refund.approved_by,
+        created_at=refund.created_at,
+    )
+
+
+def _previous_message(earlier: Sequence[Mapping[str, Any]]) -> str:
+    """The customer's message that opened the previous turn, or ""."""
+    for item in reversed(earlier):
+        if item.get("role") == "user":
+            content = item.get("content")
+            return content if isinstance(content, str) else ""
+    return ""
+
+
+def _replies(items: Sequence[Mapping[str, Any]]) -> str:
+    """The text of the assistant replies among `items`: plain ones written by our code, and
+    the model's message items."""
+    texts: list[str] = []
+    for item in items:
+        content = item.get("content")
+        if item.get("role") != "assistant":
+            continue
+        if isinstance(content, str):
+            texts.append(content)
+        elif isinstance(content, list):
+            texts.extend(
+                part["text"]
+                for part in content
+                if isinstance(part, Mapping) and isinstance(part.get("text"), str)
+            )
+    return " ".join(texts)
+
+
+def _names_amount(text: str, cents: int) -> bool:
+    """Whether `text` names the amount in dollars: "$45" or "$45.00" for 4500."""
+    dollars, rest = divmod(cents, 100)
+    forms = [f"${dollars:,}.{rest:02d}"] + ([f"${dollars:,}"] if rest == 0 else [])
+    return any(re.search(re.escape(form) + r"(?![\d.]\d)", text) for form in forms)
