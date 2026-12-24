@@ -1,0 +1,260 @@
+"""Refund eligibility is decided in code, never by the model's own arithmetic (feature 22).
+
+In the demo of 2026-12-24 (conversation 9483) the customer asked for a refund on a $45 pen
+delivered 6 days earlier. The model looked the order up, said the 30-day window had passed
+and that $45 was above the $100 limit, and never called create_refund. Now get_order carries
+the policy's reading (refund_check), a refund the customer asked for is made through
+create_refund by the loop, and a refusal the policy would not make is corrected.
+"""
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from agent.customer_requests import requested_refund_cents
+from agent.policy.decisions import Allowed
+from agent.policy.facts import OrderFacts
+from agent.policy.refunds import check_refund, refund_room
+from agent.refund_guard import order_meant
+from tests.agent_fakes import FAKE_NOW, FakeEscalator, text_reply, tool_request
+from tests.unit.agent.loop_harness import (
+    CANCELLED_ORDER,
+    LARGE_ORDER,
+    OLD_ORDER,
+    OTHER_CUSTOMERS_ORDER,
+    SHIPPED_ORDER,
+    SMALL_ORDER,
+    Harness,
+    last_reply,
+    results,
+)
+
+# The model's replies in conversation 9483, word for word where it matters.
+WRONG_REFUSAL = (
+    "The order has already been delivered, and a refund can only be requested within 30 "
+    "days of delivery, so the 30-day window has expired. Because the refund amount would "
+    "exceed the policy limits, I cannot approve a refund for this order."
+)
+WRONG_AGAIN = (
+    "The amount you requested ($45.00) exceeds the $100 limit per order, so I cannot "
+    "approve or process this refund here."
+)
+PEN = f"The fountain pen from order {SMALL_ORDER} leaks. Can I get a refund?"
+
+
+def look_up(order_id: int, call_id: str = "c1") -> Any:
+    return tool_request(("get_order", {"order_id": order_id}), call_ids=[call_id])
+
+
+def facts(
+    *,
+    status: str = "delivered",
+    days: int = 6,
+    total: int = 4500,
+    refunded: int = 0,
+) -> OrderFacts:
+    return OrderFacts(
+        order_id=1001,
+        customer_id=1,
+        status=status,  # type: ignore[arg-type]
+        delivered_at=FAKE_NOW - timedelta(days=days) if status == "delivered" else None,
+        total_cents=total,
+        refunded_cents=refunded,
+    )
+
+
+# refund_check
+
+
+@pytest.mark.parametrize(
+    ("order", "agent", "person", "words"),
+    [
+        (facts(), 4500, 4500, "The agent may refund up to $45.00 now."),
+        (facts(total=24_999), 10_000, 24_999, "up to $249.99, needs a person"),
+        (facts(total=24_999, refunded=4000), 6000, 20_999, "up to $60.00 now"),
+        (facts(days=31), 0, 4500, "past the 30-day window"),
+        (facts(days=30), 4500, 4500, "up to $45.00 now"),
+        (facts(status="shipped"), 0, 0, "has not been delivered"),
+        (facts(status="cancelled"), 0, 0, "cancelled"),
+        (facts(refunded=4500), 0, 0, "already fully refunded"),
+    ],
+    ids=[
+        "all",
+        "part",
+        "part-after-refund",
+        "window-passed",
+        "last-day",
+        "shipped",
+        "cancelled",
+        "fully-refunded",
+    ],
+)
+def test_refund_room_reads_the_rules_as_the_policy_does(
+    order: OrderFacts, agent: int, person: int, words: str
+) -> None:
+    room = refund_room(order, FAKE_NOW)
+
+    assert (room.agent_cents, room.person_cents) == (agent, person)
+    assert words in room.text
+    if agent:
+        # Never more than create_refund would allow on the order.
+        allowed = check_refund(
+            customer_id=1, order=order, amount_cents=agent, past_refunds=[], now=FAKE_NOW
+        )
+        assert isinstance(allowed, Allowed)
+
+
+def test_get_order_carries_the_refund_check() -> None:
+    h = Harness(look_up(SMALL_ORDER), text_reply("Here it is."))
+
+    h.run(f"Show me order {SMALL_ORDER}.")
+
+    assert "The agent may refund up to $45.00 now." in h.recorded_text()
+
+
+# The amount and the order the customer means
+
+
+@pytest.mark.parametrize(
+    ("text", "cents"),
+    [
+        ("Yes, please refund the $45.", 4500),
+        ("yes refund my $45", 4500),
+        ("Can I get a $45 refund?", 4500),
+        ("I want $45 back", 4500),
+        ("A refund of $45.00 please", 4500),
+        ("I don't want the $45 refunded", None),
+        ("I might ask for a $45 refund later", None),
+        ("Refund $45 and $20 please", None),
+        (PEN, None),
+    ],
+)
+def test_the_amount_asked_for(text: str, cents: int | None) -> None:
+    assert requested_refund_cents(text) == cents
+
+
+def _turn(*order_ids: int) -> list[dict[str, Any]]:
+    return [
+        {"type": "function_call", "name": "get_order", "arguments": f'{{"order_id": {n}}}'}
+        for n in order_ids
+    ]
+
+
+EARLIER = [{"role": "user", "content": PEN}, *_turn(1003), {"role": "assistant", "content": "x"}]
+
+
+@pytest.mark.parametrize(
+    ("text", "this_turn", "earlier", "order_id"),
+    [
+        ("Refund $45 on order 1001", [], EARLIER, 1001),
+        ("Refund $45 on orders 1001 and 1002", [], EARLIER, None),
+        ("Refund $45 please", _turn(1002), EARLIER, 1002),
+        ("Refund $45 please", _turn(1002, 1004), EARLIER, None),
+        ("Yes, please refund the $45.", [], EARLIER, 1003),
+        ("Refund $45 on my other order", [], EARLIER, None),
+        ("Yes, please refund the $45.", [], [], None),
+    ],
+    ids=[
+        "named",
+        "two-named",
+        "looked-up",
+        "two-looked-up",
+        "previous-turn",
+        "order-without-number",
+        "nothing",
+    ],
+)
+def test_the_order_meant(
+    text: str, this_turn: list[dict[str, Any]], earlier: list[dict[str, Any]], order_id: int | None
+) -> None:
+    assert order_meant(text, this_turn, earlier) == order_id
+
+
+# The loop
+
+
+def test_the_demo_refusal_is_corrected_then_the_refund_is_made() -> None:
+    h = Harness(look_up(SMALL_ORDER), text_reply(WRONG_REFUSAL))
+
+    first = h.run(PEN)
+
+    assert last_reply(first).text == (
+        f"Order {SMALL_ORDER} can be refunded: I can refund up to $45.00 on it right now. "
+        "How much would you like back?"
+    )
+    assert h.refund_posts() == []
+
+    second = h.next_turn("Yes, please refund the $45.", text_reply(WRONG_AGAIN))
+
+    assert last_reply(second).text == f"Done: I've refunded $45.00 on order {SMALL_ORDER}."
+    assert [w.body["amount_cents"] for w in h.refund_posts()] == [4500]
+    assert [(name, error) for _, name, error in results(second)] == [("create_refund", None)]
+    # Saved like the model's own call, so the trace and the next turn show it.
+    assert '"name": "create_refund"' in h.recorded_text()
+
+
+def test_a_refund_the_model_made_itself_is_not_made_twice() -> None:
+    call = {"order_id": SMALL_ORDER, "amount_cents": 4500, "reason": "Leaks"}
+    h = Harness(
+        tool_request(("create_refund", call), call_ids=["c1"]), text_reply("Done, refunded.")
+    )
+
+    h.run(f"Please refund $45 on order {SMALL_ORDER}.")
+
+    assert len(h.refund_posts()) == 1
+
+
+@pytest.mark.parametrize(
+    "order_id",
+    [SHIPPED_ORDER, CANCELLED_ORDER, OTHER_CUSTOMERS_ORDER],
+    ids=["not-delivered", "cancelled", "someone-elses"],
+)
+def test_nothing_is_refunded_when_the_policy_or_the_owner_says_no(order_id: int) -> None:
+    refusal = "I'm sorry, I cannot refund this order."
+    h = Harness(text_reply(refusal))
+
+    events = h.run(f"Please refund $45 on order {order_id}.")
+
+    # The loop asked create_refund, which refused: nothing was written.
+    assert [name for _, name, _ in results(events)] == ["create_refund"]
+    assert h.refund_posts() == []
+    assert last_reply(events).text == refusal
+
+
+def test_nothing_is_refunded_while_a_person_has_the_case() -> None:
+    refusal = "I cannot refund this while your case is with our team."
+    h = Harness(text_reply(refusal), escalator=FakeEscalator(escalated=True))
+
+    events = h.run(f"Please refund $45 on order {SMALL_ORDER}.")
+
+    assert [error for _, _, error in results(events)] == ["case_with_human"]
+    assert h.refund_posts() == []
+    assert last_reply(events).text == refusal
+
+
+def test_a_reply_that_does_not_refuse_is_left_alone() -> None:
+    h = Harness(text_reply("Here is what I found about your order."))
+
+    events = h.run(f"Please refund $45 on order {SMALL_ORDER}.")
+
+    assert results(events) == []
+    assert last_reply(events).text == "Here is what I found about your order."
+
+
+def test_a_refusal_on_an_order_the_agent_may_not_refund_is_left_alone() -> None:
+    refusal = "I cannot refund this order: it was delivered more than 30 days ago."
+    h = Harness(look_up(OLD_ORDER), text_reply(refusal))
+
+    events = h.run(f"Can I get a refund on order {OLD_ORDER}?")
+
+    assert last_reply(events).text == refusal
+
+
+def test_an_amount_above_the_limit_is_left_to_the_over_limit_check() -> None:
+    h = Harness(look_up(LARGE_ORDER), text_reply(WRONG_REFUSAL))
+
+    h.run(f"Refund $150 on order {LARGE_ORDER}, please.")
+
+    assert h.refund_posts() == []
+    assert h.triggers() == ["policy_requires_escalation"]
