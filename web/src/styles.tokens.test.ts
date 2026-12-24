@@ -1,5 +1,6 @@
-// Feature 20: the Harbor colour tokens pass WCAG contrast where they are used, and the
-// component rules take colours, type sizes, radii and spacing only from tokens.
+// Features 20 and 21: the colour tokens pass WCAG contrast where they are used, the
+// decoration-only grey never colours text, and the component rules take colours, type
+// sizes, radii and spacing only from tokens.
 
 import { describe, expect, it } from "vitest";
 import css from "./styles.css?raw";
@@ -14,6 +15,7 @@ import {
   readStylesheet,
   resolveVars,
   splitTopLevel,
+  varNames,
 } from "./test/css.ts";
 
 const AA_TEXT = 4.5;
@@ -113,12 +115,30 @@ describe("the stylesheet", () => {
 
 describe("palette tokens", () => {
   it.each([
-    ["--color-bg", "#F6F2EA"],
-    ["--color-surface", "#FFFDF8"],
-    ["--color-sunken", "#EFE9DE"],
-    ["--color-ink", "#17233B"],
-    ["--color-accent", "#E2553A"],
-    ["--color-accent-strong", "#B83A22"],
+    ["--color-bg", "#FBFAF8"],
+    ["--color-surface", "#FFFFFF"],
+    ["--color-sunken", "#F1EFEB"],
+    ["--color-bubble-bg", "#EFEDE8"],
+    ["--color-rule", "#ECEAE6"],
+    ["--color-decor", "#A8A49C"],
+    ["--color-border-strong", "#8A857D"],
+    ["--color-ink", "#1C1B19"],
+    ["--color-ink-secondary", "#44413C"],
+    ["--color-ink-muted", "#6E6A63"],
+    ["--color-accent", "#1F6F5C"],
+    ["--color-focus", "#1F6F5C"],
+    ["--color-accent-hover", "#185A4A"],
+    ["--color-accent-bg", "#E6EFEA"],
+    ["--color-on-accent", "#FFFFFF"],
+    ["--color-glow-bg", "#E3EFE9"],
+    ["--color-backdrop", "#1C1B19"],
+    ["--color-success", "#2E6B47"],
+    ["--color-success-bg", "#E6F2EB"],
+    ["--color-error", "#A3352A"],
+    ["--color-error-bg", "#FBEAE7"],
+    ["--color-warning", "#6B4E16"],
+    ["--color-warning-bg", "#FFF8EC"],
+    ["--color-warning-border", "#F3E3C3"],
   ])("sets %s to the spec's %s", (name, hex) => {
     const { tokens } = sheet();
     expect(colour(tokens, name).toUpperCase()).toBe(hex);
@@ -143,18 +163,36 @@ describe("palette tokens", () => {
 });
 
 describe("text contrast (WCAG AA)", () => {
-  it.each(["--color-ink", "--color-ink-muted"])("keeps %s at 4.5:1 or more on every background", (fg) => {
+  it.each(["--color-ink", "--color-ink-secondary", "--color-ink-muted"])(
+    "keeps %s at 4.5:1 or more on every background",
+    (fg) => {
+      const { tokens } = sheet();
+      const backgrounds = backgroundTokens(tokens);
+      for (const bg of ["--color-bubble-bg", "--color-accent-bg", "--color-glow-bg", "--color-warning-bg"]) {
+        expect(backgrounds, `${bg} is not checked as a background`).toContain(bg);
+      }
+      for (const bg of backgrounds) {
+        expectContrast(tokens, fg, bg, AA_TEXT);
+      }
+    },
+  );
+
+  it("keeps the green accent used as text at 4.5:1 or more on every background", () => {
     const { tokens } = sheet();
     for (const bg of backgroundTokens(tokens)) {
-      expectContrast(tokens, fg, bg, AA_TEXT);
+      expectContrast(tokens, "--color-accent", bg, AA_TEXT);
     }
   });
 
-  it("keeps the coral used as text at 4.5:1 or more on every background", () => {
+  it("keeps white on the accent and on its hover shade at 4.5:1 or more", () => {
     const { tokens } = sheet();
-    for (const bg of backgroundTokens(tokens)) {
-      expectContrast(tokens, "--color-accent-strong", bg, AA_TEXT);
-    }
+    expectContrast(tokens, "--color-on-accent", "--color-accent", AA_TEXT);
+    expectContrast(tokens, "--color-on-accent", "--color-accent-hover", AA_TEXT);
+  });
+
+  it("keeps the handoff callout's text at 4.5:1 or more on the callout", () => {
+    const { tokens } = sheet();
+    expectContrast(tokens, "--color-warning", "--color-warning-bg", AA_TEXT);
   });
 
   it.each(["error", "warning", "success"])("keeps the %s text at 4.5:1 or more on its tint, the page and a panel", (status) => {
@@ -183,8 +221,37 @@ describe("text contrast (WCAG AA)", () => {
   });
 });
 
+describe("the decoration-only grey", () => {
+  /** Properties that set the colour of text, including placeholders. */
+  const TEXT_COLOUR_PROPERTIES = new Set(["color", "-webkit-text-fill-color"]);
+
+  it("is never the colour of text or a placeholder", () => {
+    const { rules, tokens } = sheet();
+    const decor = colour(tokens, "--color-decor").toUpperCase();
+    const offenders = rules
+      .filter((rule) => !isRootRule(rule))
+      .flatMap((rule) =>
+        rule.declarations
+          .filter((d) => TEXT_COLOUR_PROPERTIES.has(d.property))
+          .filter(
+            (d) => varNames(d.value).includes("--color-decor") || colourIn(d.value, tokens)?.toUpperCase() === decor,
+          )
+          .map((d) => `${describeRule(rule)} { ${d.property}: ${d.value} }`),
+      );
+    expect(offenders).toEqual([]);
+  });
+
+  it("is not the value of any text colour token", () => {
+    const { tokens } = sheet();
+    const decor = colour(tokens, "--color-decor").toUpperCase();
+    for (const name of ["--color-ink", "--color-ink-secondary", "--color-ink-muted"]) {
+      expect(colour(tokens, name).toUpperCase(), name).not.toBe(decor);
+    }
+  });
+});
+
 describe("non-text contrast", () => {
-  it("keeps the coral accent at 3:1 or more on the page and on panels", () => {
+  it("keeps the green accent at 3:1 or more on the page and on panels", () => {
     const { tokens } = sheet();
     for (const bg of ["--color-bg", "--color-surface"]) {
       expectContrast(tokens, "--color-accent", bg, AA_NON_TEXT);
@@ -196,6 +263,85 @@ describe("non-text contrast", () => {
     for (const bg of ["--color-bg", "--color-surface"]) {
       expectContrast(tokens, "--color-border-strong", bg, AA_NON_TEXT);
     }
+  });
+});
+
+describe("type and size", () => {
+  const SERIF_FAMILIES = /^(?:serif|ui-serif|georgia|times|times new roman|iowan old style|charter|palatino|palatino linotype|cambria|book antiqua|source serif pro|source serif 4)$/i;
+
+  it("uses no serif face anywhere", () => {
+    const { rules, tokens } = sheet();
+    const offenders = rules.flatMap((rule) =>
+      rule.declarations
+        .filter((d) => d.property === "font-family" || d.property === "font" || /^--font-/.test(d.property))
+        .filter((d) =>
+          splitTopLevel(resolveVars(d.value, tokens), ",")
+            .map((family) => family.replace(/^["']|["']$/g, "").trim())
+            .some((family) => SERIF_FAMILIES.test(family)),
+        )
+        .map((d) => `${describeRule(rule)} { ${d.property}: ${d.value} }`),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("keeps every font weight at 650 or below", () => {
+    const { rules, tokens } = sheet();
+    const offenders = rules.flatMap((rule) =>
+      rule.declarations
+        .filter((d) => d.property === "font-weight" || /^--weight-/.test(d.property))
+        .filter((d) => {
+          const value = resolveVars(d.value, tokens);
+          if (value === "bold" || value === "bolder") {
+            return true;
+          }
+          const weight = Number(value);
+          return Number.isFinite(weight) && weight > 650;
+        })
+        .map((d) => `${describeRule(rule)} { ${d.property}: ${d.value} }`),
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("makes controls at least 40 px high", () => {
+    const { tokens } = sheet();
+    const raw = resolveVars(tokens.get("--control-height") ?? "", tokens);
+    const rem = /^(\d*\.?\d+)rem$/.exec(raw);
+    const px = rem === null ? parsePx(raw) : Number(rem[1]) * 16;
+    expect(px, `--control-height is ${raw === "" ? "not set" : raw}`).not.toBeNull();
+    expect(px ?? 0).toBeGreaterThanOrEqual(40);
+  });
+});
+
+describe("forced colours", () => {
+  const FORCED = /forced-colors\s*:\s*active/;
+
+  function forcedRules(rules: CssRule[], selectorPart: string): CssRule[] {
+    return rules.filter((rule) => inContext(rule, FORCED) && rule.selectors.some((s) => s.includes(selectorPart)));
+  }
+
+  function mentions(rule: CssRule, keyword: string): boolean {
+    return rule.declarations.some((d) => new RegExp(`\\b${keyword}\\b`).test(d.value));
+  }
+
+  it("marks the current view in the segmented control with Highlight", () => {
+    const { rules } = sheet();
+    const own = forcedRules(rules, '.segment[aria-current="page"]');
+    expect(own.some((rule) => mentions(rule, "Highlight")), "no forced-colours rule for the current segment").toBe(true);
+  });
+
+  it("marks the selected ticket with Highlight", () => {
+    const { rules } = sheet();
+    const own = forcedRules(rules, '[aria-current="true"]');
+    expect(own.some((rule) => mentions(rule, "Highlight")), "no forced-colours rule for the selected ticket").toBe(true);
+  });
+
+  it("draws the open side panel's edge in CanvasText", () => {
+    const { rules } = sheet();
+    const own = forcedRules(rules, ".side-panel");
+    const edge = own.some((rule) =>
+      rule.declarations.some((d) => /^border(-left|-inline-start)?$/.test(d.property) && /\bCanvasText\b/.test(d.value)),
+    );
+    expect(edge, "no forced-colours border in CanvasText on .side-panel").toBe(true);
   });
 });
 
