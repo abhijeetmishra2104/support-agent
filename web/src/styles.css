@@ -121,6 +121,9 @@
   --reading: 40rem;
   --panel-width: 23.75rem;
   --space-panel: var(--panel-width);
+  /* The indent of a reply's text: past the avatar and its gap. */
+  --space-reply: calc(var(--avatar-size) + var(--space-3-5));
+  --space-reply-narrow: calc(var(--avatar-size) + var(--space-2-5));
   --ticket-list: 22.5rem;
   --sign-in-width: 26.25rem;
   --top-bar-height: 3.75rem;
@@ -384,6 +387,7 @@ input:disabled {
   button.danger:hover:not(:disabled) {
     border-color: var(--color-error-border);
     background-color: var(--color-error-bg);
+    color: var(--color-error);
   }
 
   .steps-pill:hover:not([aria-expanded="true"]) {
@@ -429,23 +433,6 @@ input:disabled {
   }
 }
 
-
-/* Legacy names still used by the view rules below until each view is restyled. */
-:root {
-  --color-accent-strong: var(--color-accent);
-  --color-accent-strong-hover: var(--color-accent-hover);
-  --font-serif: var(--font-sans);
-  --tracking-badge: 0.02em;
-  --page-max: 72rem;
-  --measure: 42rem;
-  --rail: 17rem;
-  --pane: 20rem;
-  --sign-in-max: 60rem;
-  --sign-in-form: 22rem;
-  --tagline-measure: 22ch;
-  --card-min: 15rem;
-  --table-max: 40rem;
-}
 
 /* The Harbor mark: a green tile with the white posts and mooring line. The tile is part
    of the drawing, so the mark keeps its shape where backgrounds are repainted. */
@@ -1282,7 +1269,7 @@ input:disabled {
 
 /* The turn in flight: quiet lines with a pip each, in the reply's column. */
 .live-steps {
-  padding-left: calc(var(--avatar-size) + var(--space-3-5));
+  padding-left: var(--space-reply);
   color: var(--color-ink-muted);
   font-size: var(--text-sm);
 }
@@ -1419,8 +1406,7 @@ input:disabled {
   margin-top: var(--space-1-5);
 }
 
-.timeline-tool code,
-.code-chip {
+.timeline-tool code {
   padding: var(--space-0-5) var(--space-1-5);
   border-radius: var(--radius-xs);
   background-color: var(--color-code-bg);
@@ -1732,7 +1718,7 @@ input:disabled {
   }
 
   .live-steps {
-    padding-left: calc(var(--avatar-size) + var(--space-2-5));
+    padding-left: var(--space-reply-narrow);
   }
 
   .chat-dock {
@@ -2202,62 +2188,89 @@ input:disabled {
   }
 }
 
-/* Memory: a reading column, one memory per row between hairlines. */
+/* Memory: the same centred column, one card per note. */
 
-.view-memory {
-  max-width: var(--measure);
-  margin: 0 auto;
+.memory-column {
+  padding: var(--space-10) 0 var(--space-16);
+}
+
+.page-intro {
+  margin-bottom: var(--space-6);
+}
+
+.page-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
+}
+
+.memory-toolbar {
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.memory-count {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .memory-list {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2-5);
   margin: 0;
   padding: 0;
-  border-bottom: 1px solid var(--color-rule);
   list-style: none;
 }
 
 .memory {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2) var(--space-6);
+  gap: var(--space-2) var(--space-4);
   align-items: start;
-}
-
-/* Rows, not cards: the panel class each memory carries loses its box here. */
-.memory-list .memory {
-  padding: var(--space-4) 0;
-  border: 0;
-  border-top: 1px solid var(--color-rule);
-  border-radius: 0;
-  background-color: transparent;
-  box-shadow: none;
+  padding: var(--space-4) var(--space-3) var(--space-4) var(--space-5);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-tile);
 }
 
 .memory-meta {
-  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   margin: 0;
   color: var(--color-ink-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
 .memory-text {
+  grid-column: 1;
   margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-size: var(--text-lg);
-  line-height: var(--leading-snug);
+  line-height: var(--leading-body);
   white-space: pre-wrap;
+}
+
+.memory > button {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-self: center;
 }
 
 .confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
+  width: 100%;
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-error);
+  border: 1px solid var(--color-error-border);
   border-radius: var(--radius-md);
   background-color: var(--color-error-bg);
 }
@@ -2266,14 +2279,22 @@ input:disabled {
   flex-basis: 100%;
   margin: 0;
   color: var(--color-error);
+  font-size: var(--text-sm);
 }
 
 @media (max-width: 700px) {
-  .memory {
-    grid-template-columns: minmax(0, 1fr);
+  .memory-column {
+    padding: var(--space-6) 0 var(--space-12);
   }
 
-  .memory button {
+  .memory {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-4);
+  }
+
+  .memory > button {
+    grid-row: auto;
+    grid-column: 1;
     justify-self: start;
   }
 }
@@ -2382,9 +2403,9 @@ input:disabled {
 }
 
 /* Entrances. Only rows that arrive live (the customer's own message, the streamed steps,
-   the streamed reply) and the escalation banner fade and rise in, once, from their
-   starting style. Transitions rather than keyframes, so nothing replays on a re-render;
-   never inside the trace's <details>, which would replay on every open. */
+   the streamed reply) and the handoff callout fade and rise in, once, from their starting
+   style. Transitions rather than keyframes, so nothing replays on a re-render; never
+   inside the steps panel's disclosures, which would replay on every open. */
 .message-enter,
 .live-steps-enter li,
 .handoff-callout {
@@ -2412,11 +2433,16 @@ input:disabled {
     --duration-panel-enter: 160ms;
     --duration-panel-exit: 120ms;
   }
+
+  .details > summary::before {
+    transition: none;
+  }
 }
 
 /* Forced colours (Windows High Contrast and the like) drop box shadows and repaint
-   backgrounds, which would erase the current tab's underline and the selected ticket's
-   fill and bar. A border in a system colour survives and keeps both visible. */
+   backgrounds, which would erase the current segment's raised fill, the selected ticket's
+   card, the open pill's tint and the panel's edge. A border in a system colour survives
+   and keeps each visible. */
 @media (forced-colors: active) {
   .segment[aria-current="page"] {
     border: var(--ring-width) solid Highlight;
@@ -2424,6 +2450,10 @@ input:disabled {
 
   .ticket-card[aria-current="true"] {
     border: var(--ring-width) solid Highlight;
+  }
+
+  .steps-pill[aria-expanded="true"] {
+    border-color: Highlight;
   }
 
   .side-panel {

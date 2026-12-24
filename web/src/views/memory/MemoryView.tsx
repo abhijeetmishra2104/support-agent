@@ -16,10 +16,17 @@ interface MemoryViewProps {
 export function MemoryView({ focusHeading, customerId }: MemoryViewProps) {
   return (
     <section className="view view-memory" aria-labelledby="view-heading">
-      <ViewHeading focusOnMount={focusHeading}>Memory</ViewHeading>
-      <p className="hint">What the agent remembers about you across conversations.</p>
-      {/* Keyed by customer, so a pending confirmation or error never carries over. */}
-      <CustomerMemories key={customerId} customerId={customerId} />
+      <ViewHeading focusOnMount={focusHeading} visuallyHidden>
+        Memory
+      </ViewHeading>
+      <div className="column memory-column">
+        <div className="page-intro">
+          <p className="page-title">What Harbor remembers</p>
+          <p className="hint">What the agent remembers about you across conversations.</p>
+        </div>
+        {/* Keyed by customer, so a pending confirmation or error never carries over. */}
+        <CustomerMemories key={customerId} customerId={customerId} />
+      </div>
     </section>
   );
 }
@@ -100,7 +107,10 @@ function CustomerMemories({ customerId }: { customerId: number }) {
       )}
       {list !== undefined && list.length > 0 && (
         <>
-          <div className="toolbar">
+          <div className="toolbar memory-toolbar">
+            {!confirming && (
+              <p className="memory-count">{plural(list.length, "memory", "memories")}</p>
+            )}
             {!confirming ? (
               <button
                 type="button"
@@ -152,7 +162,7 @@ interface MemoryItemProps {
 function MemoryItem({ memory, deleting, disabled, onDelete }: MemoryItemProps) {
   const textId = `memory-${memory.id}-text`;
   return (
-    <li className="memory panel">
+    <li className="memory">
       <p className="memory-meta">
         <span className="badge">{memory.type}</span>{" "}
         <span>
@@ -165,7 +175,7 @@ function MemoryItem({ memory, deleting, disabled, onDelete }: MemoryItemProps) {
       <p id={textId} className="memory-text text">
         {memory.text}
       </p>
-      <button type="button" className="danger" aria-describedby={textId} disabled={disabled} onClick={onDelete}>
+      <button type="button" className="quiet danger" aria-describedby={textId} disabled={disabled} onClick={onDelete}>
         {deleting ? "Deleting…" : "Delete"}
       </button>
     </li>
