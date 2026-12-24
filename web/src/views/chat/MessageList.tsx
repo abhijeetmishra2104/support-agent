@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { HarborMark } from "../../components/HarborMark.tsx";
 import type { SidePanelControl } from "../../hooks/useSidePanel.ts";
-import { summariseTurn } from "../../lib/stepTitles.ts";
+import { safeToolName, summariseTurn } from "../../lib/stepTitles.ts";
 import type { ThreadItem, TurnTrace } from "../../lib/turns.ts";
 import { formatDateTime } from "../../lib/time.ts";
 import { EscalationBanner } from "./EscalationBanner.tsx";
@@ -180,11 +180,14 @@ function Message({ kind, text, time, entering, children }: MessageProps) {
   );
 }
 
+/** The streamed tool name is written by the model, so it is shown only when it is a plain
+ * tool name; anything else reads "an unknown tool". */
 function stepText(step: LiveStep): string {
+  const name = safeToolName(step.name);
   if (!step.done) {
-    return `Checking ${step.name}…`;
+    return `Checking ${name}…`;
   }
-  return step.ok === true ? `Checked ${step.name}` : `${step.name} failed`;
+  return step.ok === true ? `Checked ${name}` : `${name} failed`;
 }
 
 function stepState(step: LiveStep): string {

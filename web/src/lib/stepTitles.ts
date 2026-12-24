@@ -81,10 +81,16 @@ const TITLES: Readonly<Record<string, TitleRow>> = {
 
 const SAFE_TOOL_NAME = /^[a-z0-9_]{1,64}$/;
 
-/** A tool the table does not know is named only when its name is plain lower-case
- * letters, digits and underscores; anything else could be text the model made up. */
+/** A tool's name as it may be shown: only plain lower-case letters, digits and
+ * underscores; anything else could be text the model made up, so it reads "an unknown
+ * tool". */
+export function safeToolName(name: string): string {
+  return SAFE_TOOL_NAME.test(name) ? name : "an unknown tool";
+}
+
+/** A tool the table does not know is named only through safeToolName. */
 function unknownToolTitle(step: ToolStep, outcome: StepOutcome): string {
-  const name = SAFE_TOOL_NAME.test(step.name) ? step.name : "an unknown tool";
+  const name = safeToolName(step.name);
   switch (outcome) {
     case "ok":
       return name;
