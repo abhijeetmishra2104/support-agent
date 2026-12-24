@@ -3,6 +3,7 @@
 
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { DEMO_CUSTOMERS } from "./views/signin/demoAccounts.ts";
 import {
   CONVERSATION_ID,
   CUSTOMER_ACCOUNT,
@@ -11,10 +12,12 @@ import {
   assistantEntry,
   createFakeApi,
   expectEveryControlLabelled,
-  findTrace,
+  STEPS_HEADING,
+  findEmailFormDisclosure,
   jsonResponse,
   memory,
   memoryList,
+  pillFor,
   renderApp,
   sseEvent,
   sseResponse,
@@ -47,7 +50,7 @@ describe("keyboard use", () => {
   it("reaches the tabs and Sign out with Tab", async () => {
     const { user } = renderApp("#/chat");
     const signOut = await within(screen.getByRole("banner")).findByRole("button", { name: /sign out/i });
-    for (const name of ["Chat", "Console", "Memory"]) {
+    for (const name of ["Chat", "Memory", "Console"]) {
       await tabUntil(user, is(() => navButton(name)), `the ${name} tab`);
     }
     await tabUntil(user, is(() => signOut), "Sign out");
@@ -56,6 +59,19 @@ describe("keyboard use", () => {
   it("signs in from the keyboard alone", async () => {
     api = createFakeApi({ signedIn: { customer: null, staff: null } });
     const { user } = renderApp("#/chat");
+    const details = await findEmailFormDisclosure();
+    const summary = details.querySelector("summary");
+    if (summary === null) {
+      throw new Error("the email form's disclosure has no summary");
+    }
+    // A native <summary> opens with Enter and Space in browsers; user-event does not
+    // simulate that activation, so the test reaches it by Tab, checks it is the real
+    // element, then opens it the way activation does.
+    expect(details.firstElementChild).toBe(summary);
+    await tabUntil(user, is(() => summary), "the email-and-password disclosure");
+    expect(details.open).toBe(false);
+    await user.click(summary);
+    expect(details.open).toBe(true);
     const email = await screen.findByLabelText(/^email/i);
     await tabUntil(user, is(() => email), "the email field");
     await user.keyboard(CUSTOMER_ACCOUNT.email);
@@ -63,6 +79,22 @@ describe("keyboard use", () => {
     await user.keyboard(`${CUSTOMER_ACCOUNT.password}{Enter}`);
     const heading = await screen.findByRole("heading", { level: 1, name: "Chat" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("signs in with a demo tile from the keyboard", async () => {
+    api = createFakeApi({ signedIn: { customer: null, staff: null } });
+    const demo = DEMO_CUSTOMERS[0];
+    if (demo === undefined) {
+      throw new Error("no demo customers");
+    }
+    api.accounts.push({ role: "customer", id: 101, name: demo.name, email: demo.email, password: demo.password });
+    const { user } = renderApp("#/chat");
+    const tile = await screen.findByRole("button", { name: `Continue as ${demo.name}` });
+    await tabUntil(user, is(() => tile), "the first demo tile");
+    await user.keyboard("{Enter}");
+    const heading = await screen.findByRole("heading", { level: 1, name: "Chat" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(api.callsTo("POST", "agent", "/auth/login")[0]?.body).toEqual({ email: demo.email, password: demo.password });
   });
 
   it("switches view with Enter on a tab and moves focus to the view heading", async () => {
@@ -74,7 +106,7 @@ describe("keyboard use", () => {
     await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 
-  it("runs a chat turn from the keyboard: start, type, Shift+Enter, Enter, open the trace", async () => {
+  it("runs a chat turn from the keyboard: start, type, Shift+Enter, Enter, open the steps", async () => {
     api.on("POST", "agent", MESSAGES, () =>
       sseResponse(
         sseEvent("tool_call", { call_id: "c1", name: "list_orders", arguments: "{}" }) +
@@ -111,19 +143,32 @@ describe("keyboard use", () => {
     await waitFor(() => expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(1));
     expect(api.callsTo("POST", "agent", MESSAGES)[0]?.body).toEqual({ content: "Where are my orders?\nThanks" });
 
-    const trace = await findTrace("list_orders");
-    const summary = trace.querySelector("summary");
-    if (summary === null) {
-      throw new Error("the trace has no summary");
+    const pill = await waitFor(() => pillFor("You have two orders."));
+    await tabUntil(user, is(() => pill), "the reply's steps pill");
+    await user.keyboard("{Enter}");
+    const panel = await screen.findByRole("region", { name: STEPS_HEADING });
+    expect(pill.getAttribute("aria-expanded")).toBe("true");
+    const heading = within(panel).getByRole("heading", { name: STEPS_HEADING });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(panel.textContent).toContain("list_orders");
+
+    const details = panel.querySelector("details");
+    const summary = details?.querySelector("summary") ?? null;
+    if (details === null || summary === null) {
+      throw new Error("the step has no Details disclosure");
     }
     // A native <summary> is what browsers open with Enter and Space; user-event does not
     // simulate that activation, so the test checks the summary is reachable by Tab and is
     // the real element, then opens it the way activation does.
-    expect(trace.firstElementChild).toBe(summary);
-    await tabUntil(user, is(() => summary), "the trace summary");
-    expect(trace.open).toBe(false);
+    expect(details.firstElementChild).toBe(summary);
+    await tabUntil(user, is(() => summary), "the step's Details summary");
+    expect(details.open).toBe(false);
     await user.click(summary);
-    expect(trace.open).toBe(true);
+    expect(details.open).toBe(true);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("region", { name: STEPS_HEADING })).toBeNull());
+    expect(document.activeElement).toBe(pill);
   });
 
   it("answers and closes a ticket from the keyboard", async () => {

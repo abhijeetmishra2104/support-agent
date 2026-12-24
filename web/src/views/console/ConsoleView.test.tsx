@@ -1,7 +1,7 @@
 // Console: AC4 (ticket with its structured summary, human reply posted there), the
 // ticket list (open first, refreshed), close, and loading, empty and error states.
 
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Ticket } from "../../api/types.ts";
@@ -132,7 +132,10 @@ describe("ticket detail (AC4)", () => {
     for (const field of fields) {
       expect(allContaining(field, mainRegion()).length, field).toBeGreaterThan(0);
     }
-    expect(allContaining("MustEscalate", mainRegion()).length).toBeGreaterThan(0);
+    // The decision is shown in words next to the attempt it belongs to.
+    const attempt = allContaining(HANDOFF.tried[0]?.action ?? "", mainRegion())[0]?.closest("li");
+    expect(attempt, "the attempt is not in a list item").toBeTruthy();
+    expect(attempt?.textContent).toMatch(/needs a person/i);
 
     const snapshot = allContaining(SNAPSHOT_USER, mainRegion())[0];
     if (goal === undefined || snapshot === undefined) {
@@ -232,6 +235,44 @@ describe("ticket detail (AC4)", () => {
     const { user } = renderApp("#/console");
     await openTicket(user, REASON);
     await findAlert(mainRegion(), /Ticket 7 was not found/);
+  });
+});
+
+describe("the conversation-first layout", () => {
+  it("shows each ticket as a card with the customer, a preview line and the reason in words", async () => {
+    api.json("GET", "agent", "/console/tickets", [
+      ticketSummary(7, { reason: "refund_above_agent_limit", order_id: 1002, status: "open" }),
+    ]);
+    renderApp("#/console");
+    const reason = (await screen.findAllByText("refund above agent limit"))[0];
+    const card = reason?.closest<HTMLElement>("button, a, li");
+    expect(card, "the reason is not inside a ticket card").toBeTruthy();
+    const text = card?.textContent ?? "";
+    expect(text).toContain("Customer #1");
+    expect(text).toContain("Ticket #7 · order 1002 · open");
+    expect(text).not.toContain("refund_above_agent_limit");
+  });
+
+  it("hides the card's avatar glyph from assistive technology", async () => {
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON })]);
+    renderApp("#/console");
+    const reason = (await screen.findAllByText(REASON))[0];
+    const card = reason?.closest<HTMLElement>("button, a, li");
+    const glyphs = Array.from(card?.querySelectorAll("svg") ?? []);
+    expect(glyphs.length).toBeGreaterThan(0);
+    for (const glyph of glyphs) {
+      expect(glyph.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
+    expect(within(mainRegion()).queryAllByRole("img")).toHaveLength(0);
+  });
+
+  it("heads the open ticket visibly and explains why Harbor handed it over", async () => {
+    serveTicket(ticket(7, { reason: REASON }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    const heading = await screen.findByRole("heading", { name: "Ticket #7" });
+    expect(heading.classList.contains("visually-hidden")).toBe(false);
+    expect(await screen.findByText("Why Harbor handed this over")).toBeTruthy();
   });
 });
 
