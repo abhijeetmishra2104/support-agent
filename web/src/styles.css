@@ -2482,6 +2482,15 @@ input:disabled {
   }
 }
 
+/* From 1500px the centred chat column (42.5rem) already clears a 23.75rem panel, so the
+   chat keeps its place rather than jumping left when the panel opens. The console's two
+   panes still fill the width, so it keeps the room. */
+@media (min-width: 1500px) {
+  .app:has(.side-panel[data-open="true"]) .main:has(.view-chat) {
+    padding-right: var(--space-6);
+  }
+}
+
 @media (max-width: 999px) {
   .side-panel {
     top: 0;
