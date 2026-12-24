@@ -614,7 +614,8 @@ input:disabled {
   min-width: 0;
 }
 
-/* As wide as its text, so the focus ring it gets on a view switch hugs the words. */
+/* As wide as its text. It takes focus on a view switch but draws no ring (see the
+   [tabindex="-1"] rule): it is a reading start, not a control. */
 .view-heading {
   width: fit-content;
   max-width: 100%;
