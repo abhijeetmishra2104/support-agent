@@ -1524,6 +1524,109 @@ input:disabled {
   }
 }
 
+/* The side panel. On wide screens it sits under the top bar on the right and the page
+   makes room for it; below 1000px it overlays the page at full height over a light
+   backdrop. It stays in the page while closed so it can slide out, and slides in from
+   the right on a strong ease-out, leaving faster than it came. */
+
+.side-panel {
+  position: fixed;
+  top: var(--top-bar-height);
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: var(--panel-width);
+  border-left: 1px solid var(--color-rule);
+  background-color: var(--color-surface);
+  transition:
+    opacity var(--duration-panel-enter) var(--ease-out),
+    transform var(--duration-panel-enter) var(--ease-out);
+}
+
+.side-panel[data-open="false"] {
+  opacity: 0;
+  transform: translateX(var(--panel-distance));
+  pointer-events: none;
+  transition:
+    opacity var(--duration-panel-exit) var(--ease-exit),
+    transform var(--duration-panel-exit) var(--ease-exit);
+}
+
+@starting-style {
+  .side-panel[data-open="true"] {
+    opacity: 0;
+    transform: translateX(var(--panel-distance));
+  }
+}
+
+.side-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-3) 0 var(--space-6);
+}
+
+.side-panel-title {
+  font-size: var(--text-md);
+  letter-spacing: var(--tracking-heading);
+}
+
+.side-panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-6) var(--space-8);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.side-panel-backdrop {
+  display: none;
+}
+
+.icon {
+  width: var(--space-4);
+  height: var(--space-4);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.75;
+}
+
+/* Room for the open panel, so it never covers the conversation on a wide screen. */
+@media (min-width: 1000px) {
+  .app:has(.side-panel[data-open="true"]) .main {
+    padding-right: var(--space-panel);
+  }
+}
+
+@media (max-width: 999px) {
+  .side-panel {
+    top: 0;
+    z-index: 40;
+    width: min(var(--panel-width), calc(100% - var(--space-8)));
+    box-shadow: var(--shadow-panel);
+  }
+
+  .side-panel-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: block;
+    background-color: var(--color-backdrop);
+    opacity: var(--backdrop-opacity);
+    transition: opacity var(--duration-panel-enter) var(--ease-out);
+  }
+
+  .side-panel-backdrop[data-open="false"] {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-panel-exit) var(--ease-exit);
+  }
+}
+
 /* Entrances. Only rows that arrive live (the customer's own message, the streamed steps,
    the streamed reply) and the escalation banner fade and rise in, once, from their
    starting style. Transitions rather than keyframes, so nothing replays on a re-render;
@@ -1550,7 +1653,10 @@ input:disabled {
   :root {
     --press-scale: 1;
     --enter-distance: 0px;
+    --panel-distance: 0px;
     --duration-enter: 150ms;
+    --duration-panel-enter: 160ms;
+    --duration-panel-exit: 120ms;
   }
 }
 
@@ -1564,5 +1670,9 @@ input:disabled {
 
   .ticket-item[aria-current="true"] {
     border-left: var(--ring-width) solid Highlight;
+  }
+
+  .side-panel {
+    border-left: 1px solid CanvasText;
   }
 }
