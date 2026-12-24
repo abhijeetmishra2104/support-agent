@@ -49,6 +49,7 @@ export function Composer({ value, onChange, onSend, enabled, busy, textareaRef }
         maxLength={MAX_MESSAGE_LENGTH}
         disabled={!enabled}
         placeholder="Message Harbor…"
+        autoComplete="off"
         aria-describedby={hintId}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
