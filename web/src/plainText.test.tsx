@@ -140,6 +140,8 @@ describe("chat text is plain text", () => {
       replyStream("ok", sseEvent("memories", { source: "search", memories: [turnMemory(1, XSS)] })),
     );
     await screen.findByText("ok");
+    // The notes a turn used live only in its steps panel, which is closed until its pill is pressed.
+    await findTrace();
     await expectShownAsText();
   });
 
