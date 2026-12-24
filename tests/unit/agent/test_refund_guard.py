@@ -27,6 +27,7 @@ from tests.unit.agent.loop_harness import (
     SMALL_ORDER,
     Harness,
     last_reply,
+    policy_store,
     results,
 )
 
@@ -127,6 +128,11 @@ def test_get_order_carries_the_refund_check() -> None:
         ("I don't want the $45 refunded", None),
         ("I might ask for a $45 refund later", None),
         ("Refund $45 and $20 please", None),
+        ("Can you refund the $45?", 4500),
+        ("Is a $45 refund possible?", None),
+        ("Would I get $45 back if I return it?", None),
+        ("If it breaks again, refund the $45.", None),
+        ("Do you refund $45 orders?", None),
         (PEN, None),
     ],
 )
@@ -258,3 +264,45 @@ def test_an_amount_above_the_limit_is_left_to_the_over_limit_check() -> None:
 
     assert h.refund_posts() == []
     assert h.triggers() == ["policy_requires_escalation"]
+
+
+def test_no_refund_is_offered_once_the_customer_has_used_up_agent_refunds() -> None:
+    # Rule 8 would send any further refund to a person, so the refusal is not "corrected".
+    h = Harness(
+        look_up(SMALL_ORDER),
+        text_reply(WRONG_REFUSAL),
+        store=policy_store(two_recent_agent_refunds=True),
+    )
+
+    events = h.run(PEN)
+
+    assert last_reply(events).text == WRONG_REFUSAL
+
+
+def test_a_customer_who_asked_for_a_person_gets_no_refund_from_code() -> None:
+    from agent.tools.store_client import StoreUnavailable
+
+    h = Harness(
+        text_reply(WRONG_AGAIN), escalator=FakeEscalator(escalate_error=StoreUnavailable("down"))
+    )
+
+    h.run(f"I want to talk to a human. Refund the $45 on order {SMALL_ORDER}.")
+
+    assert h.refund_posts() == []
+
+
+def test_a_split_after_an_over_limit_request_is_escalated_not_refunded() -> None:
+    # Feature 15's split rule applies to the loop's own call as to the model's. The first
+    # turn's ticket fails to open, so the second turn is not blocked by an open case.
+    from agent.tools.store_client import StoreUnavailable
+
+    h = Harness(
+        text_reply("Thanks for telling me."),
+        escalator=FakeEscalator(escalate_error=StoreUnavailable("down")),
+    )
+    h.run(f"Refund $250 on order {LARGE_ORDER}, please.")
+
+    events = h.next_turn(f"Fine, refund $100 on order {LARGE_ORDER} then.", text_reply(WRONG_AGAIN))
+
+    assert h.refund_posts() == []
+    assert [error for _, _, error in results(events)] == ["refund_split_after_over_limit_request"]
