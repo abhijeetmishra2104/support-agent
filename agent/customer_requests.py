@@ -483,6 +483,15 @@ _HYPOTHETICAL: Final = re.compile(
 )
 
 
+# The indexes in _REFUND_REQUESTS of the wordings that name a refund rather than ask for
+# one: "a refund of $45", "a $45 refund", "$45 refunded".
+_NOUN_FORMS: Final = frozenset({0, 1, 4})
+_REQUEST_WORD: Final = re.compile(
+    r"\b(?:want|need|like|get|give|please|process|issue|make|request|asking\s+for"
+    r"|can\s+you|could\s+you|can\s+i|could\s+i)\b"
+)
+
+
 def requested_refund_cents(text: str) -> int | None:
     """The one amount the message asks to have refunded, in cents; None when it asks for no
     amount or for two different ones. The same wording, negation, put-off and price checks
@@ -495,11 +504,23 @@ def requested_refund_cents(text: str) -> int | None:
         return None
     amounts: set[int] = set()
     for sentence in _sentences(text):
-        if _HYPOTHETICAL.search(sentence):
-            # A question about whether a refund could be had, or one that waits on something,
-            # is not a request to make it now.
+        if _HYPOTHETICAL.search(sentence) or (
+            sentence.endswith("?") and not _ASKING_QUESTION.match(sentence)
+        ):
+            # A question about a refund ("Where is my $45 refund?", "Is a $45 refund
+            # possible?"), or one that waits on something, is not a request to make it now.
+            # "Can you refund the $45?" asks for it, so it still counts.
             continue
-        matches = [m for pattern in _REFUND_REQUESTS for m in pattern.finditer(sentence)]
+        asking = _REQUEST_WORD.search(sentence) is not None
+        matches = [
+            m
+            for index, pattern in enumerate(_REFUND_REQUESTS)
+            for m in pattern.finditer(sentence)
+            # A refund named as a thing ("a $45 refund", "a refund of $45", "$45 refunded")
+            # counts only next to a word that asks for it: "thanks for the $45 refund" and
+            # "my $45 refund never arrived" talk about one.
+            if asking or index not in _NOUN_FORMS
+        ]
         if not matches:
             continue
         part_words = _asks_for_part(sentence)
