@@ -540,10 +540,14 @@ _REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse
 
 
 def asks_about_refund(text: str) -> bool:
-    """Whether the message brings up a refund for itself: refund wording that is not negated
-    in its clause. "Can I get a refund?" does; "I don't want a refund" does not."""
+    """Whether the message asks for a refund: refund wording that is not negated in its
+    clause, in a sentence that is not a question about one. "Can I get a refund?" does; "I
+    don't want a refund" and "Where is my refund?" do not."""
     return any(
         not _negated(sentence, match.start())
         for sentence in _sentences(text)
+        # "Where is my refund?" asks about one already made, not for one; "Can I get a
+        # refund?" asks for one.
+        if not (sentence.endswith("?") and not _ASKING_QUESTION.match(sentence))
         for match in _REFUND_WORD.finditer(sentence)
     )
