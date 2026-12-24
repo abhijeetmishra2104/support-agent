@@ -132,9 +132,10 @@ function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** A successful handoff is shown in amber, like a step that needs a person: it is the
- * point where the turn leaves the agent. */
-function pipFor(step: ToolStep): StepOutcome {
+/** The colour of a step's pip in the pill and its dot in the panel's timeline. A
+ * successful handoff is amber, like a step that needs a person: it is the point where the
+ * turn leaves the agent. */
+export function stepMarker(step: ToolStep): StepOutcome {
   const outcome = stepOutcome(step);
   return step.name === "escalate_to_human" && outcome === "ok" ? "escalate" : outcome;
 }
@@ -148,7 +149,7 @@ export function summariseTurn(trace: TurnTrace | undefined, notesUsed: number): 
   const steps = trace?.steps ?? [];
   const handoffs = trace?.handoffs ?? [];
   const titles = steps.map(stepTitle);
-  const outcomes = steps.map(pipFor);
+  const outcomes = steps.map(stepMarker);
   const handedOver = steps.some((step) => step.name === "escalate_to_human" && stepOutcome(step) === "ok");
   if (handoffs.length > 0 && !handedOver) {
     titles.push(HANDED_TO_A_PERSON);

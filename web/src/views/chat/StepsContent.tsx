@@ -1,6 +1,6 @@
 import type { TranscriptEntry } from "../../api/types.ts";
 import { codeWords, plural, prettyJson } from "../../lib/format.ts";
-import { stepOutcome, stepTitle, type StepOutcome } from "../../lib/stepTitles.ts";
+import { stepMarker, stepTitle } from "../../lib/stepTitles.ts";
 import type { ToolStep, TurnTrace } from "../../lib/turns.ts";
 import type { UsedMemory } from "./useChatSession.ts";
 
@@ -13,12 +13,6 @@ const SOURCE_LABELS: Record<UsedMemory["source"], string> = {
   context: "given at the start of the turn",
   search: "found by search",
 };
-
-/** A successful handoff is amber in the timeline too, matching its pip in the pill. */
-function dotFor(step: ToolStep): StepOutcome {
-  const outcome = stepOutcome(step);
-  return step.name === "escalate_to_human" && outcome === "ok" ? "escalate" : outcome;
-}
 
 /**
  * What Harbor did behind one reply, in the side panel: each step as a plain-language
@@ -51,7 +45,7 @@ export function StepsContent({ trace, memories }: StepsContentProps) {
 
 function StepItem({ step }: { step: ToolStep }) {
   return (
-    <li className="timeline-item" data-outcome={dotFor(step)}>
+    <li className="timeline-item" data-outcome={stepMarker(step)}>
       <span className="timeline-dot" aria-hidden="true" />
       <div className="timeline-body">
         <p className="timeline-title">{stepTitle(step)}</p>
