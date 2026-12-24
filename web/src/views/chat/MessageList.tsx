@@ -71,12 +71,15 @@ interface BubbleProps {
   kind: ThreadItem["kind"];
   text: string;
   time?: string | undefined;
+  /** True only for a row that arrives live in this view: it fades and rises in once.
+   * Rows read from the transcript never do, so nothing moves when the thread reloads. */
+  entering?: boolean;
   children?: ReactNode;
 }
 
-function Bubble({ kind, text, time, children }: BubbleProps) {
+function Bubble({ kind, text, time, entering, children }: BubbleProps) {
   return (
-    <li className={`message message-${kind}`}>
+    <li className={`message message-${kind}${entering === true ? " message-enter" : ""}`}>
       <p className="message-label">
         {LABELS[kind]}
         {time !== undefined && <span className="message-time"> · {formatDateTime(time)}</span>}
@@ -100,9 +103,9 @@ function stepText(step: LiveStep): string {
 function PendingRows({ pending, live }: { pending: PendingTurn; live: boolean }) {
   return (
     <>
-      <Bubble kind="user" text={pending.text} />
+      <Bubble kind="user" text={pending.text} entering={live} />
       {(live || pending.steps.length > 0) && (
-        <li className="live-steps">
+        <li className={live ? "live-steps live-steps-enter" : "live-steps"}>
           <ul role={live ? "status" : undefined} aria-label={live ? "Agent progress" : "Tools used"}>
             {pending.steps.map((step, index) => (
               <li key={`${step.callId}-${index}`}>{stepText(step)}</li>
@@ -111,7 +114,7 @@ function PendingRows({ pending, live }: { pending: PendingTurn; live: boolean })
           </ul>
         </li>
       )}
-      {pending.reply !== null && <Bubble kind="assistant" text={pending.reply} />}
+      {pending.reply !== null && <Bubble kind="assistant" text={pending.reply} entering={live} />}
     </>
   );
 }

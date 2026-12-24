@@ -1225,6 +1225,27 @@ input:disabled {
   }
 }
 
+/* Entrances. Only rows that arrive live (the customer's own message, the streamed steps,
+   the streamed reply) and the escalation banner fade and rise in, once, from their
+   starting style. Transitions rather than keyframes, so nothing replays on a re-render;
+   never inside the trace's <details>, which would replay on every open. */
+.message-enter,
+.live-steps-enter li,
+.banner {
+  transition:
+    opacity var(--duration-enter) var(--ease-out),
+    transform var(--duration-enter) var(--ease-out);
+}
+
+@starting-style {
+  .message-enter,
+  .live-steps-enter li,
+  .banner {
+    opacity: 0;
+    transform: translateY(var(--enter-distance));
+  }
+}
+
 /* Reduced motion: no movement at all; what is left is a short fade. */
 @media (prefers-reduced-motion: reduce) {
   :root {
