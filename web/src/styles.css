@@ -391,6 +391,11 @@ input:disabled {
     color: var(--color-ink);
   }
 
+  .ticket-card:hover:not([aria-current="true"]) {
+    border-color: transparent;
+    background-color: var(--color-sunken);
+  }
+
   .tile:hover:not([aria-disabled="true"]) {
     border-color: var(--color-border);
     box-shadow: var(--shadow-tile-hover);
@@ -1758,189 +1763,288 @@ input:disabled {
   }
 }
 
-/* Console: usage on top, then the ticket list and the open ticket side by side. */
+/* Console: the ticket cards in a pane on the left, the open ticket as a reading column. */
 
-.usage-panel {
-  margin-bottom: var(--space-8);
+.view-console {
+  margin: 0 calc(var(--space-6) * -1);
 }
 
-.usage-table {
-  width: 100%;
-  max-width: var(--table-max);
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-table th,
-.usage-table td {
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-rule);
-  text-align: right;
-}
-
-.usage-table td {
-  font-family: var(--font-mono);
-}
-
-.usage-table th:first-child {
-  padding-left: 0;
-  font-weight: var(--weight-regular);
-  text-align: left;
-}
-
-.usage-table th:last-child,
-.usage-table td:last-child {
-  padding-right: 0;
-}
-
-.usage-table thead th {
-  color: var(--color-ink-muted);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  vertical-align: bottom;
-}
-
-.usage-limit {
-  margin: var(--space-4) 0 var(--space-2);
-}
-
-.usage-paused {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background-color: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-
-.console-layout {
+.console {
   display: grid;
-  grid-template-columns: var(--pane) minmax(0, 1fr);
-  gap: var(--space-6);
-  align-items: start;
+  flex: 1;
+  grid-template-columns: var(--ticket-list) minmax(0, 1fr);
 }
 
 .ticket-list {
-  padding: var(--space-4);
+  position: sticky;
+  top: var(--top-bar-height);
+  align-self: start;
+  max-height: calc(100dvh - var(--top-bar-height));
+  min-height: calc(100dvh - var(--top-bar-height));
+  padding: var(--space-4) var(--space-3);
+  overflow-y: auto;
+  border-right: 1px solid var(--color-rule);
 }
 
-/* Tickets are full-width rows between hairlines; the open one has the coral bar. */
+.ticket-list > .status {
+  margin: var(--space-2) var(--space-2-5);
+}
+
+.ticket-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-2-5) var(--space-2-5);
+}
+
+.ticket-list-title {
+  font-size: var(--text-sm);
+  letter-spacing: 0;
+}
+
+.ticket-count {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .ticket-items {
   display: flex;
   flex-direction: column;
+  gap: var(--space-0-5);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.ticket-items li + li {
-  border-top: 1px solid var(--color-rule);
-}
-
-.ticket-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+/* A ticket card: a person glyph, the customer and age, a preview line and the reason.
+   The open one is raised onto a white card. */
+.ticket-card {
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr) auto;
+  gap: var(--space-0-5) var(--space-3);
+  align-items: center;
   width: 100%;
   padding: var(--space-3);
-  border: 0;
-  border-radius: 0;
+  border-color: transparent;
+  border-radius: var(--radius-md);
   background-color: transparent;
   font-weight: var(--weight-regular);
   text-align: left;
+  white-space: normal;
 }
 
-.ticket-item[aria-current="true"] {
+.ticket-card[aria-current="true"] {
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+}
+
+.ticket-avatar {
+  display: grid;
+  grid-row: span 3;
+  align-self: start;
+  place-items: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-pill);
   background-color: var(--color-sunken);
-  box-shadow: inset 3px 0 0 var(--color-accent);
+  color: var(--color-ink-muted);
 }
 
-.ticket-item-head {
+.ticket-customer {
+  color: var(--color-ink);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.ticket-age {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.ticket-preview,
+.ticket-reason {
+  grid-column: 2 / 4;
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.ticket-preview {
+  color: var(--color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-status-open {
+  color: var(--color-warning);
+  font-weight: var(--weight-medium);
+}
+
+.ticket-reason {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-ink-secondary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.console-reading {
+  min-width: 0;
+  padding: var(--space-10) var(--space-6) var(--space-16);
+}
+
+.console-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 50vh;
+}
+
+.console-placeholder .status-empty {
+  font-size: var(--text-md);
+}
+
+.ticket-detail {
+  max-width: var(--reading);
+  margin: 0 auto;
+}
+
+.ticket-heading {
+  width: fit-content;
+  max-width: 100%;
+  font-size: var(--text-xl);
+  letter-spacing: var(--tracking-display);
+}
+
+.ticket-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-}
-
-.ticket-number {
-  font-family: var(--font-mono);
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-muted);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-semibold);
-}
-
-.ticket-reason {
-  line-height: var(--leading-snug);
-  overflow-wrap: anywhere;
-}
-
-.ticket-detail h2 {
-  width: fit-content;
-  max-width: 100%;
-}
-
-.ticket-detail h2:focus {
-  outline: none;
-}
-
-.ticket-detail h2:focus-visible {
-  outline: var(--ring-width) solid var(--color-focus);
-  outline-offset: var(--ring-offset);
-}
-
-.ticket-detail section {
-  margin-top: var(--space-8);
 }
 
 .ticket-reason-line {
-  margin: 0 0 var(--space-1);
+  margin: var(--space-3) 0 0;
+  color: var(--color-ink-secondary);
+  font-size: var(--text-lg);
+  line-height: var(--leading-snug);
 }
 
-.handoff-facts {
-  gap: var(--space-2) var(--space-6);
-  font-size: var(--text-md);
+.ticket-detail > .status {
+  margin-top: var(--space-6);
 }
 
-.handoff-facts dt {
-  font-size: var(--text-sm);
+.handoff {
+  margin-top: var(--space-6);
 }
 
-.handoff-list {
+.handoff-why {
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.handoff-why-label {
+  margin-bottom: var(--space-1-5);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+}
+
+.handoff-why p {
   margin: 0;
-  padding-left: var(--space-6);
+  line-height: var(--leading-body);
 }
 
-.handoff-list li + li {
-  margin-top: var(--space-1);
+.fact-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-5) 0 0;
 }
 
-.handoff-reason {
-  display: block;
+.fact-card {
+  min-width: 0;
+  padding: var(--space-3-5) var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background-color: var(--color-surface);
+}
+
+.fact-card-wide {
+  grid-column: 1 / -1;
+}
+
+.fact-card dt {
   color: var(--color-ink-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
-/* The transcript snapshot: compact entries, coloured by sender as in the chat. */
+.fact-card dd {
+  margin: var(--space-1) 0 0;
+  line-height: var(--leading-snug);
+}
+
+.fact-value {
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.handoff-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+  margin-top: var(--space-6);
+}
+
+.handoff-lists .small-heading {
+  margin-bottom: var(--space-3);
+}
+
+.timeline-compact {
+  margin-top: 0;
+}
+
+.timeline-compact .timeline-item {
+  padding-bottom: var(--space-4);
+}
+
+[data-outcome="unknown"] > .timeline-dot {
+  border-color: var(--color-rule);
+}
+
+[data-outcome="unknown"] > .timeline-dot::after {
+  background-color: var(--color-decor);
+}
+
+.ticket-transcript,
+.ticket-replies {
+  margin-top: var(--space-8);
+}
+
+/* The snapshot reads like the chat: the customer in a bubble, Harbor in plain text, and
+   tool steps as small code blocks. */
 .transcript-entries {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .transcript-entries + .transcript-entries {
-  margin-top: var(--space-2);
-}
-
-.transcript-entry {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface);
+  margin-top: var(--space-3);
 }
 
 .transcript-entry p {
@@ -1949,29 +2053,47 @@ input:disabled {
 
 .transcript-entry > .message-label {
   margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.transcript-entry .message-text {
+  font-size: var(--text-ui);
 }
 
 .transcript-user {
-  border-color: transparent;
-  background-color: var(--color-sunken);
+  align-self: flex-end;
+  max-width: 85%;
+  padding: var(--space-2-5) var(--space-4);
+  border-radius: var(--radius-bubble);
+  background-color: var(--color-bubble-bg);
 }
 
-.transcript-human {
-  border-color: transparent;
-  border-left: 3px solid var(--color-success);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background-color: var(--color-success-bg);
-}
-
-.transcript-human .message-label {
-  color: var(--color-success);
-}
-
-.transcript-tool,
+.transcript-assistant,
+.transcript-human,
 .transcript-note {
-  border-color: transparent;
-  background-color: var(--color-sunken);
-  font-size: var(--text-sm);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-rule);
+}
+
+.transcript-human,
+.transcript-note {
+  border-left-color: var(--color-warning-border);
+}
+
+.transcript-tool {
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background-color: var(--color-code-bg);
+}
+
+.transcript-tool pre {
+  margin-top: var(--space-1);
+  color: var(--color-ink);
+}
+
+.transcript-tool .message-label code {
+  color: var(--color-ink-secondary);
 }
 
 .transcript-handoff,
@@ -1981,55 +2103,102 @@ input:disabled {
   font-style: italic;
 }
 
-.transcript-handoff {
-  border-style: dashed;
-  background-color: transparent;
-}
-
-.transcript-omitted {
-  padding: var(--space-1) var(--space-3);
-}
-
 .reply-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin-top: var(--space-8);
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--color-rule);
 }
 
-.reply-form label {
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
+.reply-form .composer-row {
+  flex-wrap: wrap;
 }
 
-.reply-form textarea {
+.reply-form .composer-row button {
+  min-height: var(--control-height);
+}
+
+/* Usage in the side panel: a compact table and the limit line. */
+.usage-table {
   width: 100%;
-  resize: vertical;
+  margin-top: var(--space-4);
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
-.reply-form .toolbar {
-  margin: var(--space-2) 0 0;
+.usage-table th,
+.usage-table td {
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--color-rule);
+  text-align: right;
+  vertical-align: top;
 }
 
-.ticket-detail > .status-ok {
-  margin-top: var(--space-8);
+.usage-table th:first-child {
+  padding-left: 0;
+  color: var(--color-ink-secondary);
+  font-weight: var(--weight-regular);
+  text-align: left;
+}
+
+.usage-table thead th {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  vertical-align: bottom;
+}
+
+.usage-limit {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.usage-paused {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.usage .hint {
+  font-size: var(--text-xs);
+}
+
+@media (max-width: 1099px) {
+  .ticket-list {
+    top: 0;
+    max-height: 100dvh;
+    min-height: 100dvh;
+  }
 }
 
 @media (max-width: 700px) {
-  .console-layout {
+  .view-console {
+    margin: 0 calc(var(--space-4) * -1);
+  }
+
+  .console {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Long labels such as "Why the agent stopped" go above their values. */
-  .handoff-facts {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+  .ticket-list {
+    position: static;
+    max-height: none;
+    min-height: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-rule);
   }
 
-  .handoff-facts dd {
-    margin-bottom: var(--space-2);
+  .console-reading {
+    padding: var(--space-6) var(--space-4) var(--space-12);
+  }
+
+  .console-placeholder {
+    min-height: 0;
+  }
+
+  .fact-cards,
+  .handoff-lists {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2253,8 +2422,8 @@ input:disabled {
     border: var(--ring-width) solid Highlight;
   }
 
-  .ticket-item[aria-current="true"] {
-    border-left: var(--ring-width) solid Highlight;
+  .ticket-card[aria-current="true"] {
+    border: var(--ring-width) solid Highlight;
   }
 
   .side-panel {

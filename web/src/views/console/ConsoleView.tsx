@@ -16,9 +16,10 @@ interface ConsoleViewProps {
   panel: SidePanelControl;
 }
 
-/** Where a staff member answers escalated tickets and sees the demo's usage. It reads and
- * writes them through the agent's console and admin routes, which need a staff session; the
- * store answers only the agent. */
+/** Where a staff member answers escalated tickets and sees the demo's usage: the ticket
+ * cards on the left, the open ticket as a reading column, usage in the side panel. It reads
+ * and writes them through the agent's console and admin routes, which need a staff
+ * session; the store answers only the agent. */
 export function ConsoleView({ focusHeading, panel }: ConsoleViewProps) {
   const usage = useUsage();
   const tickets = usePolling(() => agentApi.listTickets(), TICKET_LIST_POLL_MS);
@@ -30,13 +31,19 @@ export function ConsoleView({ focusHeading, panel }: ConsoleViewProps) {
       <ViewHeading focusOnMount={focusHeading} visuallyHidden>
         Console
       </ViewHeading>
-      <div className="console-layout">
+      <div className="console">
         <TicketList tickets={tickets} selectedId={selectedId} onSelect={setSelectedId} />
-        {selectedId !== null ? (
-          <TicketDetail key={selectedId} ticketId={selectedId} onChanged={tickets.refresh} />
-        ) : (
-          hasTickets && <Empty>Pick a ticket to read the agent's summary and reply.</Empty>
-        )}
+        <div className="console-reading">
+          {selectedId !== null ? (
+            <TicketDetail key={selectedId} ticketId={selectedId} onChanged={tickets.refresh} />
+          ) : (
+            hasTickets && (
+              <div className="console-placeholder">
+                <Empty>Pick a ticket to read the agent's summary and reply.</Empty>
+              </div>
+            )
+          )}
+        </div>
       </div>
       {panel.content?.kind === "usage" && (
         <SidePanel title="Usage" open={panel.open} contentKey="usage" onClose={panel.close}>
