@@ -132,6 +132,8 @@
   --chevron-size: 0.375rem;
   --mark-size: 1.5rem;
   --avatar-size: 1.875rem;
+  --avatar-tile: 2.25rem;
+  --tile-height: 4.25rem;
   --pip-size: 6px;
   --dot-size: 1.5rem;
   --dot-core: 0.5rem;
@@ -389,6 +391,19 @@ input:disabled {
     color: var(--color-ink);
   }
 
+  .tile:hover:not([aria-disabled="true"]) {
+    border-color: var(--color-border);
+    box-shadow: var(--shadow-tile-hover);
+  }
+
+  .tile:hover:not([aria-disabled="true"]) .tile-end .icon {
+    stroke: var(--color-ink-muted);
+  }
+
+  .sign-in-details > summary:hover {
+    color: var(--color-ink);
+  }
+
   .chip:hover:not(:disabled) {
     border-color: var(--color-border-strong);
     color: var(--color-ink);
@@ -576,11 +591,8 @@ input:disabled {
   margin-right: var(--space-1);
   color: var(--color-ink-muted);
   font-size: var(--text-sm);
-  white-space: nowrap;
-}
-
-.number {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .service-status {
@@ -843,56 +855,171 @@ input:disabled {
   }
 }
 
-/* Sign-in pages: the brand and tagline over a hairline, then the form and the demo
-   accounts side by side. */
+/* Sign-in: one centred column on a faint green glow, the mark over a heading and one
+   line, then a large tile per demo account and the email form in a disclosure. */
+
+.main:has(> .sign-in) {
+  background: var(--gradient-glow);
+}
 
 .sign-in {
-  max-width: var(--sign-in-max);
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-16) 0;
+}
+
+.sign-in-box {
+  width: 100%;
+  max-width: var(--sign-in-width);
+  text-align: center;
+}
+
+.sign-in-mark {
+  --mark-size: 3rem;
+
+  margin: 0 auto var(--space-6);
+  border-radius: var(--radius-tile);
+  box-shadow: var(--shadow-mark);
+}
+
+.sign-in .view-heading {
   margin: 0 auto;
 }
 
-.sign-in-brand {
-  --mark-size: 3.5rem;
+.sign-in-lead {
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-muted);
+  line-height: var(--leading-snug);
+  text-wrap: pretty;
+}
 
+.sign-in-box > .status-warn {
+  margin: var(--space-5) 0 0;
+  text-align: left;
+}
+
+.tiles {
+  display: grid;
+  gap: var(--space-2-5);
+  margin: var(--space-7) 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+/* A demo tile: initials, who it is, and an arrow that turns into the busy state. */
+.tile {
+  display: grid;
+  grid-template-columns: var(--avatar-tile) minmax(0, 1fr) auto;
+  gap: 0 var(--space-3-5);
+  align-items: center;
+  width: 100%;
+  min-height: var(--tile-height);
+  padding: var(--space-3-5) var(--space-4);
+  border-color: var(--color-rule);
+  border-radius: var(--radius-lg);
+  font-weight: var(--weight-regular);
+  text-align: left;
+  white-space: normal;
+  box-shadow: var(--shadow-tile);
+}
+
+.tile .avatar {
+  --avatar-size: var(--avatar-tile);
+}
+
+.tile-text {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-4);
-  margin: var(--space-4) 0 var(--space-8);
-  padding-bottom: var(--space-8);
-  border-bottom: 1px solid var(--color-rule);
+  gap: var(--space-0-5);
+  min-width: 0;
 }
 
-.tagline {
-  max-width: var(--tagline-measure);
-  margin: 0;
+.tile-name {
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-regular);
-  letter-spacing: var(--tracking-display);
-  line-height: var(--leading-tight);
-  text-wrap: balance;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
 }
 
-.sign-in > .status-warn {
-  margin: 0 0 var(--space-6);
+.tile-description {
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
 }
 
-.sign-in-layout {
-  display: grid;
-  grid-template-columns: minmax(0, var(--sign-in-form)) minmax(0, 1fr);
-  gap: var(--space-8);
-  align-items: start;
+.tile-end {
+  display: flex;
+  align-items: center;
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+}
+
+.tile-end .icon {
+  stroke: var(--color-decor);
+}
+
+.tile[aria-busy="true"] {
+  border-color: var(--color-accent);
+}
+
+.tile[aria-disabled="true"]:not([aria-busy="true"]) {
+  box-shadow: none;
+}
+
+.tile[aria-disabled="true"]:not([aria-busy="true"]) .tile-text,
+.tile[aria-disabled="true"]:not([aria-busy="true"]) .avatar {
+  opacity: 0.6;
+}
+
+.sign-in-note {
+  margin: var(--space-3) 0 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+.sign-in-details {
+  margin-top: var(--space-6);
+}
+
+.sign-in-details > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+  text-decoration-line: underline;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 3px;
+  transition: color var(--duration-hover) var(--ease-hover);
+}
+
+.sign-in-details > summary::-webkit-details-marker {
+  display: none;
 }
 
 .sign-in-form {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
+  margin-top: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  text-align: left;
+  box-shadow: var(--shadow-tile);
 }
 
 .sign-in-form label {
+  color: var(--color-ink-secondary);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
 }
@@ -902,78 +1029,23 @@ input:disabled {
   margin-bottom: var(--space-2);
 }
 
+.sign-in-form .status-error {
+  margin: 0 0 var(--space-2);
+}
+
 .sign-in-form button[type="submit"] {
   width: 100%;
-  margin-top: var(--space-2);
-}
-
-.demo-accounts > .hint {
-  margin-bottom: var(--space-2);
-}
-
-/* A hairline list rather than boxed cards. */
-.demo-account-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
-  gap: 0 var(--space-6);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.demo-account {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: var(--space-4) 0;
-  border-top: 1px solid var(--color-rule);
-}
-
-/* Labels above values, so a whole email fits on one line in a narrow column. */
-.demo-account .facts {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  align-self: stretch;
-}
-
-.demo-account .facts dd {
-  margin-bottom: var(--space-2);
-}
-
-.demo-account code {
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background-color: var(--color-sunken);
-  color: var(--color-ink);
-}
-
-.demo-account-name {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-  line-height: var(--leading-snug);
-}
-
-.demo-account .hint {
-  margin: 0 0 var(--space-3);
+  margin-top: var(--space-1);
 }
 
 @media (max-width: 700px) {
-  .sign-in-brand {
-    --mark-size: 2.75rem;
-
-    margin: 0 0 var(--space-6);
-    padding-bottom: var(--space-6);
+  .sign-in {
+    justify-content: flex-start;
+    padding: var(--space-10) 0 var(--space-12);
   }
 
-  .tagline {
+  .sign-in .view-heading {
     font-size: var(--text-xl);
-  }
-
-  .sign-in-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-6);
   }
 }
 

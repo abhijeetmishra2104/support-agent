@@ -23,9 +23,7 @@ export function ChatActions({ session, panel }: ChatActionsProps) {
   return (
     <>
       {conversation !== null && (
-        <span className="conversation-number">
-          Conversation <span className="number">#{conversation.id}</span>
-        </span>
+        <span className="conversation-number">Conversation #{conversation.id}</span>
       )}
       {conversation !== null && !ended && (
         <button
