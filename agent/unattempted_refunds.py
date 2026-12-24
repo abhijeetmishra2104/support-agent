@@ -109,10 +109,10 @@ def _candidates(
     for order_id in (found for sentence in requests for found in named_order_ids(sentence)):
         if order_id not in in_requests:
             in_requests.append(order_id)
-    return in_requests or _looked_up(turn_items) or named_order_ids(user_text)
+    return in_requests or looked_up_orders(turn_items) or named_order_ids(user_text)
 
 
-def _looked_up(turn_items: Sequence[Mapping[str, Any]]) -> list[int]:
+def looked_up_orders(turn_items: Sequence[Mapping[str, Any]]) -> list[int]:
     """The distinct orders this turn's get_order calls asked for, in order. Only a plain
     int the store could hold counts: anything else is not an order the store would find."""
     found: list[int] = []
