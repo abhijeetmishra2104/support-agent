@@ -184,7 +184,7 @@ function HandoffFacts({ handoff }: { handoff: Record<string, unknown> }) {
                       {decisionWords(attempt.decision) !== null && <> · {decisionWords(attempt.decision)}</>}
                     </p>
                     {attempt.reason !== null && <p className="timeline-reason">{attempt.reason}</p>}
-                    {attempt.decision !== null && (
+                    {attempt.decision !== null && decisionWords(attempt.decision) !== null && (
                       <p className="timeline-tool">
                         <code>{attempt.decision}</code>
                       </p>
