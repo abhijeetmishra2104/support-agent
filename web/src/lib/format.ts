@@ -43,3 +43,23 @@ export function formatUsd(dollars: number): string {
 export function formatPercent(fraction: number): string {
   return `${Math.round(fraction * 100)}%`;
 }
+
+/** "Uma Patel" -> "UP", "Store staff" -> "SS", "Cher" -> "C": the first letter of the
+ * first and last words, for an avatar. Whole characters, so an emoji or an accented letter
+ * is never cut in half; "?" when the name has no letters to take. */
+export function initials(name: string): string {
+  const words = name.trim().split(/\s+/).filter((word) => word !== "");
+  const first = words[0];
+  if (first === undefined) {
+    return "?";
+  }
+  const last = words.length > 1 ? words[words.length - 1] : undefined;
+  const letters = [first, last].flatMap((word) => (word === undefined ? [] : [Array.from(word)[0] ?? ""]));
+  const result = letters.join("").toUpperCase();
+  return result === "" ? "?" : result;
+}
+
+/** "refund_over_limit" -> "refund over limit": a stored code read as words. */
+export function codeWords(code: string): string {
+  return code.replace(/_/g, " ");
+}

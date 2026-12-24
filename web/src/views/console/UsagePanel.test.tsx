@@ -1,13 +1,17 @@
 // Console usage panel (AC6): every figure of GET /admin/usage for today and the last 7
 // days, the daily cost limit line, the refusal counters' note, a refresh every 60 seconds,
-// and loading, error and expired-session states. All responses are mocked.
+// and loading, error and expired-session states. All responses are mocked. Since feature
+// 21 the figures sit in the side panel, opened from "Usage" in the top bar; the Console
+// keeps polling them whether or not the panel is open.
 
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageSummary } from "../../api/types.ts";
 import {
   CUSTOMER_ACCOUNT,
   REFUSAL_COUNTS_NOTE,
+  SIGN_IN_HEADING,
   XSS,
   type FakeApi,
   createFakeApi,
@@ -16,6 +20,7 @@ import {
   findAlert,
   isBefore,
   jsonResponse,
+  openPanel,
   renderApp,
   selectView,
   usageSummary,
@@ -81,15 +86,20 @@ function usageCalls(): number {
   return api.callsTo("GET", "agent", USAGE).length;
 }
 
-async function findPanel(): Promise<HTMLElement> {
-  return screen.findByRole("region", { name: "Usage" });
+/** Opens the Usage side panel from the top bar. */
+async function findPanel(user: UserEvent): Promise<HTMLElement> {
+  return openPanel(user, "Usage");
 }
 
 /** The panel once its figures are on screen. */
-async function findLoadedPanel(): Promise<HTMLElement> {
-  const panel = await findPanel();
+async function findLoadedPanel(user: UserEvent): Promise<HTMLElement> {
+  const panel = await findPanel(user);
   await within(panel).findByRole("table");
   return panel;
+}
+
+function usageButton(): HTMLElement {
+  return within(screen.getByRole("banner")).getByRole("button", { name: "Usage" });
 }
 
 /** The today and last-7-days cells of the row headed `label`. */
@@ -107,21 +117,21 @@ describe("usage figures", () => {
     expect(USAGE_POLL_MS).toBe(60_000);
   });
 
-  it("shows a Usage panel above the ticket list", async () => {
-    renderApp("#/console");
-    const panel = await findPanel();
+  it("opens the Usage panel from Usage in the top bar", async () => {
+    const { user } = renderApp("#/console");
+    const button = await within(screen.getByRole("banner")).findByRole("button", { name: "Usage" });
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+    const panel = await findPanel(user);
     expect(within(panel).getByRole("heading", { name: "Usage" })).toBeTruthy();
-    const layout = document.querySelector(".console-layout");
-    if (layout === null) {
-      throw new Error("the ticket layout is missing");
-    }
-    expect(isBefore(panel, layout)).toBe(true);
+    expect(usageButton().getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => expect(screen.getByRole("main").textContent).toMatch(/no (open )?tickets/i));
   });
 
   it("heads the columns Today (UTC) and Last 7 days, in that order", async () => {
     serve(BUSY);
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     const today = within(panel).getByRole("columnheader", { name: "Today (UTC)" });
     const week = within(panel).getByRole("columnheader", { name: "Last 7 days" });
     expect(isBefore(today, week)).toBe(true);
@@ -129,8 +139,8 @@ describe("usage figures", () => {
 
   it.each(ROWS)("shows %s for both windows", async (label, today, week) => {
     serve(BUSY);
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(cellsOf(panel, label)).toEqual([today, week]);
   });
 
@@ -141,15 +151,15 @@ describe("usage figures", () => {
         last_7_days: usageWindow({ model_calls: 9, cost_usd: null }),
       }),
     );
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(cellsOf(panel, "Cost")).toEqual([UNKNOWN_COST, UNKNOWN_COST]);
     expect(panel.textContent).not.toMatch(/NaN|null|undefined/);
   });
 
   it("shows zero figures as zero", async () => {
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(cellsOf(panel, "Messages")).toEqual(["0", "0"]);
     expect(cellsOf(panel, "Cost")).toEqual(["$0.00", "$0.00"]);
   });
@@ -157,8 +167,8 @@ describe("usage figures", () => {
   it("says the refusal counters start again at a restart, and since when they count", async () => {
     const since = "2026-12-23T08:00:00Z";
     serve(usageSummary({ refusal_counts_since: since }));
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(panel.textContent).toContain(REFUSAL_COUNTS_NOTE);
     const time = panel.querySelector(`time[datetime="${since}"]`);
     expect(time).not.toBeNull();
@@ -169,8 +179,8 @@ describe("usage figures", () => {
 describe("the daily cost limit", () => {
   it("shows how much of the limit today has used", async () => {
     serve(usageSummary({ daily_limit: { limit_usd: 5, used_usd: 1.25, used_fraction: 0.25, paused: false } }));
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(panel.textContent).toContain("$1.25 of $5.00 used today (25%)");
     expect(panel.textContent).not.toContain(PAUSED);
     expect(panel.textContent).not.toContain(NO_LIMIT);
@@ -178,16 +188,16 @@ describe("the daily cost limit", () => {
 
   it("says the demo is paused once the limit is reached", async () => {
     serve(usageSummary({ daily_limit: { limit_usd: 5, used_usd: 5, used_fraction: 1, paused: true } }));
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(panel.textContent).toContain("$5.00 of $5.00 used today (100%)");
     expect(panel.textContent).toContain(PAUSED);
   });
 
   it("says when no limit is set", async () => {
     serve(usageSummary({ daily_limit: null }));
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(panel.textContent).toContain(NO_LIMIT);
     expect(panel.textContent).not.toContain("used today");
     expect(panel.textContent).not.toContain(PAUSED);
@@ -200,8 +210,8 @@ describe("the daily cost limit", () => {
         daily_limit: { limit_usd: 5, used_usd: null, used_fraction: null, paused: true },
       }),
     );
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     expect(panel.textContent).toContain(PAUSED);
     expect(panel.textContent).toContain(UNKNOWN_COST);
     expect(panel.textContent).not.toMatch(/NaN|null|undefined/);
@@ -228,6 +238,9 @@ describe("refreshing", () => {
     serve(BUSY);
     renderApp("#/console");
     await settle();
+    expect(usageCalls()).toBe(1);
+    // A plain click: user-event waits on timers, which are all fake here.
+    fireEvent.click(usageButton());
     expect(screen.getByRole("region", { name: "Usage" }).textContent).toContain("$0.0123");
     expect(usageCalls()).toBe(1);
 
@@ -243,6 +256,8 @@ describe("refreshing", () => {
     api.on("GET", "agent", USAGE, () => jsonResponse(body));
     renderApp("#/console");
     await settle();
+    // A plain click: user-event waits on timers, which are all fake here.
+    fireEvent.click(usageButton());
     const panel = screen.getByRole("region", { name: "Usage" });
     expect(cellsOf(panel, "Messages")[0]).toBe("17");
 
@@ -257,8 +272,8 @@ describe("loading and errors", () => {
   it("shows a loading state while the summary is on its way", async () => {
     const pending = deferred<Response>();
     api.on("GET", "agent", USAGE, () => pending.promise);
-    renderApp("#/console");
-    const panel = await findPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findPanel(user);
     await waitFor(() => expect(within(panel).queryByRole("status")).not.toBeNull());
     expect(within(panel).queryByRole("table")).toBeNull();
     pending.resolve(jsonResponse(BUSY));
@@ -271,7 +286,7 @@ describe("loading and errors", () => {
       fail ? errorResponse(503, "database_unavailable", "Usage figures are unavailable right now.") : jsonResponse(BUSY),
     );
     const { user } = renderApp("#/console");
-    const panel = await findPanel();
+    const panel = await findPanel(user);
     const alert = await findAlert(panel, /Usage figures are unavailable right now/);
 
     fail = false;
@@ -283,15 +298,15 @@ describe("loading and errors", () => {
 
   it("keeps the ticket list working when the summary fails", async () => {
     api.error("GET", "agent", USAGE, 500, "internal_error", "Something went wrong.");
-    renderApp("#/console");
-    await findAlert(await findPanel(), /Something went wrong/);
+    const { user } = renderApp("#/console");
+    await findAlert(await findPanel(user), /Something went wrong/);
     await waitFor(() => expect(screen.getByRole("main").textContent).toMatch(/no (open )?tickets/i));
   });
 
   it("returns to the staff sign-in when the summary is refused, and leaves the customer signed in", async () => {
     api.error("GET", "agent", USAGE, 401, "not_signed_in", "Please sign in.");
     const { user } = renderApp("#/console");
-    await screen.findByRole("heading", { level: 1, name: "Staff sign-in" });
+    await screen.findByRole("heading", { level: 1, name: SIGN_IN_HEADING.staff });
     expect(screen.getByRole("main").textContent).toMatch(/expired/i);
     expect(api.callsTo("POST", "agent", "/auth/logout")).toHaveLength(0);
 
@@ -299,10 +314,27 @@ describe("loading and errors", () => {
     expect(within(screen.getByRole("banner")).getByText(CUSTOMER_ACCOUNT.name)).toBeTruthy();
   });
 
+  it("keeps polling while the panel is closed", async () => {
+    vi.useFakeTimers();
+    serve(BUSY);
+    renderApp("#/console");
+    for (let round = 0; round < 20; round += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+    expect(usageCalls()).toBe(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(USAGE_POLL_MS);
+    });
+    expect(usageCalls()).toBe(2);
+  });
+
   it("is never asked for without a staff session", async () => {
     api = createFakeApi({ signedIn: { staff: null } });
     renderApp("#/console");
-    await screen.findByRole("heading", { level: 1, name: "Staff sign-in" });
+    await screen.findByRole("heading", { level: 1, name: SIGN_IN_HEADING.staff });
     expect(usageCalls()).toBe(0);
   });
 });
@@ -310,8 +342,8 @@ describe("loading and errors", () => {
 describe("text from the response", () => {
   it("is shown as text, never as markup", async () => {
     serve(usageSummary({ refusal_counts_note: XSS }));
-    renderApp("#/console");
-    const panel = await findLoadedPanel();
+    const { user } = renderApp("#/console");
+    const panel = await findLoadedPanel(user);
     await waitFor(() => expect(panel.textContent).toContain(XSS));
     expect(panel.querySelector("script, img, b")).toBeNull();
   });

@@ -18,6 +18,8 @@ import {
   jsonResponse,
   memory,
   memoryList,
+  openSteps,
+  pillFor,
   renderApp,
   sendMessage,
   signIn,
@@ -138,7 +140,53 @@ describe("chat text is plain text", () => {
       replyStream("ok", sseEvent("memories", { source: "search", memories: [turnMemory(1, XSS)] })),
     );
     await screen.findByText("ok");
+    // The notes a turn used live only in its steps panel, which is closed until its pill is pressed.
+    await findTrace();
     await expectShownAsText();
+  });
+
+  it("keeps hostile step text out of the pill and shows it only as text in the steps panel", async () => {
+    const reply = "Done, see the steps.";
+    const args = JSON.stringify({ order_id: 1002, note: XSS });
+    const output = JSON.stringify({ data: { note: XSS }, ok: true });
+    const denied = JSON.stringify({ decision: "Denied", error: "refund_window_closed", message: XSS, ok: false });
+    api.on("POST", "agent", MESSAGES, () =>
+      sseResponse(replyStream(reply, sseEvent("memories", { source: "search", memories: [turnMemory(1, XSS)] }))),
+    );
+    api.json(
+      "GET",
+      "agent",
+      TRANSCRIPT,
+      transcript([
+        userEntry("hello"),
+        toolCallEntry("c1", "get_order", args),
+        toolResultEntry("c1", "get_order", output),
+        toolCallEntry("c2", "create_refund", '{"order_id":1002,"amount_cents":100}'),
+        toolResultEntry("c2", "create_refund", denied),
+        toolCallEntry("c3", XSS, "{}"),
+        toolResultEntry("c3", XSS, '{"data": {}, "ok": true}'),
+        assistantEntry(reply),
+      ]),
+    );
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, "hello");
+
+    const pill = await waitFor(() => {
+      const found = pillFor(reply);
+      expect(found.textContent).toContain("an unknown tool");
+      return found;
+    });
+    expect(pill.textContent).toContain("Looked up order 1002 · tried a refund (refused) · an unknown tool");
+    for (const fragment of ["<", ">", "script", "alert", "onerror"]) {
+      expect(pill.textContent, fragment).not.toContain(fragment);
+      expect(pill.getAttribute("aria-label") ?? "", fragment).not.toContain(fragment);
+    }
+
+    const panel = await openSteps(user, reply);
+    // The get_order arguments and output, the refusal's reason, the tool's name and the note.
+    await waitFor(() => expect(panel.textContent.split(XSS).length - 1).toBeGreaterThanOrEqual(5));
+    expectNoInjectedElements();
   });
 
   it("never turns a URL into a link", async () => {

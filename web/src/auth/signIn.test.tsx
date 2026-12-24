@@ -1,21 +1,27 @@
 // Sign-in, sign-out and session expiry: the customer page gates Chat and Memory, the staff
 // page gates the Console, and an expired session brings back sign-in without losing the
-// message being written.
+// message being written. Feature 21: each demo account is a tile that signs in with one
+// press through the same sign-in call, and the email-and-password form sits in a
+// disclosure that opens by itself when a sign-in fails or the session expired.
 
 import { screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEMO_CUSTOMERS, DEMO_STAFF } from "../views/signin/demoAccounts.ts";
+import { DEMO_CUSTOMERS, DEMO_STAFF, type DemoAccount } from "../views/signin/demoAccounts.ts";
 import {
   CONVERSATION_ID,
   CUSTOMER_ACCOUNT,
   CUSTOMER_ID,
+  EMAIL_FORM_SUMMARY,
   INVALID_CREDENTIALS,
   OTHER_CUSTOMER_ACCOUNT,
+  SIGN_IN_HEADING,
   STAFF_ACCOUNT,
   type FakeApi,
   composer,
   createFakeApi,
+  deferred,
   findAlert,
+  findEmailFormDisclosure,
   jsonResponse,
   mainRegion,
   memory,
@@ -39,8 +45,44 @@ function banner(): HTMLElement {
   return screen.getByRole("banner");
 }
 
-async function findSignInHeading(name: "Sign in" | "Staff sign-in"): Promise<HTMLElement> {
-  return screen.findByRole("heading", { level: 1, name });
+async function findSignInHeading(role: keyof typeof SIGN_IN_HEADING): Promise<HTMLElement> {
+  return screen.findByRole("heading", { level: 1, name: SIGN_IN_HEADING[role] });
+}
+
+const CUSTOMER_LEAD =
+  "Ask about an order, a refund or your address, and Harbor brings in a person when it needs one.";
+const STAFF_LEAD = "Read what Harbor handed over, then reply to the customer or close the ticket.";
+
+function tile(account: Pick<DemoAccount, "name">): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("button", { name: `Continue as ${account.name}` });
+}
+
+function isUnavailable(element: HTMLElement): boolean {
+  return (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true";
+}
+
+/** The description a tile points at through aria-describedby. */
+function descriptionOf(element: HTMLElement): string {
+  const ids = (element.getAttribute("aria-describedby") ?? "").split(/\s+/).filter((id) => id !== "");
+  return ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ").trim();
+}
+
+/** The form's own submit button, whether or not its disclosure is open. */
+function submitButton(): HTMLButtonElement {
+  return screen.getByRole<HTMLButtonElement>("button", { name: /^sign in$/i, hidden: true });
+}
+
+function first<T>(list: readonly T[]): T {
+  const item = list[0];
+  if (item === undefined) {
+    throw new Error("empty list");
+  }
+  return item;
+}
+
+/** Lets the fake agent API sign `account` in, as the seed does for the demo accounts. */
+function acceptDemoAccount(api: FakeApi, account: DemoAccount, id: number): void {
+  api.accounts.push({ role: account.role, id, name: account.name, email: account.email, password: account.password });
 }
 
 describe("the customer sign-in page", () => {
@@ -50,43 +92,60 @@ describe("the customer sign-in page", () => {
 
   it.each(["#/chat", "#/memory"])("is shown on %s without a customer session", async (hash) => {
     renderApp(hash);
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     expect(screen.getByLabelText<HTMLInputElement>(/^email/i).type).toBe("email");
     expect(screen.getByLabelText<HTMLInputElement>(/^password/i).type).toBe("password");
     expect(api.callsTo("POST", "agent", "/conversations")).toHaveLength(0);
     expect(api.calls.some((call) => call.path.startsWith("/customers/"))).toBe(false);
   });
 
-  it("lists every demo customer with the email and password to use", async () => {
+  it("offers a tile for every demo customer, saying who it is, with no email or password shown", async () => {
     renderApp("#/chat");
-    await findSignInHeading("Sign in");
-    const text = mainRegion().textContent;
+    await findSignInHeading("customer");
     expect(DEMO_CUSTOMERS).toHaveLength(4);
     for (const account of DEMO_CUSTOMERS) {
-      expect(text).toContain(account.name);
-      expect(text).toContain(account.email);
-      expect(text).toContain(account.password);
+      const button = tile(account);
+      expect(button.textContent).toContain(account.name);
+      expect(account.description.trim()).not.toBe("");
+      expect(descriptionOf(button)).toBe(account.description);
     }
-    expect(text).toContain("uma.patel.1@example.com");
-    expect(text).toContain("demo-customer-pass");
+    const text = document.body.textContent;
+    for (const account of DEMO_CUSTOMERS) {
+      expect(text).not.toContain(account.email);
+      expect(text).not.toContain(account.password);
+    }
+    expect(text).not.toContain("uma.patel.1@example.com");
+    expect(text).not.toContain("demo-customer-pass");
+    expect(screen.queryByRole("button", { name: /continue as store staff/i })).toBeNull();
   });
 
-  it("fills in the form from a demo account without signing in", async () => {
-    const { user } = renderApp("#/chat");
-    await findSignInHeading("Sign in");
-    const [first] = DEMO_CUSTOMERS;
-    if (first === undefined) {
-      throw new Error("no demo customers");
-    }
-    await user.click(screen.getByRole("button", { name: `Use ${first.name}` }));
-    expect(screen.getByLabelText<HTMLInputElement>(/^email/i).value).toBe(first.email);
-    expect(screen.getByLabelText<HTMLInputElement>(/^password/i).value).toBe(first.password);
-    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(0);
+  it("says the demo accounts are public and hold made-up data", async () => {
+    renderApp("#/chat");
+    await findSignInHeading("customer");
+    expect(mainRegion().textContent).toMatch(/public demo accounts/i);
+    expect(mainRegion().textContent).toMatch(/made-up data/i);
+  });
+
+  it("shows the Harbor mark, the heading and one lead line", async () => {
+    renderApp("#/chat");
+    await findSignInHeading("customer");
+    expect(within(mainRegion()).getAllByRole("img", { name: "Harbor" })).toHaveLength(1);
+    expect(within(mainRegion()).getByText(CUSTOMER_LEAD)).toBeTruthy();
+  });
+
+  it("keeps the email-and-password form in a closed disclosure", async () => {
+    renderApp("#/chat");
+    await findSignInHeading("customer");
+    const details = await findEmailFormDisclosure();
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent.trim()).toBe(EMAIL_FORM_SUMMARY);
+    expect(details.contains(screen.getByLabelText(/^password/i))).toBe(true);
+    expect(details.contains(submitButton())).toBe(true);
   });
 
   it("signs in and shows the chat with the customer's name in the top bar", async () => {
     const { user } = renderApp("#/chat");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     await signIn(user, CUSTOMER_ACCOUNT);
 
     expect(await screen.findByRole("heading", { level: 1, name: "Chat" })).toBeTruthy();
@@ -102,18 +161,18 @@ describe("the customer sign-in page", () => {
 
   it("shows the server's message for a wrong email or password and stays on sign-in", async () => {
     const { user } = renderApp("#/chat");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     await signIn(user, { email: CUSTOMER_ACCOUNT.email, password: "not-the-password" });
 
     await findAlert(mainRegion(), new RegExp(INVALID_CREDENTIALS.message));
-    expect(screen.getByRole("heading", { level: 1, name: "Sign in" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: SIGN_IN_HEADING.customer })).toBeTruthy();
     expect(within(banner()).queryByRole("button", { name: /sign out/i })).toBeNull();
   });
 
   it("never shows the password it was given in an error", async () => {
     api.error("POST", "agent", "/auth/login", 429, "rate_limited", "Too many attempts. Try again in a minute.");
     const { user } = renderApp("#/chat");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     await signIn(user, { email: CUSTOMER_ACCOUNT.email, password: "secret-typed-password" });
     await findAlert(mainRegion(), /Too many attempts/);
     expect(document.body.textContent).not.toContain("secret-typed-password");
@@ -125,7 +184,7 @@ describe("the customer sign-in page", () => {
     await screen.findByRole("heading", { level: 1, name: "Chat" });
 
     await user.click(within(screen.getByRole("navigation", { name: /views/i })).getByRole("button", { name: "Console" }));
-    await findSignInHeading("Staff sign-in");
+    await findSignInHeading("staff");
     expect(api.calls.some((call) => call.path.startsWith("/console/"))).toBe(false);
   });
 
@@ -137,18 +196,142 @@ describe("the customer sign-in page", () => {
 
     api.down.agent = false;
     await user.click(within(mainRegion()).getByRole("button", { name: /try again/i }));
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
   });
 
   it("has no customer picker anywhere", async () => {
     const { user } = renderApp("#/chat");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     expect(screen.queryByRole("combobox")).toBeNull();
     await signIn(user, CUSTOMER_ACCOUNT);
     await screen.findByRole("heading", { level: 1, name: "Chat" });
     expect(screen.queryByRole("combobox")).toBeNull();
     await selectView(user, "Memory");
     expect(screen.queryByRole("combobox")).toBeNull();
+  });
+});
+
+describe("a demo tile", () => {
+  const UMA = first(DEMO_CUSTOMERS);
+  const NADIA = first(DEMO_CUSTOMERS.slice(1));
+  const STAFF_DEMO = first(DEMO_STAFF);
+
+  beforeEach(() => {
+    api = createFakeApi({ signedIn: { customer: null, staff: null } });
+  });
+
+  it("signs in with that account's email and password through the sign-in call", async () => {
+    acceptDemoAccount(api, UMA, 101);
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    await user.click(tile(UMA));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Chat" })).toBeTruthy();
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(1);
+    expect(api.callsTo("POST", "agent", "/auth/login")[0]?.body).toEqual({ email: UMA.email, password: UMA.password });
+    expect(api.callsTo("POST", "agent", "/auth/staff/login")).toHaveLength(0);
+    expect(within(banner()).getByText(UMA.name)).toBeTruthy();
+  });
+
+  it("signs in with the tile pressed, not the first one", async () => {
+    acceptDemoAccount(api, NADIA, 102);
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    await user.click(tile(NADIA));
+    await screen.findByRole("heading", { level: 1, name: "Chat" });
+    expect(api.callsTo("POST", "agent", "/auth/login")[0]?.body).toEqual({ email: NADIA.email, password: NADIA.password });
+  });
+
+  it("shows a busy tile, makes the other tiles and the form unavailable, and sends once", async () => {
+    const pending = deferred<Response>();
+    api.on("POST", "agent", "/auth/login", () => pending.promise);
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    const busy = tile(UMA);
+    await user.click(busy);
+
+    await waitFor(() => expect(busy.getAttribute("aria-busy")).toBe("true"));
+    expect(busy.textContent).toContain("Signing in…");
+    for (const account of DEMO_CUSTOMERS.slice(1)) {
+      expect(isUnavailable(tile(account)), account.name).toBe(true);
+    }
+    expect(isUnavailable(submitButton())).toBe(true);
+
+    await user.click(busy);
+    await user.click(tile(NADIA));
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(1);
+
+    api.signInAs({ role: "customer", id: 101, name: UMA.name, email: UMA.email, password: UMA.password });
+    pending.resolve(jsonResponse({ id: 101, name: UMA.name, role: "customer" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Chat" })).toBeTruthy();
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(1);
+  });
+
+  it("announces the busy tile to assistive technology", async () => {
+    const pending = deferred<Response>();
+    api.on("POST", "agent", "/auth/login", () => pending.promise);
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    const busy = tile(UMA);
+    await user.click(busy);
+    await waitFor(() => expect(busy.getAttribute("aria-busy")).toBe("true"));
+
+    // aria-busy alone is not read out: the tile's description or a polite live region
+    // must say it is signing in.
+    const politeRegions = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="status"], [aria-live="polite"]'),
+    ).filter((region) => region.getAttribute("aria-live") !== "off");
+    const announced =
+      descriptionOf(busy).includes("Signing in…") ||
+      politeRegions.some((region) => region.textContent.includes("Signing in…"));
+    expect(announced, "the busy state is not in the tile's description or a polite live region").toBe(true);
+    pending.resolve(jsonResponse({ code: "invalid_credentials", message: "x" }, 401));
+  });
+
+  it("on failure shows the server's message in the opened form and clears the busy state", async () => {
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    const details = await findEmailFormDisclosure();
+    expect(details.open).toBe(false);
+    await user.click(tile(UMA));
+
+    const alert = await findAlert(mainRegion(), new RegExp(INVALID_CREDENTIALS.message));
+    await waitFor(() => expect(details.open).toBe(true));
+    expect(details.contains(alert)).toBe(true);
+    expect(tile(UMA).getAttribute("aria-busy")).not.toBe("true");
+    for (const account of DEMO_CUSTOMERS) {
+      expect(isUnavailable(tile(account)), account.name).toBe(false);
+    }
+    expect(isUnavailable(submitButton())).toBe(false);
+    expect(document.body.textContent).not.toContain(UMA.password);
+    expect(screen.getByRole("heading", { level: 1, name: SIGN_IN_HEADING.customer })).toBeTruthy();
+    expect(within(banner()).queryByRole("button", { name: /sign out/i })).toBeNull();
+  });
+
+  it("can be pressed again after a failure", async () => {
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    await user.click(tile(UMA));
+    await findAlert(mainRegion(), new RegExp(INVALID_CREDENTIALS.message));
+
+    acceptDemoAccount(api, UMA, 101);
+    await user.click(tile(UMA));
+    expect(await screen.findByRole("heading", { level: 1, name: "Chat" })).toBeTruthy();
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(2);
+  });
+
+  it("signs staff in through the staff sign-in call", async () => {
+    acceptDemoAccount(api, STAFF_DEMO, 201);
+    const { user } = renderApp("#/console");
+    await findSignInHeading("staff");
+    await user.click(tile(STAFF_DEMO));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Console" })).toBeTruthy();
+    expect(api.callsTo("POST", "agent", "/auth/staff/login")[0]?.body).toEqual({
+      email: STAFF_DEMO.email,
+      password: STAFF_DEMO.password,
+    });
+    expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(0);
   });
 });
 
@@ -163,7 +346,7 @@ describe("signing out", () => {
     await signOut(user);
 
     expect(api.callsTo("POST", "agent", "/auth/logout")).toHaveLength(1);
-    expect(await findSignInHeading("Sign in")).toBeTruthy();
+    expect(await findSignInHeading("customer")).toBeTruthy();
     expect(mainRegion().textContent).not.toMatch(/expired/i);
     expect(within(banner()).queryByText(CUSTOMER_ACCOUNT.name)).toBeNull();
   });
@@ -200,7 +383,7 @@ describe("an expired customer session", () => {
     // The cookie ran out on the server: the next request is refused.
     api.session.customer = null;
     await sendMessage(rendered.user, DRAFT);
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     return rendered;
   }
 
@@ -209,6 +392,11 @@ describe("an expired customer session", () => {
     expect(api.callsTo("POST", "agent", MESSAGES)).toHaveLength(1);
     expect(mainRegion().textContent).toMatch(/expired/i);
     expect(within(banner()).queryByText(CUSTOMER_ACCOUNT.name)).toBeNull();
+  });
+
+  it("opens the email-and-password form by itself after the session expired", async () => {
+    await expireWhileSending();
+    expect((await findEmailFormDisclosure()).open).toBe(true);
   });
 
   it("gives the draft back when the same customer signs in again", async () => {
@@ -244,7 +432,7 @@ describe("an expired customer session", () => {
     api.session.customer = null;
     // Starting a new conversation is refused; what was typed must survive.
     await user.click(screen.getByRole("button", { name: /new conversation/i }));
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     await signIn(user, CUSTOMER_ACCOUNT);
     await screen.findByRole("heading", { level: 1, name: "Chat" });
     expect(composer().value).toBe(DRAFT);
@@ -255,7 +443,7 @@ describe("an expired customer session", () => {
     api.json("GET", "agent", "/auth/me", { customer: { id: CUSTOMER_ID, name: CUSTOMER_ACCOUNT.name }, staff: null });
     api.json("GET", "agent", `/customers/${CUSTOMER_ID}/memories`, memoryList(CUSTOMER_ID, [memory(1)]));
     renderApp("#/memory");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
     expect(mainRegion().textContent).toMatch(/expired/i);
   });
 });
@@ -269,22 +457,27 @@ describe("the staff console", () => {
     api.on("GET", "agent", "/console/tickets/7", () => jsonResponse(ticket(7, { reason: REASON })));
   });
 
-  it("asks for a staff sign-in and lists the demo staff account", async () => {
+  it("asks for a staff sign-in and offers only the demo staff tile, with no credentials shown", async () => {
     renderApp("#/console");
-    await findSignInHeading("Staff sign-in");
-    const text = mainRegion().textContent;
+    await findSignInHeading("staff");
     for (const account of DEMO_STAFF) {
-      expect(text).toContain(account.email);
-      expect(text).toContain(account.password);
+      expect(descriptionOf(tile(account))).toBe(account.description);
     }
-    expect(text).toContain("staff@example.com");
+    for (const account of DEMO_CUSTOMERS) {
+      expect(screen.queryByRole("button", { name: `Continue as ${account.name}` })).toBeNull();
+    }
+    const text = document.body.textContent;
+    expect(text).not.toContain("staff@example.com");
+    expect(text).not.toContain("demo-staff-pass");
     expect(text).not.toContain(DEMO_CUSTOMERS[0]?.email ?? "missing");
+    expect(within(mainRegion()).getByText(STAFF_LEAD)).toBeTruthy();
+    expect((await findEmailFormDisclosure()).open).toBe(false);
     expect(api.calls.some((call) => call.path.startsWith("/console/"))).toBe(false);
   });
 
   it("opens the console after a staff sign-in and names the staff member", async () => {
     const { user } = renderApp("#/console");
-    await findSignInHeading("Staff sign-in");
+    await findSignInHeading("staff");
     await signIn(user, STAFF_ACCOUNT);
 
     expect(await screen.findByRole("heading", { level: 1, name: "Console" })).toBeTruthy();
@@ -299,10 +492,10 @@ describe("the staff console", () => {
 
   it("refuses customer credentials on the staff page", async () => {
     const { user } = renderApp("#/console");
-    await findSignInHeading("Staff sign-in");
+    await findSignInHeading("staff");
     await signIn(user, CUSTOMER_ACCOUNT);
     await findAlert(mainRegion(), new RegExp(INVALID_CREDENTIALS.message));
-    expect(screen.getByRole("heading", { level: 1, name: "Staff sign-in" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: SIGN_IN_HEADING.staff })).toBeTruthy();
   });
 
   it("signs staff out with /auth/staff/logout and leaves the customer signed in", async () => {
@@ -313,7 +506,7 @@ describe("the staff console", () => {
 
     expect(api.callsTo("POST", "agent", "/auth/staff/logout")).toHaveLength(1);
     expect(api.callsTo("POST", "agent", "/auth/logout")).toHaveLength(0);
-    await findSignInHeading("Staff sign-in");
+    await findSignInHeading("staff");
     await selectView(user, "Chat");
     expect(within(banner()).getByText(CUSTOMER_ACCOUNT.name)).toBeTruthy();
   });
@@ -327,14 +520,14 @@ describe("the staff console", () => {
     }
     api.session.staff = null;
     await user.click(item);
-    await findSignInHeading("Staff sign-in");
+    await findSignInHeading("staff");
     expect(mainRegion().textContent).toMatch(/expired/i);
   });
 
   it("is not opened by a staff session on the customer pages", async () => {
     api = createFakeApi({ signedIn: { customer: null } });
     renderApp("#/chat");
-    await findSignInHeading("Sign in");
+    await findSignInHeading("customer");
   });
 });
 

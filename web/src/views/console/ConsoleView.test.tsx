@@ -1,10 +1,10 @@
 // Console: AC4 (ticket with its structured summary, human reply posted there), the
 // ticket list (open first, refreshed), close, and loading, empty and error states.
 
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Ticket } from "../../api/types.ts";
+import type { Decision, HandoffSummary, Ticket } from "../../api/types.ts";
 import { formatAge } from "../../lib/time.ts";
 import {
   DAY,
@@ -132,7 +132,10 @@ describe("ticket detail (AC4)", () => {
     for (const field of fields) {
       expect(allContaining(field, mainRegion()).length, field).toBeGreaterThan(0);
     }
-    expect(allContaining("MustEscalate", mainRegion()).length).toBeGreaterThan(0);
+    // The decision is shown in words next to the attempt it belongs to.
+    const attempt = allContaining(HANDOFF.tried[0]?.action ?? "", mainRegion())[0]?.closest("li");
+    expect(attempt, "the attempt is not in a list item").toBeTruthy();
+    expect(attempt?.textContent).toMatch(/needs a person/i);
 
     const snapshot = allContaining(SNAPSHOT_USER, mainRegion())[0];
     if (goal === undefined || snapshot === undefined) {
@@ -232,6 +235,122 @@ describe("ticket detail (AC4)", () => {
     const { user } = renderApp("#/console");
     await openTicket(user, REASON);
     await findAlert(mainRegion(), /Ticket 7 was not found/);
+  });
+});
+
+describe("the conversation-first layout", () => {
+  it("shows each ticket as a card with the customer, a preview line and the reason in words", async () => {
+    api.json("GET", "agent", "/console/tickets", [
+      ticketSummary(7, { reason: "refund_above_agent_limit", order_id: 1002, status: "open" }),
+    ]);
+    renderApp("#/console");
+    const reason = (await screen.findAllByText("refund above agent limit"))[0];
+    const card = reason?.closest<HTMLElement>("button, a, li");
+    expect(card, "the reason is not inside a ticket card").toBeTruthy();
+    const text = card?.textContent ?? "";
+    expect(text).toContain("Customer #1");
+    expect(text).toContain("Ticket #7 · order 1002 · open");
+    expect(text).not.toContain("refund_above_agent_limit");
+  });
+
+  it("hides the card's avatar glyph from assistive technology", async () => {
+    api.json("GET", "agent", "/console/tickets", [ticketSummary(7, { reason: REASON })]);
+    renderApp("#/console");
+    const reason = (await screen.findAllByText(REASON))[0];
+    const card = reason?.closest<HTMLElement>("button, a, li");
+    const glyphs = Array.from(card?.querySelectorAll("svg") ?? []);
+    expect(glyphs.length).toBeGreaterThan(0);
+    for (const glyph of glyphs) {
+      expect(glyph.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
+    expect(within(mainRegion()).queryAllByRole("img")).toHaveLength(0);
+  });
+
+  it("heads the open ticket visibly and explains why Harbor handed it over", async () => {
+    serveTicket(ticket(7, { reason: REASON }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    const heading = await screen.findByRole("heading", { name: "Ticket #7" });
+    expect(heading.classList.contains("visually-hidden")).toBe(false);
+    expect(await screen.findByText("Why Harbor handed this over")).toBeTruthy();
+  });
+});
+
+describe("handoff summaries the store kept as sent", () => {
+  const BOUNDARY_MESSAGE = /This view could not be shown/;
+  const LEAKED = /\[object|function |native code/;
+
+  /** The outcome the timeline row holding `text` reports. */
+  function outcomeOf(text: string): string | null {
+    const row = allContaining(text, mainRegion())[0]?.closest("li") ?? null;
+    expect(row, `${text} is not in a timeline row`).not.toBeNull();
+    return row?.getAttribute("data-outcome") ?? row?.querySelector("[data-outcome]")?.getAttribute("data-outcome") ?? null;
+  }
+
+  async function openWithHandoff(handoff: HandoffSummary): Promise<void> {
+    serveTicket(ticket(7, { reason: REASON, handoff }));
+    const { user } = renderApp("#/console");
+    await openTicket(user, REASON);
+    await waitFor(() => expect(allContaining(HANDOFF.customer_goal, mainRegion()).length).toBeGreaterThan(0));
+  }
+
+  it.each(["__proto__", "constructor", "toString"])(
+    "shows an attempt whose decision is %j without crashing and without words for it",
+    async (decision) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const action = "Refund attempt with a strange decision";
+      await openWithHandoff({
+        ...HANDOFF,
+        tried: [{ action, result: "not done: unknown", decision: decision as Decision, decision_reason: null }],
+      });
+      expect(screen.queryByText(BOUNDARY_MESSAGE)).toBeNull();
+      const row = allContaining(action, mainRegion())[0]?.closest("li");
+      expect(row, "the attempt is not shown").toBeTruthy();
+      const text = row?.textContent ?? "";
+      expect(text).not.toMatch(/needs a person|refused|allowed/i);
+      expect(text).not.toContain(decision);
+      expect(mainRegion().textContent).not.toMatch(LEAKED);
+    },
+  );
+
+  it.each(["__proto__", "constructor", "toString", "someone_else"])(
+    "shows a handoff whose source is %j without crashing or printing an object",
+    async (source) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      await openWithHandoff({ ...HANDOFF, source: source as HandoffSummary["source"] });
+      expect(screen.queryByText(BOUNDARY_MESSAGE)).toBeNull();
+      expect(allContaining(HANDOFF.next_step, mainRegion()).length).toBeGreaterThan(0);
+      expect(mainRegion().textContent).not.toMatch(LEAKED);
+    },
+  );
+
+  it("marks a checked fact that came back as an error as failed, and a normal one as ok", async () => {
+    await openWithHandoff({
+      ...HANDOFF,
+      checked: [
+        { what: "Order 1002 delivery", found: "status delivered; total_cents 24999" },
+        { what: "Order 9999 lookup", found: "error: order_not_found" },
+      ],
+    });
+    expect(outcomeOf("Order 1002 delivery")).toBe("ok");
+    expect(outcomeOf("Order 9999 lookup")).toBe("failed");
+  });
+
+  it("marks an allowed attempt that was not done as failed, and one that was done as ok", async () => {
+    await openWithHandoff({
+      ...HANDOFF,
+      tried: [
+        { action: "Refund done on order 1002", result: "done: id 31", decision: "Allowed", decision_reason: null },
+        {
+          action: "Refund not done on order 1003",
+          result: "not done: store_error",
+          decision: "Allowed",
+          decision_reason: "store_error",
+        },
+      ],
+    });
+    expect(outcomeOf("Refund done on order 1002")).toBe("ok");
+    expect(outcomeOf("Refund not done on order 1003")).toBe("failed");
   });
 });
 

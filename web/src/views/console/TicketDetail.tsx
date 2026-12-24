@@ -3,7 +3,7 @@ import { ApiError, errorMessage, agentApi } from "../../api/client.ts";
 import type { Ticket } from "../../api/types.ts";
 import { ErrorMessage, Loading } from "../../components/Status.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
-import { prettyJson } from "../../lib/format.ts";
+import { codeWords, prettyJson } from "../../lib/format.ts";
 import { asList, asNumber, asText, isRecord } from "../../lib/guards.ts";
 import { formatAge, formatDateTime } from "../../lib/time.ts";
 import { parseToolOutput } from "../../lib/turns.ts";
@@ -61,6 +61,7 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const replyId = useId();
+  const replyHintId = useId();
   const ticket = shownTicket(polled.data, override);
   // Updated while rendering rather than in an effect, which would cost an extra render.
   if (!closed && ticket?.status === "closed") {
@@ -105,8 +106,8 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
   }
 
   return (
-    <article className="panel ticket-detail" aria-labelledby={`ticket-${ticketId}-heading`}>
-      <h2 id={`ticket-${ticketId}-heading`} ref={headingRef} tabIndex={-1} className="panel-heading">
+    <article className="ticket-detail" aria-labelledby={`ticket-${ticketId}-heading`}>
+      <h2 id={`ticket-${ticketId}-heading`} ref={headingRef} tabIndex={-1} className="ticket-heading">
         Ticket #{ticketId}
       </h2>
       {ticket === undefined && polled.loading && <Loading>Loading the ticket…</Loading>}
@@ -128,31 +129,36 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
 
           {actionError !== null && <ErrorMessage message={actionError} />}
           {ticket.status === "open" ? (
-            <div className="ticket-actions">
-              <form className="reply-form" onSubmit={(event) => void sendReply(event)}>
-                <label htmlFor={replyId}>Reply to the customer</label>
-                <textarea
-                  id={replyId}
-                  value={draft}
-                  rows={3}
-                  maxLength={MAX_REPLY_LENGTH}
-                  onChange={(event) => setDraft(event.target.value)}
-                />
-                <p className="hint">The reply appears in the customer's chat.</p>
-                <div className="toolbar">
-                  <button type="submit" className="primary" disabled={action !== null || draft.trim() === ""}>
-                    {action === "reply" ? "Sending…" : "Send reply"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={action !== null}
-                    onClick={() => void run("close", () => agentApi.closeTicket(ticketId))}
-                  >
-                    {action === "close" ? "Closing…" : "Close ticket"}
-                  </button>
-                </div>
-              </form>
-            </div>
+            <form className="composer reply-form" onSubmit={(event) => void sendReply(event)}>
+              <label htmlFor={replyId} className="visually-hidden">
+                Reply to the customer
+              </label>
+              <textarea
+                id={replyId}
+                value={draft}
+                rows={3}
+                maxLength={MAX_REPLY_LENGTH}
+                placeholder="Write a reply to the customer…"
+                aria-describedby={replyHintId}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <div className="composer-row">
+                <p id={replyHintId} className="composer-hint">
+                  The reply appears in the customer's chat.
+                </p>
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={action !== null}
+                  onClick={() => void run("close", () => agentApi.closeTicket(ticketId))}
+                >
+                  {action === "close" ? "Closing…" : "Close ticket"}
+                </button>
+                <button type="submit" className="primary" disabled={action !== null || draft.trim() === ""}>
+                  {action === "reply" ? "Sending…" : "Send reply"}
+                </button>
+              </div>
+            </form>
           ) : (
             <p className="status status-ok" role="status">
               This ticket is closed{ticket.closed_at !== null ? ` (${formatDateTime(ticket.closed_at)})` : ""}. The
@@ -168,21 +174,18 @@ export function TicketDetail({ ticketId, onChanged }: TicketDetailProps) {
 function TicketFacts({ ticket }: { ticket: Ticket }) {
   return (
     <>
-      <p className="ticket-reason-line">
-        <span className={`badge ticket-${ticket.status}`}>{ticket.status}</span>{" "}
-        <span className="text">{ticket.reason}</span>
-      </p>
-      <p className="hint">
-        Customer #{ticket.customer_id}
+      <p className="ticket-meta">
+        <span className={`badge ticket-${ticket.status}`}>{ticket.status}</span> Customer #{ticket.customer_id}
         {ticket.order_id !== null && <> · order {ticket.order_id}</>} · opened {formatAge(ticket.created_at)}
       </p>
+      <p className="ticket-reason-line text">{codeWords(ticket.reason)}</p>
     </>
   );
 }
 
 const ENTRY_LABELS: Record<string, string> = {
   user: "Customer",
-  assistant: "Agent",
+  assistant: "Harbor",
   human: "Support team",
 };
 
@@ -240,10 +243,12 @@ function TranscriptRow({ entry }: { entry: unknown }) {
     case "tool_call":
       return (
         <li className="transcript-entry transcript-tool">
-          <p className="message-label">
-            Tool call <code>{asText(entry.tool_name) ?? ""}</code>
-          </p>
-          <pre>{prettyJson(asText(entry.arguments) ?? "")}</pre>
+          <details className="details transcript-tool-details">
+            <summary>
+              Tool call <code>{asText(entry.tool_name) ?? ""}</code>
+            </summary>
+            <pre>{prettyJson(asText(entry.arguments) ?? "")}</pre>
+          </details>
         </li>
       );
     case "tool_result": {
@@ -251,16 +256,18 @@ function TranscriptRow({ entry }: { entry: unknown }) {
       const decision = parseToolOutput(output).decision;
       return (
         <li className="transcript-entry transcript-tool">
-          <p className="message-label">
-            Tool result <code>{asText(entry.tool_name) ?? ""}</code>
-            {decision !== null && (
-              <>
-                {" "}
-                <span className={`badge decision decision-${decision}`}>{decision}</span>
-              </>
-            )}
-          </p>
-          <pre>{prettyJson(output ?? "")}</pre>
+          <details className="details transcript-tool-details">
+            <summary>
+              Tool result <code>{asText(entry.tool_name) ?? ""}</code>
+              {decision !== null && (
+                <>
+                  {" "}
+                  <span className={`badge decision decision-${decision}`}>{decision}</span>
+                </>
+              )}
+            </summary>
+            <pre>{prettyJson(output ?? "")}</pre>
+          </details>
         </li>
       );
     }

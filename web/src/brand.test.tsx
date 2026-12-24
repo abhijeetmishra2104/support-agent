@@ -1,13 +1,30 @@
-// Feature 20: the Harbor brand. The mark is named "Harbor" once where it stands for the
-// brand (sign-in) and hidden where the word "Harbor" sits next to it (the top bar); the
-// document title, favicon and tagline match the spec; nothing adds inline styles or images.
+// Features 20 and 21: the Harbor brand. The mark is an accent tile, named "Harbor" once
+// where it stands for the brand (sign-in) and hidden where the word "Harbor" sits next to
+// it (the top bar, the agent's replies); the document title and favicon match the spec,
+// the tagline and the "Support" label are gone, and nothing adds inline styles or images.
 
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
-import { createFakeApi, mainRegion, renderApp, startConversation } from "./test/fixtures.ts";
+import {
+  CONVERSATION_ID,
+  assistantEntry,
+  createFakeApi,
+  mainRegion,
+  renderApp,
+  sendMessage,
+  sseEvent,
+  sseResponse,
+  startConversation,
+  transcript,
+  userEntry,
+} from "./test/fixtures.ts";
 
 const TAGLINE = "Sorted, or handed to a person.";
+const SIGN_IN_HEADINGS = {
+  "#/chat": "Help with your orders, any time",
+  "#/console": "Answer what Harbor hands over",
+} as const;
 const OLD_TITLE = "Support agent demo";
 
 // A glob, not an import: the favicon is a new file, and a missing file must fail these
@@ -31,13 +48,23 @@ function namedMarks(): HTMLElement[] {
   return screen.queryAllByRole("img", { name: "Harbor" });
 }
 
-/** The mark drawn in the top bar: its line path and its two posts, read from the DOM. */
-function markGeometry(svg: SVGSVGElement): { viewBox: string | null; line: string | null; posts: Element[] } {
+/** A mark's geometry read from the DOM: its tile, its line path and its two posts. */
+function markGeometry(svg: SVGSVGElement): {
+  viewBox: string | null;
+  tile: Element | null;
+  line: string | null;
+  posts: Element[];
+} {
   return {
     viewBox: svg.getAttribute("viewBox"),
+    tile: svg.querySelector("rect.harbor-mark-tile"),
     line: svg.querySelector("path")?.getAttribute("d") ?? null,
-    posts: Array.from(svg.querySelectorAll("rect")),
+    posts: Array.from(svg.querySelectorAll("rect.harbor-mark-post")),
   };
+}
+
+function attributes(element: Element | null, names: string[]): string {
+  return names.map((name) => element?.getAttribute(name) ?? "").join(",");
 }
 
 function topBarMark(): SVGSVGElement {
@@ -55,14 +82,14 @@ async function renderSignedIn(hash: string): Promise<void> {
 async function renderSignIn(hash: "#/chat" | "#/console"): Promise<void> {
   createFakeApi({ signedIn: { customer: null, staff: null } });
   renderApp(hash);
-  await screen.findByRole("heading", { level: 1, name: hash === "#/chat" ? "Sign in" : "Staff sign-in" });
+  await screen.findByRole("heading", { level: 1, name: SIGN_IN_HEADINGS[hash] });
 }
 
 describe("the top bar while signed in", () => {
-  it.each(["#/chat", "#/memory", "#/console"])("shows the word Harbor with a Support label on %s", async (hash) => {
+  it.each(["#/chat", "#/memory", "#/console"])("shows the word Harbor and no Support label on %s", async (hash) => {
     await renderSignedIn(hash);
     expect(within(banner()).getByText("Harbor")).toBeTruthy();
-    expect(within(banner()).getByText("Support")).toBeTruthy();
+    expect(within(banner()).queryByText("Support")).toBeNull();
   });
 
   it.each(["#/chat", "#/memory", "#/console"])("hides the mark next to the word Harbor on %s", async (hash) => {
@@ -75,6 +102,25 @@ describe("the top bar while signed in", () => {
   it.each(["#/chat", "#/memory", "#/console"])("shows no tagline on %s", async (hash) => {
     await renderSignedIn(hash);
     expect(screen.queryByText(TAGLINE)).toBeNull();
+    expect(document.body.textContent).not.toContain(TAGLINE);
+  });
+
+  it("hides the mark used as the agent's avatar next to the name Harbor", async () => {
+    const api = createFakeApi();
+    const reply = "Your order 1002 was delivered on 4 December.";
+    api.on("POST", "agent", `/conversations/${CONVERSATION_ID}/messages`, () =>
+      sseResponse(sseEvent("reply", { text: reply, outcome: "answered" })),
+    );
+    api.json("GET", "agent", `/conversations/${CONVERSATION_ID}`, transcript([userEntry("Where is it?"), assistantEntry(reply)]));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, "Where is it?");
+    await screen.findByText(reply);
+    expect(namedMarks()).toHaveLength(0);
+    const marks = Array.from(mainRegion().querySelectorAll("svg.harbor-mark"));
+    for (const mark of marks) {
+      expect(mark.closest('[aria-hidden="true"]'), "a mark in the chat is not hidden").not.toBeNull();
+    }
   });
 
   it("no longer shows the old app title", async () => {
@@ -99,17 +145,16 @@ describe("the sign-in view", () => {
     expect(topBarMark().getAttribute("aria-hidden")).toBe("true");
   });
 
-  it.each(["#/chat", "#/console"] as const)("shows the tagline once on %s", async (hash) => {
+  it.each(["#/chat", "#/console"] as const)("shows no tagline on %s", async (hash) => {
     await renderSignIn(hash);
-    const taglines = screen.getAllByText(TAGLINE);
-    expect(taglines).toHaveLength(1);
-    expect(mainRegion().contains(taglines[0] as HTMLElement)).toBe(true);
+    expect(screen.queryByText(TAGLINE)).toBeNull();
+    expect(document.body.textContent).not.toContain(TAGLINE);
   });
 
   it.each([
-    ["#/chat", "Sign in"],
-    ["#/console", "Staff sign-in"],
-  ] as const)("keeps the heading on %s as %s", async (hash, heading) => {
+    ["#/chat", SIGN_IN_HEADINGS["#/chat"]],
+    ["#/console", SIGN_IN_HEADINGS["#/console"]],
+  ] as const)("heads the sign-in on %s with %s", async (hash, heading) => {
     await renderSignIn(hash);
     expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual([heading]);
   });
@@ -122,9 +167,25 @@ describe("the sign-in view", () => {
     const top = markGeometry(topBarMark());
     expect(signIn.viewBox).toBe(top.viewBox);
     expect(signIn.line).toBe(top.line);
-    const shape = (rect: Element): string =>
-      ["x", "y", "width", "height"].map((name) => rect.getAttribute(name) ?? "").join(",");
+    const shape = (rect: Element): string => attributes(rect, ["x", "y", "width", "height"]);
+    expect(signIn.posts).toHaveLength(2);
     expect(signIn.posts.map(shape)).toEqual(top.posts.map(shape));
+    expect(signIn.tile, "the sign-in mark has no tile").not.toBeNull();
+    expect(attributes(signIn.tile, ["width", "height", "rx"])).toBe(attributes(top.tile, ["width", "height", "rx"]));
+  });
+
+  it("draws the mark as a full-size rounded tile behind the line and posts", async () => {
+    await renderSignIn("#/chat");
+    const svg = namedMarks()[0] as unknown as SVGSVGElement;
+    const { viewBox, tile, posts } = markGeometry(svg);
+    expect(viewBox).toBe("0 0 32 32");
+    expect(tile, "the mark has no rect.harbor-mark-tile").not.toBeNull();
+    expect(tile?.getAttribute("width")).toBe("32");
+    expect(tile?.getAttribute("height")).toBe("32");
+    expect(Number(tile?.getAttribute("rx") ?? "0")).toBeGreaterThan(0);
+    // The tile is drawn first, so it sits behind the glyph.
+    expect(svg.firstElementChild).toBe(tile);
+    expect(posts).toHaveLength(2);
   });
 });
 
@@ -163,16 +224,23 @@ describe("the document", () => {
   });
 });
 
+/** `name="value"` pairs of `element`, space-separated, as written in an SVG file. */
+function attributesText(element: Element | null, names: string[]): string {
+  return names.map((name) => `${name}="${element?.getAttribute(name) ?? ""}"`).join(" ");
+}
+
 describe("the favicon", () => {
   it("is an SVG file", () => {
     expect(favicon()).toMatch(/^\s*<svg\b/);
     expect(favicon()).toContain('xmlns="http://www.w3.org/2000/svg"');
   });
 
-  it("draws the same line and posts as the mark in the app", async () => {
+  it("draws the same tile, line and posts as the mark in the app", async () => {
     const icon = favicon();
     await renderSignedIn("#/chat");
-    const { viewBox, line, posts } = markGeometry(topBarMark());
+    const { viewBox, tile, line, posts } = markGeometry(topBarMark());
+    expect(tile, "the top bar mark has no tile").not.toBeNull();
+    expect(icon).toContain(attributesText(tile, ["width", "height", "rx"]));
     expect(viewBox).not.toBeNull();
     expect(icon).toContain(`viewBox="${viewBox ?? ""}"`);
     expect(line).not.toBeNull();
@@ -184,6 +252,13 @@ describe("the favicon", () => {
         .join(" ");
       expect(icon, `favicon has no post ${geometry}`).toContain(geometry);
     }
+  });
+
+  it("fills the tile with the accent and draws the glyph in white", () => {
+    const icon = favicon();
+    expect(icon).toMatch(/<rect\b[^>]*width="32"[^>]*height="32"[^>]*fill="#1F6F5C"/i);
+    expect(icon).toMatch(/#FFFFFF/i);
+    expect(icon).not.toMatch(/#E2553A|#17233B|#F6F2EA/i);
   });
 
   it("holds no script, style, embedded image, foreign object or link", () => {

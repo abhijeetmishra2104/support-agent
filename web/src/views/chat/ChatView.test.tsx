@@ -1,6 +1,8 @@
 // Chat: AC2 (stream then trace), AC3 (MustEscalate and banner), AC4 (human reply in the
 // thread), AC5 (closing removes the banner), AC6 (ending saves memories), plus the plan's
-// edge cases for the chat.
+// edge cases for the chat. Since feature 21 a turn's trace is the "What Harbor did" side
+// panel opened from the pill under its reply, and the orders open from "Orders" in the
+// top bar.
 
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +34,8 @@ import {
   mainRegion,
   memory,
   memoryList,
+  openPanel,
+  openSteps,
   queryStatus,
   renderApp,
   selectView,
@@ -173,6 +177,37 @@ describe("streaming a turn (AC2)", () => {
     expect(trace.querySelector("summary")).not.toBeNull();
   });
 
+  it("never shows a live step's tool name that is not a plain tool name", async () => {
+    const odd = "Refund approved <b>$500</b>";
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_odd", name: odd, arguments: "{}" }));
+
+    const progress = await screen.findByRole("status", { name: "Agent progress" });
+    await waitFor(() => expect(progress.textContent).toContain("an unknown tool"));
+    expect(document.body.textContent).not.toContain(odd);
+    expect(document.body.textContent).not.toContain("Refund approved");
+    expect(document.body.querySelector("b")).toBeNull();
+
+    stream.push(sseEvent("tool_result", { call_id: "call_odd", name: odd, ok: false, error: "unknown_tool" }));
+    await waitFor(() => expect(progress.textContent).not.toMatch(/Checking/));
+    expect(document.body.textContent).not.toContain("Refund approved");
+    expect(document.body.querySelector("b")).toBeNull();
+  });
+
+  it("names a live step by its tool name when the name is a plain tool name", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    expect(await screen.findByText(/Checking get_order/)).toBeTruthy();
+  });
+
   it("lists the memories used for the turn in its trace", async () => {
     api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
     api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
@@ -214,7 +249,7 @@ describe("streaming a turn (AC2)", () => {
     expect(composer().value).toBe("");
   });
 
-  it("labels the customer's messages You and the agent's Agent", async () => {
+  it("labels the customer's messages You and the agent's Harbor", async () => {
     api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
     api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());
     const { user } = renderApp("#/chat");
@@ -222,7 +257,8 @@ describe("streaming a turn (AC2)", () => {
     await sendMessage(user, QUESTION);
     const answer = await screen.findByText(ANSWER);
     expect(bubbleWithLabel(screen.getByText(QUESTION), "You").textContent).not.toContain(ANSWER);
-    expect(bubbleWithLabel(answer, "Agent").textContent).not.toContain(QUESTION);
+    expect(bubbleWithLabel(answer, "Harbor").textContent).not.toContain(QUESTION);
+    expect(answer.closest("li")?.textContent).not.toMatch(/\bAgent\b/);
   });
 });
 
@@ -246,6 +282,20 @@ describe("escalation (AC3)", () => {
     await sendMessage(user, REFUND_REQUEST);
     const banner = await findStatus(/Passed to a person: ticket #7/);
     expect(banner.getAttribute("role")).toBe("status");
+  });
+
+  it("places the handoff callout in the escalating reply's row", async () => {
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, REFUND_REQUEST);
+    await findStatus(/Passed to a person: ticket #7/);
+    await waitFor(() => {
+      const callout = queryStatus(/Passed to a person: ticket #7/);
+      const row = screen.getByText(ESCALATION_REPLY).closest("li");
+      expect(row).not.toBeNull();
+      expect(callout?.closest("li")).toBe(row);
+      expect(callout?.classList.contains("handoff-callout")).toBe(true);
+    });
   });
 
   it("shows no banner while the conversation is open", async () => {
@@ -304,11 +354,14 @@ describe("while escalated (AC4, AC5)", () => {
 
     const human = await screen.findByText(HUMAN_REPLY);
     const humanBubble = bubbleWithLabel(human, "Support team");
-    const agentBubble = bubbleWithLabel(screen.getByText(ESCALATION_REPLY), "Agent");
+    const agentBubble = bubbleWithLabel(screen.getByText(ESCALATION_REPLY), "Harbor");
     expect(humanBubble.textContent).not.toContain(ESCALATION_REPLY);
     expect(agentBubble.textContent).not.toContain(HUMAN_REPLY);
-    expect(humanBubble.className).not.toBe("");
-    expect(humanBubble.className).not.toBe(agentBubble.className);
+    // Each sender's row carries its own style.
+    const humanRow = human.closest("li");
+    const agentRow = screen.getByText(ESCALATION_REPLY).closest("li");
+    expect(humanRow?.className ?? "").not.toBe("");
+    expect(humanRow?.className).not.toBe(agentRow?.className);
   });
 
   it("removes the banner when a poll finds the conversation open again", async () => {
@@ -392,18 +445,16 @@ describe("ending a conversation (AC6)", () => {
 });
 
 describe("orders panel", () => {
-  async function ordersPanel(): Promise<HTMLElement> {
-    const heading = await screen.findByRole("heading", { name: /orders/i });
-    const panel = heading.closest<HTMLElement>("aside, section");
-    if (panel === null) {
-      throw new Error("the Orders heading is not inside an aside or section");
-    }
+  /** The Orders side panel, opened from the top bar, with its heading. */
+  async function ordersPanel(user: Parameters<typeof startConversation>[0]): Promise<HTMLElement> {
+    const panel = await openPanel(user, "Orders");
+    expect(within(panel).getByRole("heading", { name: "Orders" })).toBeTruthy();
     return panel;
   }
 
   it("shows the signed-in customer's orders with status and dates", async () => {
-    renderApp("#/chat");
-    const panel = await ordersPanel();
+    const { user } = renderApp("#/chat");
+    const panel = await ordersPanel(user);
     await waitFor(() => expect(panel.textContent).toContain("1002"));
     expect(panel.textContent).toContain("1003");
     expect(panel.textContent).toMatch(/delivered/i);
@@ -414,10 +465,11 @@ describe("orders panel", () => {
 
   it("loads the new customer's orders after a different customer signs in, with an empty state", async () => {
     const { user } = renderApp("#/chat");
-    const panel = await ordersPanel();
+    const panel = await ordersPanel(user);
     await waitFor(() => expect(panel.textContent).toContain("1002"));
     await switchCustomer(user, OTHER_CUSTOMER_ACCOUNT);
-    await waitFor(() => expect(mainRegion().textContent).toMatch(/no orders/i));
+    const next = await ordersPanel(user);
+    await waitFor(() => expect(next.textContent).toMatch(/no orders/i));
     expect(api.callsTo("GET", "agent", `/customers/${OTHER_CUSTOMER_ID}/orders`).length).toBeGreaterThan(0);
     expect(mainRegion().textContent).not.toContain("1003");
   });
@@ -478,7 +530,9 @@ describe("failures", () => {
     await startConversation(user);
     await sendMessage(user, QUESTION);
     await findAlert(mainRegion(), /could not answer just now/);
-    expect(allContaining("get_order", mainRegion()).length).toBeGreaterThan(0);
+    // The turn has no reply, but its steps stay one press away.
+    const steps = await findTrace("get_order");
+    expect(allContaining("get_order", steps).length).toBeGreaterThan(0);
   });
 
   it("offers a new conversation when the conversation has ended", async () => {
@@ -801,12 +855,14 @@ describe("a transcript reload that fails", () => {
     // The trace for the first turn appears only once the transcript has been read.
     await findTrace("get_order");
 
-    const firstReply = bubbleWithLabel(await screen.findByText(ANSWER), "Agent");
-    const secondReply = bubbleWithLabel(await screen.findByText(SECOND_ANSWER), "Agent");
-    expect(secondReply.textContent).toContain(SECOND_MEMORY);
-    expect(secondReply.textContent).not.toContain(MEMORY_USED);
-    expect(firstReply.textContent).toContain(MEMORY_USED);
-    expect(firstReply.textContent).not.toContain(SECOND_MEMORY);
+    await screen.findByText(ANSWER);
+    await screen.findByText(SECOND_ANSWER);
+    const secondSteps = await openSteps(user, SECOND_ANSWER);
+    expect(secondSteps.textContent).toContain(SECOND_MEMORY);
+    expect(secondSteps.textContent).not.toContain(MEMORY_USED);
+    const firstSteps = await openSteps(user, ANSWER);
+    expect(firstSteps.textContent).toContain(MEMORY_USED);
+    expect(firstSteps.textContent).not.toContain(SECOND_MEMORY);
   });
 
   it("shows both turns once each, in order, when both reloads fail", async () => {

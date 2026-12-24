@@ -13,6 +13,7 @@ import {
   mainRegion,
   memory,
   memoryList,
+  openPanel,
   renderApp,
   sendMessage,
   startConversation,
@@ -82,8 +83,9 @@ describe("store API down", () => {
   });
 
   it("keeps Chat's orders panel working", async () => {
-    renderApp("#/chat");
-    await waitFor(() => expect(mainRegion().textContent).toContain("1002"));
+    const { user } = renderApp("#/chat");
+    const panel = await openPanel(user, "Orders");
+    await waitFor(() => expect(panel.textContent).toContain("1002"));
     expect(mainRegion().querySelector('[role="alert"]')).toBeNull();
   });
 

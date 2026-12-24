@@ -4,95 +4,165 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces: ivory page, raised panels, sunken wells, and a tint per status. */
-  --color-bg: #F6F2EA;
-  --color-surface: #FFFDF8;
-  --color-sunken: #EFE9DE;
-  --color-error-bg: #F8E3DF;
-  --color-warning-bg: #F6E7C1;
-  --color-success-bg: #E1EEDD;
+  /* Surfaces: a warm off-white page, white cards, a soft well for the segmented control
+     and the customer's bubble, and a tint per status. */
+  --color-bg: #FBFAF8;
+  --color-surface: #FFFFFF;
+  --color-sunken: #F1EFEB;
+  --color-bubble-bg: #EFEDE8;
+  --color-code-bg: #F6F5F2;
+  --color-accent-bg: #E6EFEA;
+  --color-glow-bg: #E3EFE9;
+  --color-success-bg: #E6F2EB;
+  --color-error-bg: #FBEAE7;
+  --color-warning-bg: #FFF8EC;
 
-  /* Text. */
-  --color-ink: #17233B;
-  --color-ink-muted: #545C6B;
+  /* Text: ink, a softer ink for secondary copy, and a muted grey that still reads at
+     4.5:1 on every surface above. */
+  --color-ink: #1C1B19;
+  --color-ink-secondary: #44413C;
+  --color-ink-muted: #6E6A63;
 
-  /* The coral accent. No text colour reaches 4.5:1 on #E2553A, so it marks shapes only
-     (the mark's line, the current tab, the selected ticket, the banner's rule); the darker
-     coral is the one used for text and for the primary button's fill. */
-  --color-accent: #E2553A;
-  --color-accent-strong: #B83A22;
-  --color-accent-strong-hover: #9F311C;
-  --color-on-accent: #FFFDF8;
-  --color-focus: #B83A22;
+  /* The one accent: deep green. White on it is 6:1, so it carries the primary button,
+     the send button and the mark's tile, and it is the focus ring. */
+  --color-accent: #1F6F5C;
+  --color-accent-hover: #185A4A;
+  --color-on-accent: #FFFFFF;
+  --color-focus: #1F6F5C;
 
-  /* Status text, each readable on its own tint. */
-  --color-error: #9B2C2C;
-  --color-warning: #7A5300;
-  --color-success: #2F6B3F;
+  /* Status text, each readable on its own tint, the page and a card. */
+  --color-success: #2E6B47;
+  --color-error: #A3352A;
+  --color-warning: #6B4E16;
 
-  /* Lines: hairlines are decoration only; control borders reach 3:1. */
-  --color-rule: #DDD5C7;
-  --color-border-strong: #8C8577;
+  /* Status shapes: the pips and timeline dots. Shapes only, always next to words, and
+     each at 3:1 or more on a card. */
+  --color-pip-ok: #2E8A63;
+  --color-pip-error: #C0533D;
+  --color-pip-escalate: #B07A12;
 
-  --font-serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* Lines. Hairlines and the light grey are decoration only and never carry text; the
+     strong border outlines text-entry fields at 3:1. */
+  --color-rule: #ECEAE6;
+  --color-border: #E3E0DA;
+  --color-decor: #A8A49C;
+  --color-border-strong: #8A857D;
+  --color-success-border: #CFE3DA;
+  --color-error-border: #F0C9C0;
+  --color-warning-border: #F3E3C3;
+  --color-backdrop: #1C1B19;
 
-  /* A 1.25 scale above body size, with 0.875 and 0.75 steps below it. */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-2xs: 0.71875rem;
   --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.5625rem;
-  --text-2xl: 1.953rem;
+  --text-sm: 0.8125rem;
+  --text-ui: 0.84375rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
   --leading-tight: 1.2;
-  --leading-snug: 1.35;
-  --leading-body: 1.55;
+  --leading-snug: 1.4;
+  --leading-body: 1.6;
   --weight-regular: 400;
-  --weight-medium: 500;
+  --weight-medium: 550;
   --weight-semibold: 600;
-  --tracking-label: 0.06em;
-  --tracking-badge: 0.02em;
+  --weight-bold: 650;
   --tracking-tight: -0.01em;
-  --tracking-display: -0.015em;
+  --tracking-heading: -0.02em;
+  --tracking-display: -0.03em;
 
+  --space-0-5: 0.125rem;
   --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
   --space-2: 0.5rem;
+  --space-2-5: 0.625rem;
   --space-3: 0.75rem;
+  --space-3-5: 0.875rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
+  --space-7: 1.75rem;
   --space-8: 2rem;
+  --space-10: 2.5rem;
   --space-12: 3rem;
   --space-16: 4rem;
 
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-card: 14px;
+  --radius-tile: 14px;
+  --radius-bubble: 18px;
   --radius-pill: 999px;
-  --shadow-raised: 0 1px 0 rgb(23 35 59 / 0.04), 0 1px 3px rgb(23 35 59 / 0.06);
+
+  /* Soft, layered shadows, kept for the few raised things: the composer, tiles, the
+     selected segment and ticket, and the open panel. */
+  --shadow-hairline: 0 1px 0 var(--color-rule);
+  --shadow-segment: 0 1px 2px rgb(28 27 25 / 0.08), 0 0 0 0.5px rgb(28 27 25 / 0.04);
+  --shadow-raised: 0 1px 2px rgb(28 27 25 / 0.05), 0 0 0 1px var(--color-rule);
+  --shadow-tile: 0 1px 2px rgb(28 27 25 / 0.04);
+  --shadow-tile-hover: 0 2px 4px rgb(28 27 25 / 0.05), 0 8px 20px rgb(28 27 25 / 0.06);
+  --shadow-composer: 0 2px 6px rgb(28 27 25 / 0.05), 0 12px 32px rgb(28 27 25 / 0.06);
+  --shadow-panel: -1px 0 0 var(--color-rule), -16px 0 40px rgb(28 27 25 / 0.08);
+  --shadow-mark: 0 8px 20px rgb(31 111 92 / 0.25);
+  --gradient-glow: radial-gradient(75rem 37.5rem at 50% -10%, var(--color-glow-bg) 0%, transparent 60%);
+  --gradient-dock: linear-gradient(to bottom, rgb(251 250 248 / 0) 0%, var(--color-bg) var(--space-6));
   --ring-width: 2px;
   --ring-offset: 2px;
 
-  --page-max: 72rem;
-  --measure: 42rem;
-  --rail: 17rem;
-  --pane: 20rem;
+  --column: 42.5rem;
+  --reading: 40rem;
+  --panel-width: 23.75rem;
+  --space-panel: var(--panel-width);
+  --ticket-list: 22.5rem;
+  --sign-in-width: 26.25rem;
+  --placeholder-width: 22rem;
+  --placeholder-glyph: 3rem;
+  --top-bar-height: 3.75rem;
+  /* How far the sticky top bar reaches down: one row, or two when the actions wrap. */
+  --top-bar-offset: var(--top-bar-height);
+  --top-bar-actions-row: 3.5625rem;
+  /* How much of the window the chat's sticky dock (suggestions and composer) can cover. */
+  --dock-reach: 16rem;
   --control-height: 2.5rem;
-  --mark-size: 1.75rem;
-  --sign-in-max: 60rem;
-  --sign-in-form: 22rem;
-  --tagline-measure: 22ch;
-  --card-min: 15rem;
-  --table-max: 40rem;
+  --segment-height: 2.125rem;
+  --segment-reach: calc((var(--control-height) - var(--segment-height)) / -2);
+  --chip-height: 2rem;
+  --chip-reach: calc((var(--control-height) - var(--chip-height)) / -2);
+  --chevron-size: 0.375rem;
+  --mark-size: 1.5rem;
+  --avatar-size: 1.875rem;
+  --avatar-tile: 2.25rem;
+  --tile-height: 4.25rem;
+  --pip-size: 6px;
+  --dot-size: 1.5rem;
+  --dot-core: 0.5rem;
+  --bubble-max: 30rem;
+  --composer-min: 2.75rem;
+  --composer-max: 12rem;
 
-  /* Motion: a quick press, a short entrance, plain colour changes on hover. */
+  /* Motion: a quick press, a short entrance, a panel that slides in on a strong ease-out
+     and leaves faster, and plain colour changes on hover. */
   --duration-press: 140ms;
   --duration-hover: 150ms;
   --duration-enter: 200ms;
+  --duration-panel-enter: 240ms;
+  --duration-panel-exit: 180ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* Leaving moves fast at once and settles, like entering: an ease-in start would feel
+     like a lag after the press. Slightly softer than --ease-out for the shorter exit. */
+  --ease-exit: cubic-bezier(0.165, 0.84, 0.44, 1);
   --ease-hover: ease;
   --press-scale: 0.97;
   --enter-distance: 6px;
+  --panel-distance: 24px;
+  --backdrop-opacity: 0.18;
 }
 
 /* Base */
@@ -101,6 +171,16 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* The sticky top bar and the chat's dock sit over the page, so an element scrolled into
+   view (by Tab, say) stops clear of them rather than under them. */
+html {
+  scroll-padding-top: var(--top-bar-offset);
+}
+
+html:has(.chat-dock) {
+  scroll-padding-bottom: var(--dock-reach);
 }
 
 body {
@@ -112,14 +192,16 @@ body {
   line-height: var(--leading-body);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 h1,
 h2,
 h3 {
+  margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-heading);
   line-height: var(--leading-tight);
   text-wrap: balance;
 }
@@ -149,7 +231,7 @@ code {
 
 pre {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: var(--leading-snug);
   white-space: pre-wrap;
 }
@@ -162,21 +244,25 @@ input {
   color: inherit;
 }
 
-/* Buttons: secondary by default, one primary per area, danger for deletion. */
+/* Buttons: quiet white by default, one green primary per area, danger for deletion. */
 
 button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   min-height: var(--control-height);
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--color-border-strong);
+  padding: 0 var(--space-3-5);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: var(--color-surface);
   color: var(--color-ink);
+  font-size: var(--text-ui);
   font-weight: var(--weight-medium);
   line-height: var(--leading-tight);
+  white-space: nowrap;
   cursor: pointer;
+  user-select: none;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   transition:
@@ -188,41 +274,51 @@ button {
 }
 
 button.primary {
-  border-color: var(--color-accent-strong);
-  background-color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+  background-color: var(--color-accent);
   color: var(--color-on-accent);
 }
 
+button.quiet {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--color-ink-secondary);
+}
+
 button.danger {
-  border-color: var(--color-error);
   color: var(--color-error);
 }
 
-/* Unavailable reads as muted and flat rather than as a faded version of the colour, so a
-   disabled Send never looks like a paler coral button. */
-button:disabled {
+/* A square button holding one glyph, such as the panel's close button. */
+.icon-button {
+  width: var(--control-height);
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--color-ink-muted);
+}
+
+/* Unavailable reads as muted and flat rather than as a faded version of the colour. */
+button:disabled,
+button[aria-disabled="true"] {
   color: var(--color-ink-muted);
   cursor: not-allowed;
 }
 
 button.primary:disabled {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-sunken);
   background-color: var(--color-sunken);
-  color: var(--color-ink-muted);
-}
-
-button.danger:disabled {
-  border-color: var(--color-border-strong);
   color: var(--color-ink-muted);
 }
 
 /* The press: pointer presses only. A key press on a focused button (Enter, Space) is
    repeated often and gets no movement. */
-button:active:not(:disabled):not(:focus-visible) {
+button:active:not(:disabled):not(:focus-visible):not([aria-disabled="true"]) {
   transform: scale(var(--press-scale));
 }
 
-/* Fields */
+/* Fields: text entry keeps a strong 1px outline, so an empty box is still visible. */
 
 select,
 textarea,
@@ -238,10 +334,16 @@ input {
     box-shadow var(--duration-hover) var(--ease-hover);
 }
 
+textarea::placeholder,
+input::placeholder {
+  color: var(--color-ink-muted);
+  opacity: 1;
+}
+
 select:focus-visible,
 textarea:focus-visible,
 input:focus-visible {
-  border-color: var(--color-ink);
+  border-color: var(--color-accent);
 }
 
 textarea:disabled,
@@ -257,15 +359,11 @@ input:disabled {
   outline-offset: var(--ring-offset);
 }
 
-/* Headings take focus from script on a view switch; the ring shows only when the browser
-   judges it keyboard focus. */
-.view-heading:focus {
+/* Headings take focus from script (a view switch, a panel opening, a ticket picked) so
+   reading starts there. They are not controls, so they draw no ring; every interactive
+   element keeps the one above. */
+[tabindex="-1"]:focus {
   outline: none;
-}
-
-.view-heading:focus-visible {
-  outline: var(--ring-width) solid var(--color-focus);
-  outline-offset: var(--ring-offset);
 }
 
 .visually-hidden {
@@ -279,49 +377,93 @@ input:disabled {
 
 /* Hover: colour only, and only where a fine pointer can really hover. */
 @media (hover: hover) and (pointer: fine) {
-  button:hover:not(:disabled) {
-    background-color: var(--color-sunken);
+  /* :where keeps this at the weight of a bare element, so every component's own hover
+     rule wins over it. */
+  button:where(:hover:not(:disabled):not([aria-disabled="true"])) {
+    border-color: var(--color-border-strong);
   }
 
   button.primary:hover:not(:disabled) {
-    border-color: var(--color-accent-strong-hover);
-    background-color: var(--color-accent-strong-hover);
+    border-color: var(--color-accent-hover);
+    background-color: var(--color-accent-hover);
   }
 
-  button.danger:hover:not(:disabled) {
-    background-color: var(--color-error-bg);
-  }
-
-  .tab:hover:not(:disabled) {
+  button.quiet:hover:not(:disabled),
+  .icon-button:hover:not(:disabled) {
+    border-color: transparent;
+    background-color: var(--color-sunken);
     color: var(--color-ink);
   }
 
-  /* A lighter tint than the selected ticket's sunken fill, so a hovered row never reads
-     as the open one. */
-  .ticket-item:hover:not(:disabled):not([aria-current="true"]) {
-    background-color: var(--color-bg);
+  button.danger:hover:not(:disabled) {
+    border-color: var(--color-error-border);
+    background-color: var(--color-error-bg);
+    color: var(--color-error);
   }
 
-  .trace summary:hover {
-    color: var(--color-accent-strong-hover);
+  .steps-pill:hover:not([aria-expanded="true"]) {
+    border-color: var(--color-border-strong);
+    color: var(--color-ink);
+  }
+
+  .ticket-card:hover:not([aria-current="true"]) {
+    border-color: transparent;
+    background-color: var(--color-sunken);
+  }
+
+  .tile:hover:not([aria-disabled="true"]) {
+    border-color: var(--color-border);
+    box-shadow: var(--shadow-tile-hover);
+  }
+
+  .tile:hover:not([aria-disabled="true"]) .tile-end .icon {
+    stroke: var(--color-ink-muted);
+  }
+
+  .sign-in-details > summary:hover {
+    color: var(--color-ink);
+  }
+
+  .chip:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    color: var(--color-ink);
+  }
+
+  .send-button:hover:not(:disabled) {
+    border-color: var(--color-accent-hover);
+    background-color: var(--color-accent-hover);
+  }
+
+  .details > summary:hover {
+    color: var(--color-ink);
+  }
+
+  .segment:hover:not([aria-current="page"]) {
+    border-color: transparent;
+    color: var(--color-ink);
   }
 }
 
-/* The Harbor mark: posts in ink, the mooring line in coral. */
+
+/* The Harbor mark: a green tile with the white posts and mooring line. The tile is part
+   of the drawing, so the mark keeps its shape where backgrounds are repainted. */
 .harbor-mark {
   flex: none;
   width: var(--mark-size);
   height: var(--mark-size);
-  color: var(--color-ink);
+}
+
+.harbor-mark-tile {
+  fill: var(--color-accent);
 }
 
 .harbor-mark-line {
-  stroke: var(--color-accent);
+  stroke: var(--color-on-accent);
   stroke-linecap: round;
 }
 
 .harbor-mark-post {
-  fill: currentColor;
+  fill: var(--color-on-accent);
 }
 
 /* Layout */
@@ -334,118 +476,172 @@ input:disabled {
   min-height: 100dvh;
 }
 
+/* The top bar: the wordmark on the left, the views as a segmented control in the middle,
+   and the open view's actions with the account on the right. When the right side is
+   wider than its share, the middle gives way rather than overlapping it. */
 .top-bar {
-  display: flex;
-  flex-wrap: wrap;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: grid;
+  grid-template-areas: "brand nav end";
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: var(--space-3) var(--space-6);
-  padding: var(--space-3) var(--space-6);
-  border-bottom: 1px solid var(--color-rule);
+  gap: var(--space-4);
+  min-height: var(--top-bar-height);
+  padding: 0 var(--space-6);
   background-color: var(--color-bg);
+  box-shadow: var(--shadow-hairline);
 }
 
-/* The lockup: mark, "Harbor" in the serif, and a small "Support" label after a hairline. */
-.app-title {
+.brand {
+  grid-area: brand;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-2-5);
   margin: 0;
-}
-
-.wordmark {
-  font-family: var(--font-serif);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-tight);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-heading);
   line-height: var(--leading-tight);
 }
 
-.wordmark-label {
-  padding-left: var(--space-2);
-  border-left: 1px solid var(--color-rule);
-  color: var(--color-ink-muted);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-label);
-  line-height: var(--leading-body);
-  text-transform: uppercase;
+.top-bar-nav {
+  grid-area: nav;
 }
 
-.tabs {
+.segmented {
   display: flex;
-  gap: var(--space-1);
+  gap: var(--space-0-5);
   margin: 0;
-  padding: 0;
+  padding: var(--space-1);
+  border-radius: var(--radius-md);
+  background-color: var(--color-sunken);
   list-style: none;
 }
 
-/* Tabs are quiet text; the open view is ink with a coral underline. */
-.tab {
+/* A segment looks compact but its target reaches the full control height. */
+.segment {
+  position: relative;
+  min-height: var(--segment-height);
+  padding: 0 var(--space-4);
   border-color: transparent;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border-radius: var(--radius-sm);
   background-color: transparent;
-  color: var(--color-ink-muted);
-}
-
-.tab[aria-current="page"] {
-  color: var(--color-ink);
-  font-weight: var(--weight-semibold);
-  box-shadow: inset 0 -2px 0 var(--color-accent);
-}
-
-.top-bar-extra {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  margin-left: auto;
-}
-
-.signed-in-as {
-  margin: 0;
   color: var(--color-ink-muted);
   font-size: var(--text-sm);
 }
 
-.signed-in-as strong {
+.segment::before {
+  position: absolute;
+  inset: var(--segment-reach) 0;
+  content: "";
+}
+
+.segment[aria-current="page"] {
+  background-color: var(--color-surface);
   color: var(--color-ink);
-  font-weight: var(--weight-semibold);
+  box-shadow: var(--shadow-segment);
+}
+
+.top-bar-end {
+  grid-area: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.top-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.top-bar-actions button {
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.top-bar-actions + .account {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-rule);
+}
+
+.avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent-bg);
+  color: var(--color-accent);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+.avatar[data-role="staff"] {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.conversation-number {
+  margin-right: var(--space-1);
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .service-status {
   margin: 0;
   padding: var(--space-2) var(--space-6);
-  border-bottom: 1px solid var(--color-rule);
+  border-bottom: 1px solid var(--color-warning-border);
   background-color: var(--color-warning-bg);
   color: var(--color-warning);
   font-size: var(--text-sm);
+  text-align: center;
 }
 
 .main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   width: 100%;
-  max-width: var(--page-max);
-  margin: 0 auto;
-  padding: var(--space-8) var(--space-6) var(--space-16);
+  padding: 0 var(--space-6);
 }
 
-/* As wide as its text, so the focus ring it gets on a view switch hugs the words instead
-   of spanning the page. */
+.view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* As wide as its text. It takes focus on a view switch but draws no ring (see the
+   [tabindex="-1"] rule): it is a reading start, not a control. */
 .view-heading {
   width: fit-content;
   max-width: 100%;
-  margin: 0 0 var(--space-6);
-  font-size: var(--text-xl);
-  letter-spacing: var(--tracking-tight);
+  font-size: var(--text-2xl);
+  letter-spacing: var(--tracking-display);
 }
 
-/* A view's one-line introduction sits close under its heading. */
-.view > .view-heading:has(+ .hint) {
-  margin-bottom: var(--space-2);
-}
-
-.view > .view-heading + .hint {
-  margin-bottom: var(--space-6);
+/* The view's column: the conversation, the notes and the sign-in all share one width. */
+.column {
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
 }
 
 /* Status lines */
@@ -455,6 +651,7 @@ input:disabled {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
   font-size: var(--text-sm);
+  line-height: var(--leading-snug);
 }
 
 .status p {
@@ -472,26 +669,25 @@ input:disabled {
   color: var(--color-ink-muted);
 }
 
-.status-empty {
-  font-family: var(--font-serif);
-  font-size: var(--text-md);
-  font-style: italic;
-}
-
 .status-error {
-  border-left: 3px solid var(--color-error);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  border: 1px solid var(--color-error-border);
   background-color: var(--color-error-bg);
   color: var(--color-error);
 }
 
+.status-error button {
+  min-height: var(--control-height);
+}
+
 .status-warn,
 .note {
+  border: 1px solid var(--color-warning-border);
   background-color: var(--color-warning-bg);
   color: var(--color-warning);
 }
 
 .status-ok {
+  border: 1px solid var(--color-success-border);
   background-color: var(--color-success-bg);
   color: var(--color-success);
 }
@@ -505,30 +701,13 @@ input:disabled {
 
 /* Shared pieces used by the views */
 
-.panel {
-  min-width: 0;
-  padding: var(--space-6);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-lg);
-  background-color: var(--color-surface);
-  box-shadow: var(--shadow-raised);
-}
-
-.panel-heading {
-  margin: 0 0 var(--space-4);
-  font-size: var(--text-lg);
-}
-
-/* Section labels inside a view: small capitals in the body face, not another heading size. */
 .small-heading {
   margin: 0 0 var(--space-3);
   color: var(--color-ink-muted);
-  font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  line-height: var(--leading-body);
-  text-transform: uppercase;
+  letter-spacing: 0;
+  line-height: var(--leading-snug);
 }
 
 .hint {
@@ -541,48 +720,61 @@ input:disabled {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
+  gap: var(--space-2);
 }
 
 .badge {
   display: inline-block;
   padding: 0 var(--space-2);
-  border: 1px solid var(--color-rule);
   border-radius: var(--radius-pill);
-  background-color: var(--color-surface);
-  color: var(--color-ink-muted);
-  font-family: var(--font-sans);
+  background-color: var(--color-sunken);
+  color: var(--color-ink-secondary);
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
-  letter-spacing: var(--tracking-badge);
   line-height: var(--leading-body);
   white-space: nowrap;
 }
 
-.badge.result-failed,
-.badge.decision-Denied {
-  border-color: var(--color-error);
-  background-color: var(--color-error-bg);
-  color: var(--color-error);
-}
-
-.badge.decision-MustEscalate,
 .badge.ticket-open {
-  border-color: var(--color-warning);
   background-color: var(--color-warning-bg);
   color: var(--color-warning);
 }
 
-.badge.decision-MustEscalate {
-  font-weight: var(--weight-semibold);
-}
-
-.badge.result-ok,
-.badge.decision-Allowed {
-  border-color: var(--color-success);
+.badge.ticket-closed {
   background-color: var(--color-success-bg);
   color: var(--color-success);
+}
+
+/* A status word with a coloured dot in front: the word carries the meaning. */
+.status-label {
+  display: inline-flex;
+  text-transform: capitalize;
+  align-items: center;
+  gap: var(--space-1-5);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: var(--pip-size);
+  height: var(--pip-size);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-decor);
+}
+
+.order-delivered .status-dot,
+.order-shipped .status-dot {
+  background-color: var(--color-pip-ok);
+}
+
+.order-placed .status-dot {
+  background-color: var(--color-pip-escalate);
+}
+
+.order-cancelled .status-dot {
+  background-color: var(--color-pip-error);
 }
 
 .facts {
@@ -602,20 +794,103 @@ input:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* Phones: one column in reading order, tighter edges, and the top bar on two rows (the
-   lockup and tabs, then the signed-in account across the full width). */
-@media (max-width: 700px) {
-  .top-bar {
-    gap: var(--space-2) var(--space-4);
-    padding: var(--space-3) var(--space-4);
+/* Where the one row is tight, the conversation number is left to screen readers (it
+   comes back on the second row at medium widths). */
+@media (min-width: 1280px) and (max-width: 1439px) {
+  .conversation-number {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Medium widths: the actions take a second row under the wordmark, views and account,
+   so the views stay centred and nothing crowds. */
+@media (max-width: 1279px) {
+  :root:has(.top-bar-actions) {
+    --top-bar-offset: calc(var(--top-bar-height) + var(--top-bar-actions-row));
   }
 
-  .top-bar-extra {
-    justify-content: space-between;
-    width: 100%;
-    margin-left: 0;
-    padding-top: var(--space-2);
+  .top-bar {
+    grid-template-areas:
+      "brand nav account"
+      "actions actions actions";
+    row-gap: 0;
+  }
+
+  .top-bar-end {
+    display: contents;
+  }
+
+  .account {
+    grid-area: account;
+    justify-self: end;
+  }
+
+  .top-bar-actions {
+    grid-area: actions;
+    justify-content: flex-end;
+    min-height: var(--top-bar-actions-row);
+    padding: var(--space-2) 0;
     border-top: 1px solid var(--color-rule);
+  }
+
+  .top-bar-actions + .account {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+/* Phones: the wordmark and account, then the views across the width, then the actions. */
+@media (max-width: 700px) {
+  .top-bar {
+    grid-template-areas:
+      "brand account"
+      "nav nav"
+      "actions actions";
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 0 var(--space-4);
+  }
+
+  .top-bar-nav {
+    padding-bottom: var(--space-2);
+  }
+
+  .segment {
+    flex: 1;
+  }
+
+  .segmented > li {
+    display: flex;
+    flex: 1;
+  }
+
+  /* The top bar scrolls away with the page here, so nothing reaches down from it. */
+  :root,
+  :root:has(.top-bar-actions) {
+    --top-bar-offset: 0px;
+    --dock-reach: 12rem;
+  }
+
+  .top-bar {
+    position: static;
+  }
+
+  .top-bar-actions {
+    justify-content: flex-start;
+  }
+
+  /* On a phone the number is left to screen readers, so the three buttons fit one row. */
+  .conversation-number {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .service-status {
@@ -623,64 +898,175 @@ input:disabled {
   }
 
   .main {
-    padding: var(--space-6) var(--space-4) var(--space-12);
-  }
-
-  .panel {
-    padding: var(--space-4);
+    padding: 0 var(--space-4);
   }
 }
 
-/* Sign-in pages: the brand and tagline over a hairline, then the form and the demo
-   accounts side by side. */
+/* Sign-in: one centred column on a faint green glow, the mark over a heading and one
+   line, then a large tile per demo account and the email form in a disclosure. */
+
+.main:has(> .sign-in) {
+  background: var(--gradient-glow);
+}
 
 .sign-in {
-  max-width: var(--sign-in-max);
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-16) 0;
+}
+
+.sign-in-box {
+  width: 100%;
+  max-width: var(--sign-in-width);
+  text-align: center;
+}
+
+.sign-in-mark {
+  --mark-size: 3rem;
+
+  margin: 0 auto var(--space-6);
+  border-radius: var(--radius-tile);
+  box-shadow: var(--shadow-mark);
+}
+
+.sign-in .view-heading {
   margin: 0 auto;
 }
 
-.sign-in-brand {
-  --mark-size: 3.5rem;
+.sign-in-lead {
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-muted);
+  line-height: var(--leading-snug);
+  text-wrap: pretty;
+}
 
+.sign-in-box > .status-warn {
+  margin: var(--space-5) 0 0;
+  text-align: left;
+}
+
+.tiles {
+  display: grid;
+  gap: var(--space-2-5);
+  margin: var(--space-7) 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+
+/* A demo tile: initials, who it is, and an arrow that turns into the busy state. */
+.tile {
+  display: grid;
+  grid-template-columns: var(--avatar-tile) minmax(0, 1fr) auto;
+  gap: 0 var(--space-3-5);
+  align-items: center;
+  width: 100%;
+  min-height: var(--tile-height);
+  padding: var(--space-3-5) var(--space-4);
+  border-color: var(--color-rule);
+  border-radius: var(--radius-lg);
+  font-weight: var(--weight-regular);
+  text-align: left;
+  white-space: normal;
+  box-shadow: var(--shadow-tile);
+}
+
+.tile .avatar {
+  --avatar-size: var(--avatar-tile);
+}
+
+.tile-text {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-4);
-  margin: var(--space-4) 0 var(--space-8);
-  padding-bottom: var(--space-8);
-  border-bottom: 1px solid var(--color-rule);
+  gap: var(--space-0-5);
+  min-width: 0;
 }
 
-.tagline {
-  max-width: var(--tagline-measure);
-  margin: 0;
+.tile-name {
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-size: var(--text-2xl);
-  font-weight: var(--weight-regular);
-  letter-spacing: var(--tracking-display);
-  line-height: var(--leading-tight);
-  text-wrap: balance;
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
 }
 
-.sign-in > .status-warn {
-  margin: 0 0 var(--space-6);
+.tile-description {
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
 }
 
-.sign-in-layout {
-  display: grid;
-  grid-template-columns: minmax(0, var(--sign-in-form)) minmax(0, 1fr);
-  gap: var(--space-8);
-  align-items: start;
+.tile-end {
+  display: flex;
+  align-items: center;
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+}
+
+.tile-end .icon {
+  stroke: var(--color-decor);
+}
+
+.tile[aria-busy="true"] {
+  border-color: var(--color-accent);
+}
+
+.tile[aria-disabled="true"]:not([aria-busy="true"]) {
+  box-shadow: none;
+}
+
+.tile[aria-disabled="true"]:not([aria-busy="true"]) .tile-text,
+.tile[aria-disabled="true"]:not([aria-busy="true"]) .avatar {
+  opacity: 0.6;
+}
+
+.sign-in-note {
+  margin: var(--space-3) 0 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+.sign-in-details {
+  margin-top: var(--space-6);
+}
+
+.sign-in-details > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-height);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  list-style: none;
+  cursor: pointer;
+  text-decoration-line: underline;
+  text-decoration-color: var(--color-border-strong);
+  text-underline-offset: 3px;
+  transition: color var(--duration-hover) var(--ease-hover);
+}
+
+.sign-in-details > summary::-webkit-details-marker {
+  display: none;
 }
 
 .sign-in-form {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
+  margin-top: var(--space-3);
+  padding: var(--space-5);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  text-align: left;
+  box-shadow: var(--shadow-tile);
 }
 
 .sign-in-form label {
+  color: var(--color-ink-secondary);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
 }
@@ -690,361 +1076,665 @@ input:disabled {
   margin-bottom: var(--space-2);
 }
 
+.sign-in-form .status-error {
+  margin: 0 0 var(--space-2);
+}
+
 .sign-in-form button[type="submit"] {
   width: 100%;
-  margin-top: var(--space-2);
-}
-
-.demo-accounts > .hint {
-  margin-bottom: var(--space-2);
-}
-
-/* A hairline list rather than boxed cards. */
-.demo-account-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
-  gap: 0 var(--space-6);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.demo-account {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: var(--space-4) 0;
-  border-top: 1px solid var(--color-rule);
-}
-
-/* Labels above values, so a whole email fits on one line in a narrow column. */
-.demo-account .facts {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  align-self: stretch;
-}
-
-.demo-account .facts dd {
-  margin-bottom: var(--space-2);
-}
-
-.demo-account code {
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background-color: var(--color-sunken);
-  color: var(--color-ink);
-}
-
-.demo-account-name {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-  line-height: var(--leading-snug);
-}
-
-.demo-account .hint {
-  margin: 0 0 var(--space-3);
+  margin-top: var(--space-1);
 }
 
 @media (max-width: 700px) {
-  .sign-in-brand {
-    --mark-size: 2.75rem;
-
-    margin: 0 0 var(--space-6);
-    padding-bottom: var(--space-6);
+  .sign-in {
+    justify-content: flex-start;
+    padding: var(--space-10) 0 var(--space-12);
   }
 
-  .tagline {
+  .sign-in .view-heading {
     font-size: var(--text-xl);
   }
-
-  .sign-in-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-6);
-  }
 }
 
-/* Chat: a reading column for the thread with the orders as a narrow rail beside it. */
+/* Chat: one calm column. The thread grows from the top and the composer stays docked at
+   the bottom of the window, over a short fade, while the page itself scrolls. */
 
-.view-chat {
-  max-width: calc(var(--measure) + var(--rail) + var(--space-12));
-  margin: 0 auto;
+.chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
 }
 
-.chat-layout {
-  display: grid;
-  grid-template-columns: minmax(0, var(--measure)) var(--rail);
-  gap: var(--space-12);
-  align-items: start;
+.chat-thread {
+  flex: 1;
+  padding-top: var(--space-8);
 }
 
-.chat-main {
-  min-width: 0;
+.chat-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-16) 0 var(--space-8);
+  text-align: center;
 }
 
-.chat-main > .toolbar {
-  margin-bottom: var(--space-6);
+.welcome-mark {
+  --mark-size: 3rem;
+
+  margin-bottom: var(--space-4);
+  border-radius: var(--radius-tile);
+  box-shadow: var(--shadow-mark);
 }
 
-/* The chat's one highlighted state: a raised card with the coral rule. */
-.banner {
-  margin: 0 0 var(--space-6);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-rule);
-  border-left: 3px solid var(--color-accent);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background-color: var(--color-surface);
-  color: var(--color-ink);
-  box-shadow: var(--shadow-raised);
+.welcome-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
 }
 
-.banner strong {
-  font-weight: var(--weight-semibold);
+.chat-welcome .welcome-hint,
+.chat-welcome .status-empty {
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-md);
 }
 
 .messages {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  margin: var(--space-6) 0;
-  padding: 0;
+  gap: var(--space-6);
+  margin: 0;
+  padding: 0 0 var(--space-6);
   list-style: none;
-}
-
-/* The agent writes on a raised card, the customer on the sunken well, the support team on
-   the success tint with a side rule: each sender also keeps its own label. */
-.message {
-  max-width: 85%;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-lg);
-  background-color: var(--color-surface);
 }
 
 .message p {
   margin: 0;
 }
 
-.message-label {
-  color: var(--color-ink-muted);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  line-height: var(--leading-body);
-  text-transform: uppercase;
-}
-
-.message > .message-label {
-  margin-bottom: var(--space-1);
-}
-
-.message-label code,
-.message-time {
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.message-time {
-  font-weight: var(--weight-regular);
-}
-
 .message-text {
+  color: var(--color-ink);
+  line-height: var(--leading-body);
   white-space: pre-wrap;
 }
 
+.message-label {
+  margin-bottom: var(--space-0-5);
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.message-sender {
+  color: var(--color-ink);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.message-time {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The customer, on the right in a soft bubble, with the time above it. */
 .message-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   align-self: flex-end;
-  border-color: transparent;
-  background-color: var(--color-sunken);
+  gap: var(--space-1);
+  max-width: min(var(--bubble-max), 85%);
 }
 
-.message-assistant {
-  align-self: flex-start;
+.message-user .message-label {
+  margin: 0;
+  font-size: var(--text-xs);
 }
 
-/* People from the support team stand out from the agent: another colour and a side rule. */
-.message-human {
-  align-self: flex-start;
-  border-color: transparent;
-  border-left: 3px solid var(--color-success);
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  background-color: var(--color-success-bg);
+.message-user .message-text {
+  padding: var(--space-2-5) var(--space-4);
+  border-radius: var(--radius-bubble);
+  background-color: var(--color-bubble-bg);
+  line-height: var(--leading-snug);
 }
 
-.message-human .message-label {
-  color: var(--color-success);
+/* Harbor and the support team, on the left as plain text beside an avatar. */
+.message-assistant,
+.message-human,
+.message-orphan,
+.message-callout {
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr);
+  gap: var(--space-3-5);
 }
 
-.message-trace-only {
-  align-self: stretch;
+.message-callout > .handoff-callout {
+  grid-column: 2;
+}
+
+.message-avatar {
+  display: grid;
+  place-items: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+}
+
+.message-avatar .harbor-mark {
+  --mark-size: var(--avatar-size);
+}
+
+.message-avatar-person {
+  border-radius: var(--radius-pill);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.message-body {
+  min-width: 0;
+  padding-top: var(--space-1);
+}
+
+.message-orphan .message-label {
+  font-style: italic;
+}
+
+/* What Harbor did: one quiet pill under the reply. It looks compact; its target reaches
+   the full control height. */
+.steps-pill {
+  position: relative;
+  min-height: var(--chip-height);
   max-width: 100%;
-  border-style: dashed;
-  background-color: transparent;
+  margin-top: var(--space-3);
+  padding: var(--space-1) var(--space-2-5) var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  text-align: left;
+  white-space: normal;
+  box-shadow: var(--shadow-tile);
 }
 
-/* The turn in flight: quiet lines beside a hairline, not cards. */
+.steps-pill::before {
+  position: absolute;
+  inset: var(--chip-reach) 0;
+  content: "";
+}
+
+.steps-pill[aria-expanded="true"] {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-bg);
+  color: var(--color-ink);
+}
+
+.pips {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-0-5);
+}
+
+.pip {
+  width: var(--pip-size);
+  height: var(--pip-size);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-pip-ok);
+}
+
+.pip[data-outcome="refused"],
+.pip[data-outcome="failed"] {
+  background-color: var(--color-pip-error);
+}
+
+.pip[data-outcome="escalate"] {
+  background-color: var(--color-pip-escalate);
+}
+
+.chevron {
+  flex: none;
+  width: var(--space-3-5);
+  height: var(--space-3-5);
+  stroke: var(--color-decor);
+}
+
+/* The handoff callout: warm amber under the reply that handed over. */
+.handoff-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2-5);
+  margin: var(--space-3-5) 0 0;
+  padding: var(--space-3) var(--space-3-5);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-card);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--text-ui);
+  line-height: var(--leading-snug);
+}
+
+.handoff-callout .icon {
+  flex: none;
+  margin-top: var(--space-0-5);
+}
+
+.handoff-callout strong {
+  font-weight: var(--weight-semibold);
+}
+
+/* The turn in flight: quiet lines with a pip each, in the reply's column. */
 .live-steps {
-  align-self: flex-start;
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr);
+  gap: var(--space-3-5);
+  align-items: center;
   color: var(--color-ink-muted);
   font-size: var(--text-sm);
 }
 
 .live-steps ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
   margin: 0;
-  padding-left: var(--space-3);
-  border-left: 1px solid var(--color-rule);
+  padding: 0;
   list-style: none;
 }
 
-/* The trace under each reply. */
-.trace {
-  margin-top: var(--space-2);
+.live-steps li li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.live-steps li li::before {
+  flex: none;
+  width: var(--pip-size);
+  height: var(--pip-size);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-decor);
+  content: "";
+}
+
+.live-steps [data-state="ok"]::before {
+  background-color: var(--color-pip-ok);
+}
+
+.live-steps [data-state="running"]::before,
+.live-steps [data-state="thinking"]::before {
+  background-color: var(--color-accent);
+}
+
+.live-steps [data-state="failed"]::before {
+  background-color: var(--color-pip-error);
+}
+
+/* The steps panel: a timeline of what Harbor did, then its notes and any handoff. */
+.steps-meta {
+  margin: var(--space-1) 0 0;
+  color: var(--color-ink-muted);
   font-size: var(--text-sm);
 }
 
-.trace summary {
-  width: fit-content;
-  min-height: var(--control-height);
-  padding: var(--space-2) 0;
-  color: var(--color-accent-strong);
+.timeline {
+  position: relative;
+  margin: var(--space-6) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.timeline::before {
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  left: calc(var(--dot-size) / 2 - 0.75px);
+  width: 1.5px;
+  background-color: var(--color-rule);
+  content: "";
+}
+
+.timeline-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--dot-size) minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-bottom: var(--space-5);
+}
+
+.timeline-item:last-child {
+  padding-bottom: 0;
+}
+
+.timeline-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border: 1.5px solid var(--color-success-border);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-surface);
+}
+
+.timeline-dot::after {
+  width: var(--dot-core);
+  height: var(--dot-core);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-pip-ok);
+  content: "";
+}
+
+[data-outcome="refused"] > .timeline-dot,
+[data-outcome="failed"] > .timeline-dot {
+  border-color: var(--color-error-border);
+}
+
+[data-outcome="refused"] > .timeline-dot::after,
+[data-outcome="failed"] > .timeline-dot::after {
+  background-color: var(--color-pip-error);
+}
+
+[data-outcome="escalate"] > .timeline-dot {
+  border-color: var(--color-warning-border);
+}
+
+[data-outcome="escalate"] > .timeline-dot::after {
+  background-color: var(--color-pip-escalate);
+}
+
+.timeline-body {
+  min-width: 0;
+  padding-top: var(--space-0-5);
+}
+
+.timeline-body p {
+  margin: 0;
+}
+
+.timeline-title {
+  color: var(--color-ink);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-snug);
+}
+
+.timeline-reason {
+  margin-top: var(--space-0-5);
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.timeline-body .timeline-tool {
+  margin-top: var(--space-1-5);
+}
+
+.timeline-tool code {
+  padding: var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background-color: var(--color-code-bg);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-2xs);
+}
+
+/* Native disclosures with a small chevron that turns as they open. */
+.details {
+  margin-top: var(--space-1);
+}
+
+.details > summary {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--chip-height);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  list-style: none;
   cursor: pointer;
   transition: color var(--duration-hover) var(--ease-hover);
 }
 
-.trace-body {
+.details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.details > summary::before {
+  width: var(--chevron-size);
+  height: var(--chevron-size);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform var(--duration-press) var(--ease-out);
+}
+
+.details[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.details > summary::after {
+  position: absolute;
+  inset: var(--chip-reach) 0;
+  content: "";
+}
+
+.details-body {
   margin-top: var(--space-1);
-  padding: var(--space-4);
-  border-radius: var(--radius-md);
-  background-color: var(--color-sunken);
-}
-
-.trace-body > :last-child {
-  margin-bottom: 0;
-}
-
-.trace-steps,
-.trace-memories {
-  margin: 0;
-  padding-left: var(--space-6);
-}
-
-.trace-memories li + li {
-  margin-top: var(--space-1);
-}
-
-.trace-step + .trace-step {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-rule);
-}
-
-.trace-step-head {
-  margin: 0;
-}
-
-.trace-step-head code {
-  color: var(--color-ink);
-  font-weight: var(--weight-semibold);
-}
-
-.trace-step pre {
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-3);
   border: 1px solid var(--color-rule);
-  border-radius: var(--radius-sm);
-  background-color: var(--color-surface);
+  border-radius: var(--radius-md);
+  background-color: var(--color-code-bg);
 }
 
-.trace-label {
+.details-body .details-label {
   margin: var(--space-3) 0 var(--space-1);
   color: var(--color-ink-muted);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
 }
 
-.trace-section > .trace-label:first-child {
+.details-body .details-label:first-child {
   margin-top: 0;
 }
 
-.trace-reason {
-  margin: var(--space-1) 0 0;
+.details-body pre {
+  color: var(--color-ink);
 }
 
-.trace-section,
-.trace-handoff {
-  margin: 0 0 var(--space-4);
-}
-
-/* Suggestions are pills that fill the composer; they never send. */
-.suggestions {
-  margin: var(--space-6) 0 var(--space-4);
-}
-
-.suggestion-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.suggestion-list button {
-  border-radius: var(--radius-pill);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-regular);
-}
-
-.composer {
+.steps-handoff {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
+  gap: var(--space-0-5);
+  margin: var(--space-6) 0 0;
+  padding: var(--space-3) var(--space-3-5);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: var(--text-sm);
 }
 
-.composer label {
-  font-size: var(--text-sm);
+.steps-handoff + .steps-handoff {
+  margin-top: var(--space-2);
+}
+
+.steps-handoff-title {
   font-weight: var(--weight-semibold);
 }
 
-.composer textarea {
-  width: 100%;
-  resize: vertical;
-  line-height: var(--leading-body);
+.notes-used {
+  margin-top: var(--space-6);
 }
 
-.composer-row {
+.note-list {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.composer-row .hint {
-  font-variant-numeric: tabular-nums;
-}
-
-/* The orders rail: what the store holds, to check the agent against. It scrolls with the
-   page rather than sticking with a scroller of its own, so no order is ever cut off and
-   there is no extra scroll area to reach by keyboard. */
-.orders-panel {
-  padding: var(--space-4);
-}
-
-.order-list {
+  flex-direction: column;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.order + .order {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-rule);
+.note-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+/* The dock: the suggestions and the composer, kept at the bottom of the window. */
+.chat-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  padding: var(--space-6) 0 var(--space-6);
+  background: var(--gradient-dock);
+}
+
+/* Suggestions are quiet chips that fill the composer; they never send. */
+.suggestions {
+  margin-bottom: var(--space-3);
+}
+
+.suggestions-hint {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  position: relative;
+  min-height: var(--chip-height);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+
+.chip::before {
+  position: absolute;
+  inset: var(--chip-reach) 0;
+  content: "";
+}
+
+/* The composer: one large rounded box with the round send button inside it. The ring
+   for keyboard focus is drawn around the whole box rather than the bare text area. */
+.composer {
+  padding: var(--space-3-5) var(--space-3) var(--space-2-5) var(--space-5);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xl);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-composer);
+  transition:
+    border-color var(--duration-hover) var(--ease-hover),
+    box-shadow var(--duration-hover) var(--ease-hover);
+}
+
+/* The ring sits over the box's own border, so focus reads as one clean green edge. */
+.composer:has(textarea:focus-visible) {
+  outline: var(--ring-width) solid var(--color-focus);
+  outline-offset: -1px;
+}
+
+.composer:has(textarea:disabled) {
+  background-color: var(--color-bg);
+  box-shadow: none;
+}
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: var(--composer-min);
+  max-height: var(--composer-max);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  line-height: var(--leading-body);
+  resize: none;
+  field-sizing: content;
+}
+
+.composer textarea:focus {
+  outline: none;
+}
+
+.composer textarea:disabled {
+  background-color: transparent;
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-1);
+}
+
+.composer-hint {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+.composer-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.send-button {
+  flex: none;
+  width: var(--control-height);
+  padding: 0;
+  border-color: var(--color-accent);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.send-button:disabled {
+  border-color: var(--color-sunken);
+  background-color: var(--color-sunken);
+}
+
+.send-button .icon {
+  stroke-width: 2;
+}
+
+/* Orders in the side panel: compact rows, the number and status, then the figures. */
+.order-list {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order {
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-rule);
+}
+
+.order:last-child {
+  border-bottom: 0;
 }
 
 .order-head {
@@ -1057,215 +1747,373 @@ input:disabled {
 }
 
 .order-id {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
+  font-size: var(--text-ui);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
+}
+
+.order-facts {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: var(--space-0-5) var(--space-3);
+  font-size: var(--text-xs);
 }
 
 @media (max-width: 700px) {
-  .chat-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-8);
+  .chat-thread {
+    padding-top: var(--space-6);
   }
 
-  .message {
-    max-width: 100%;
+  .chat-welcome {
+    padding: var(--space-10) 0 var(--space-6);
   }
 
-  /* The hint takes its own line and Send spans the width, an easy target for a thumb. */
-  .composer-row .hint {
-    flex-basis: 100%;
+  .message-user {
+    max-width: 92%;
   }
 
-  .composer-row button {
-    flex: 1 0 auto;
+  .message-assistant,
+  .message-human,
+  .message-orphan,
+  .message-callout {
+    gap: var(--space-2-5);
+  }
+
+  .live-steps {
+    gap: var(--space-2-5);
+  }
+
+  .chat-dock {
+    padding: var(--space-4) 0 var(--space-3);
+  }
+
+  /* One scrolling row of chips, so the dock stays short on a phone. */
+  .chips {
+    flex-wrap: nowrap;
+    margin: 0 calc(var(--space-4) * -1);
+    padding: var(--space-1) var(--space-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chip {
+    flex: none;
+  }
+
+  .composer {
+    padding: var(--space-3) var(--space-2) var(--space-2) var(--space-4);
+    border-radius: var(--radius-lg);
+  }
+
+  .composer-hint {
+    flex-direction: column;
+    gap: 0;
   }
 }
 
-/* Console: usage on top, then the ticket list and the open ticket side by side. */
+/* Console: the ticket cards in a pane on the left, the open ticket as a reading column. */
 
-.usage-panel {
-  margin-bottom: var(--space-8);
+.view-console {
+  margin: 0 calc(var(--space-6) * -1);
 }
 
-.usage-table {
-  width: 100%;
-  max-width: var(--table-max);
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-table th,
-.usage-table td {
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-rule);
-  text-align: right;
-}
-
-.usage-table td {
-  font-family: var(--font-mono);
-}
-
-.usage-table th:first-child {
-  padding-left: 0;
-  font-weight: var(--weight-regular);
-  text-align: left;
-}
-
-.usage-table th:last-child,
-.usage-table td:last-child {
-  padding-right: 0;
-}
-
-.usage-table thead th {
-  color: var(--color-ink-muted);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-label);
-  text-transform: uppercase;
-  vertical-align: bottom;
-}
-
-.usage-limit {
-  margin: var(--space-4) 0 var(--space-2);
-}
-
-.usage-paused {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background-color: var(--color-warning-bg);
-  color: var(--color-warning);
-}
-
-.console-layout {
+.console {
   display: grid;
-  grid-template-columns: var(--pane) minmax(0, 1fr);
-  gap: var(--space-6);
-  align-items: start;
+  flex: 1;
+  grid-template-columns: var(--ticket-list) minmax(0, 1fr);
 }
 
 .ticket-list {
-  padding: var(--space-4);
+  position: sticky;
+  top: var(--top-bar-offset);
+  align-self: start;
+  max-height: calc(100dvh - var(--top-bar-offset));
+  min-height: calc(100dvh - var(--top-bar-offset));
+  padding: var(--space-4) var(--space-3);
+  overflow-y: auto;
+  border-right: 1px solid var(--color-rule);
 }
 
-/* Tickets are full-width rows between hairlines; the open one has the coral bar. */
+.ticket-list > .status {
+  margin: var(--space-2) var(--space-2-5);
+}
+
+.ticket-list-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-2-5) var(--space-2-5);
+}
+
+.ticket-list-title {
+  font-size: var(--text-sm);
+  letter-spacing: 0;
+}
+
+.ticket-count {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .ticket-items {
   display: flex;
   flex-direction: column;
+  gap: var(--space-0-5);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.ticket-items li + li {
-  border-top: 1px solid var(--color-rule);
-}
-
-.ticket-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
+/* A ticket card: a person glyph, the customer and age, a preview line and the reason.
+   The open one is raised onto a white card. */
+.ticket-card {
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr) auto;
+  gap: var(--space-0-5) var(--space-3);
+  align-items: center;
   width: 100%;
   padding: var(--space-3);
-  border: 0;
-  border-radius: 0;
+  border-color: transparent;
+  border-radius: var(--radius-md);
   background-color: transparent;
   font-weight: var(--weight-regular);
   text-align: left;
+  white-space: normal;
 }
 
-.ticket-item[aria-current="true"] {
+.ticket-card[aria-current="true"] {
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+}
+
+.ticket-avatar {
+  display: grid;
+  grid-row: span 3;
+  align-self: start;
+  place-items: center;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: var(--radius-pill);
   background-color: var(--color-sunken);
-  box-shadow: inset 3px 0 0 var(--color-accent);
+  color: var(--color-ink-muted);
 }
 
-.ticket-item-head {
+.ticket-customer {
+  color: var(--color-ink);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+}
+
+.ticket-age {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.ticket-preview,
+.ticket-reason {
+  grid-column: 2 / 4;
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.ticket-preview {
+  color: var(--color-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-status-open {
+  color: var(--color-warning);
+  font-weight: var(--weight-medium);
+}
+
+.ticket-reason {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-ink-secondary);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.console-reading {
+  min-width: 0;
+  padding: var(--space-10) var(--space-6) var(--space-16);
+}
+
+.console-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 50vh;
+}
+
+.placeholder-glyph {
+  display: grid;
+  place-items: center;
+  width: var(--placeholder-glyph);
+  height: var(--placeholder-glyph);
+  border-radius: var(--radius-tile);
+  background-color: var(--color-sunken);
+  color: var(--color-ink-muted);
+}
+
+.placeholder-glyph .icon {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+.console-placeholder .status-empty,
+.console-placeholder .hint {
+  max-width: var(--placeholder-width);
+  margin: 0;
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+.ticket-detail {
+  max-width: var(--reading);
+  margin: 0 auto;
+}
+
+.ticket-heading {
+  width: fit-content;
+  max-width: 100%;
+  font-size: var(--text-xl);
+  letter-spacing: var(--tracking-display);
+}
+
+.ticket-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-}
-
-.ticket-number {
-  font-family: var(--font-mono);
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-muted);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-semibold);
-}
-
-.ticket-reason {
-  line-height: var(--leading-snug);
-  overflow-wrap: anywhere;
-}
-
-.ticket-detail h2 {
-  width: fit-content;
-  max-width: 100%;
-}
-
-.ticket-detail h2:focus {
-  outline: none;
-}
-
-.ticket-detail h2:focus-visible {
-  outline: var(--ring-width) solid var(--color-focus);
-  outline-offset: var(--ring-offset);
-}
-
-.ticket-detail section {
-  margin-top: var(--space-8);
 }
 
 .ticket-reason-line {
-  margin: 0 0 var(--space-1);
-}
-
-.handoff-facts {
-  gap: var(--space-2) var(--space-6);
+  margin: var(--space-2) 0 0;
+  color: var(--color-ink-secondary);
   font-size: var(--text-md);
+  line-height: var(--leading-snug);
 }
 
-.handoff-facts dt {
-  font-size: var(--text-sm);
+.ticket-detail > .status {
+  margin-top: var(--space-6);
 }
 
-.handoff-list {
+.handoff {
+  margin-top: var(--space-6);
+}
+
+.handoff-why {
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.handoff-why-label {
+  margin-bottom: var(--space-1-5);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+}
+
+.handoff-why p {
   margin: 0;
-  padding-left: var(--space-6);
+  line-height: var(--leading-body);
 }
 
-.handoff-list li + li {
-  margin-top: var(--space-1);
+.fact-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: var(--space-5) 0 0;
 }
 
-.handoff-reason {
-  display: block;
+.fact-card {
+  min-width: 0;
+  padding: var(--space-3-5) var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background-color: var(--color-surface);
+}
+
+.fact-card-wide {
+  grid-column: 1 / -1;
+}
+
+.fact-card dt {
   color: var(--color-ink-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
-/* The transcript snapshot: compact entries, coloured by sender as in the chat. */
+.fact-card dd {
+  margin: var(--space-1) 0 0;
+  line-height: var(--leading-snug);
+}
+
+.fact-value {
+  font-size: var(--text-lg);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.handoff-lists {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-6);
+  margin-top: var(--space-6);
+}
+
+.handoff-lists .small-heading {
+  margin-bottom: var(--space-3);
+}
+
+.timeline-compact {
+  margin-top: 0;
+}
+
+.timeline-compact .timeline-item {
+  padding-bottom: var(--space-4);
+}
+
+[data-outcome="unknown"] > .timeline-dot {
+  border-color: var(--color-rule);
+}
+
+[data-outcome="unknown"] > .timeline-dot::after {
+  background-color: var(--color-decor);
+}
+
+.ticket-transcript,
+.ticket-replies {
+  margin-top: var(--space-8);
+}
+
+/* The snapshot reads like the chat: the customer in a bubble, Harbor in plain text, and
+   tool steps as small code blocks. */
 .transcript-entries {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .transcript-entries + .transcript-entries {
-  margin-top: var(--space-2);
-}
-
-.transcript-entry {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-rule);
-  border-radius: var(--radius-md);
-  background-color: var(--color-surface);
+  margin-top: var(--space-3);
 }
 
 .transcript-entry p {
@@ -1274,29 +2122,58 @@ input:disabled {
 
 .transcript-entry > .message-label {
   margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.transcript-entry .message-text {
+  font-size: var(--text-ui);
 }
 
 .transcript-user {
-  border-color: transparent;
-  background-color: var(--color-sunken);
+  align-self: flex-end;
+  max-width: 85%;
+  padding: var(--space-2-5) var(--space-4);
+  border-radius: var(--radius-bubble);
+  background-color: var(--color-bubble-bg);
 }
 
-.transcript-human {
-  border-color: transparent;
-  border-left: 3px solid var(--color-success);
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background-color: var(--color-success-bg);
-}
-
-.transcript-human .message-label {
-  color: var(--color-success);
-}
-
-.transcript-tool,
+.transcript-assistant,
+.transcript-human,
 .transcript-note {
-  border-color: transparent;
-  background-color: var(--color-sunken);
-  font-size: var(--text-sm);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--color-rule);
+}
+
+.transcript-human,
+.transcript-note {
+  border-left-color: var(--color-warning-border);
+}
+
+/* Tool rows fold to one line: the raw JSON is there for whoever wants it, but it does not
+   push the conversation itself off the screen. */
+.transcript-tool {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md);
+  background-color: var(--color-code-bg);
+}
+
+.transcript-tool-details {
+  margin-top: 0;
+}
+
+.transcript-tool-details > summary {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.transcript-tool-details > summary code {
+  color: var(--color-ink);
+}
+
+.transcript-tool pre {
+  margin: var(--space-1) 0 var(--space-2);
+  color: var(--color-ink);
 }
 
 .transcript-handoff,
@@ -1306,114 +2183,199 @@ input:disabled {
   font-style: italic;
 }
 
-.transcript-handoff {
-  border-style: dashed;
-  background-color: transparent;
-}
-
-.transcript-omitted {
-  padding: var(--space-1) var(--space-3);
-}
-
 .reply-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin-top: var(--space-8);
-  padding-top: var(--space-6);
-  border-top: 1px solid var(--color-rule);
 }
 
-.reply-form label {
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
+.reply-form .composer-row {
+  flex-wrap: wrap;
 }
 
-.reply-form textarea {
+.reply-form .composer-row button {
+  min-height: var(--control-height);
+}
+
+/* On a phone the hint takes the whole row and the two buttons sit under it, right-aligned. */
+@media (max-width: 700px) {
+  .reply-form .composer-row {
+    justify-content: flex-end;
+  }
+
+  .reply-form .composer-hint {
+    flex-basis: 100%;
+  }
+}
+
+/* Usage in the side panel: a compact table and the limit line. */
+.usage-table {
   width: 100%;
-  resize: vertical;
+  margin-top: var(--space-4);
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
-.reply-form .toolbar {
-  margin: var(--space-2) 0 0;
+.usage-table th,
+.usage-table td {
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--color-rule);
+  text-align: right;
+  vertical-align: top;
 }
 
-.ticket-detail > .status-ok {
-  margin-top: var(--space-8);
+.usage-table th:first-child {
+  padding-left: 0;
+  color: var(--color-ink-secondary);
+  font-weight: var(--weight-regular);
+  text-align: left;
+}
+
+.usage-table thead th {
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  vertical-align: bottom;
+}
+
+.usage-limit {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.usage-paused {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-warning-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.usage .hint {
+  font-size: var(--text-xs);
 }
 
 @media (max-width: 700px) {
-  .console-layout {
+  .view-console {
+    margin: 0 calc(var(--space-4) * -1);
+  }
+
+  .console {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Long labels such as "Why the agent stopped" go above their values. */
-  .handoff-facts {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+  .ticket-list {
+    position: static;
+    max-height: none;
+    min-height: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--color-rule);
   }
 
-  .handoff-facts dd {
-    margin-bottom: var(--space-2);
+  .console-reading {
+    padding: var(--space-6) var(--space-4) var(--space-12);
+  }
+
+  .console-placeholder {
+    min-height: 0;
+  }
+
+  .fact-cards,
+  .handoff-lists {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-/* Memory: a reading column, one memory per row between hairlines. */
+/* Memory: the same centred column, one card per note. */
 
-.view-memory {
-  max-width: var(--measure);
-  margin: 0 auto;
+.memory-column {
+  padding: var(--space-10) 0 var(--space-16);
+}
+
+.page-intro {
+  margin-bottom: var(--space-6);
+}
+
+.page-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
+}
+
+.memories > .status-empty {
+  padding: var(--space-10) var(--space-6);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+.memory-toolbar {
+  justify-content: space-between;
+  margin-bottom: var(--space-3);
+}
+
+.memory-count {
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .memory-list {
   display: flex;
   flex-direction: column;
+  gap: var(--space-2-5);
   margin: 0;
   padding: 0;
-  border-bottom: 1px solid var(--color-rule);
   list-style: none;
 }
 
 .memory {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-2) var(--space-6);
+  gap: var(--space-2) var(--space-4);
   align-items: start;
-}
-
-/* Rows, not cards: the panel class each memory carries loses its box here. */
-.memory-list .memory {
-  padding: var(--space-4) 0;
-  border: 0;
-  border-top: 1px solid var(--color-rule);
-  border-radius: 0;
-  background-color: transparent;
-  box-shadow: none;
+  padding: var(--space-4) var(--space-3) var(--space-4) var(--space-5);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-lg);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-tile);
 }
 
 .memory-meta {
-  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   margin: 0;
   color: var(--color-ink-muted);
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
 }
 
 .memory-text {
+  grid-column: 1;
   margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-size: var(--text-lg);
-  line-height: var(--leading-snug);
+  line-height: var(--leading-body);
   white-space: pre-wrap;
+}
+
+.memory > button {
+  grid-row: 1 / span 2;
+  grid-column: 2;
+  align-self: center;
 }
 
 .confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
+  width: 100%;
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-error);
+  border: 1px solid var(--color-error-border);
   border-radius: var(--radius-md);
   background-color: var(--color-error-bg);
 }
@@ -1422,25 +2384,145 @@ input:disabled {
   flex-basis: 100%;
   margin: 0;
   color: var(--color-error);
+  font-size: var(--text-sm);
 }
 
 @media (max-width: 700px) {
-  .memory {
-    grid-template-columns: minmax(0, 1fr);
+  .memory-column {
+    padding: var(--space-6) 0 var(--space-12);
   }
 
-  .memory button {
+  .memory {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-4);
+  }
+
+  .memory > button {
+    grid-row: auto;
+    grid-column: 1;
     justify-self: start;
   }
 }
 
+/* The side panel. On wide screens it sits under the top bar on the right and the page
+   makes room for it; below 1000px it overlays the page at full height over a light
+   backdrop. It stays in the page while closed so it can slide out, and slides in from
+   the right on a strong ease-out, leaving faster than it came. */
+
+.side-panel {
+  position: fixed;
+  top: var(--top-bar-offset);
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: var(--panel-width);
+  border-left: 1px solid var(--color-rule);
+  background-color: var(--color-surface);
+  transition:
+    opacity var(--duration-panel-enter) var(--ease-out),
+    transform var(--duration-panel-enter) var(--ease-out);
+}
+
+.side-panel[data-open="false"] {
+  opacity: 0;
+  transform: translateX(var(--panel-distance));
+  pointer-events: none;
+  transition:
+    opacity var(--duration-panel-exit) var(--ease-exit),
+    transform var(--duration-panel-exit) var(--ease-exit);
+}
+
+@starting-style {
+  .side-panel[data-open="true"] {
+    opacity: 0;
+    transform: translateX(var(--panel-distance));
+  }
+}
+
+.side-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-3) 0 var(--space-6);
+}
+
+.side-panel-title {
+  font-size: var(--text-md);
+  letter-spacing: var(--tracking-heading);
+}
+
+.side-panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-6) var(--space-8);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.side-panel-backdrop {
+  display: none;
+}
+
+.icon {
+  width: var(--space-4);
+  height: var(--space-4);
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 1.75;
+}
+
+/* Room for the open panel, so it never covers the conversation on a wide screen. */
+@media (min-width: 1000px) {
+  .app:has(.side-panel[data-open="true"]) .main {
+    padding-right: var(--space-panel);
+  }
+}
+
+/* From 1500px the centred chat column (42.5rem) already clears a 23.75rem panel, so the
+   chat keeps its place rather than jumping left when the panel opens. The console's two
+   panes still fill the width, so it keeps the room. */
+@media (min-width: 1500px) {
+  .app:has(.side-panel[data-open="true"]) .main:has(.view-chat) {
+    padding-right: var(--space-6);
+  }
+}
+
+@media (max-width: 999px) {
+  .side-panel {
+    top: 0;
+    z-index: 40;
+    width: min(var(--panel-width), calc(100% - var(--space-8)));
+    box-shadow: var(--shadow-panel);
+  }
+
+  .side-panel-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: block;
+    background-color: var(--color-backdrop);
+    opacity: var(--backdrop-opacity);
+    transition: opacity var(--duration-panel-enter) var(--ease-out);
+  }
+
+  .side-panel-backdrop[data-open="false"] {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-panel-exit) var(--ease-exit);
+  }
+}
+
 /* Entrances. Only rows that arrive live (the customer's own message, the streamed steps,
-   the streamed reply) and the escalation banner fade and rise in, once, from their
-   starting style. Transitions rather than keyframes, so nothing replays on a re-render;
-   never inside the trace's <details>, which would replay on every open. */
+   the streamed reply) and the handoff callout fade and rise in, once, from their starting
+   style. Transitions rather than keyframes, so nothing replays on a re-render; never
+   inside the steps panel's disclosures, which would replay on every open. */
 .message-enter,
 .live-steps-enter li,
-.banner {
+.handoff-callout {
   transition:
     opacity var(--duration-enter) var(--ease-out),
     transform var(--duration-enter) var(--ease-out);
@@ -1449,7 +2531,7 @@ input:disabled {
 @starting-style {
   .message-enter,
   .live-steps-enter li,
-  .banner {
+  .handoff-callout {
     opacity: 0;
     transform: translateY(var(--enter-distance));
   }
@@ -1460,19 +2542,35 @@ input:disabled {
   :root {
     --press-scale: 1;
     --enter-distance: 0px;
+    --panel-distance: 0px;
     --duration-enter: 150ms;
+    --duration-panel-enter: 160ms;
+    --duration-panel-exit: 120ms;
+  }
+
+  .details > summary::before {
+    transition: none;
   }
 }
 
 /* Forced colours (Windows High Contrast and the like) drop box shadows and repaint
-   backgrounds, which would erase the current tab's underline and the selected ticket's
-   fill and bar. A border in a system colour survives and keeps both visible. */
+   backgrounds, which would erase the current segment's raised fill, the selected ticket's
+   card, the open pill's tint and the panel's edge. A border in a system colour survives
+   and keeps each visible. */
 @media (forced-colors: active) {
-  .tab[aria-current="page"] {
-    border-bottom: var(--ring-width) solid Highlight;
+  .segment[aria-current="page"] {
+    border: var(--ring-width) solid Highlight;
   }
 
-  .ticket-item[aria-current="true"] {
-    border-left: var(--ring-width) solid Highlight;
+  .ticket-card[aria-current="true"] {
+    border: var(--ring-width) solid Highlight;
+  }
+
+  .steps-pill[aria-expanded="true"] {
+    border-color: Highlight;
+  }
+
+  .side-panel {
+    border-left: 1px solid CanvasText;
   }
 }

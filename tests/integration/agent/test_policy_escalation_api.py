@@ -54,7 +54,7 @@ def _add_large_order(store: FakeStore) -> None:
         1,
         product="Espresso machine",
         total_cents=30_000,
-        delivered_days_ago=days_since_fake_now + 5,
+        delivered_days_ago=5 - days_since_fake_now,
     )
 
 

@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 export type View = "chat" | "console" | "memory";
 
-export const VIEWS: readonly View[] = ["chat", "console", "memory"];
+export const VIEWS: readonly View[] = ["chat", "memory", "console"];
 const DEFAULT_VIEW: View = "chat";
 
 export function viewFromHash(hash: string): View {

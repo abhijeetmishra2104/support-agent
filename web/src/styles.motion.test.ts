@@ -1,6 +1,7 @@
-// Feature 20: motion in styles.css stays calm and short. Only cheap properties transition,
-// nothing runs longer than 300 ms, hover movement is limited to fine pointers, entrances
-// apply only to rows that arrive live, and reduced motion removes movement.
+// Features 20 and 21: motion in styles.css stays calm and short. Only cheap properties
+// transition, nothing runs longer than 300 ms, hover movement is limited to fine pointers,
+// entrances apply only to rows that arrive live and to the opening side panel, the panel
+// leaves faster than it enters, and reduced motion removes movement.
 
 import { describe, expect, it } from "vitest";
 import css from "./styles.css?raw";
@@ -29,7 +30,9 @@ const MAX_DURATION_MS = 300;
 const TIMING_KEYWORDS = new Set(["ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"]);
 const HOVER_MEDIA = /\(\s*hover\s*:\s*hover\s*\)[\s\S]*\(\s*pointer\s*:\s*fine\s*\)/;
 const REDUCED_MOTION = /prefers-reduced-motion\s*:\s*reduce/;
-const ENTERING = [".message-enter", ".live-steps-enter li", ".banner"];
+const ENTERING = [".message-enter", ".live-steps-enter li", ".handoff-callout"];
+const PANEL_OPEN = '.side-panel[data-open="true"]';
+const PANEL_CLOSED = '.side-panel[data-open="false"]';
 
 function sheet(): { rules: CssRule[]; tokens: Map<string, string> } {
   return readStylesheet(css);
@@ -231,10 +234,10 @@ describe("entrances", () => {
     return rules.filter((rule) => inContext(rule, /^@starting-style\b/));
   }
 
-  it("starts only live messages, live steps and the banner from a starting style", () => {
+  it("starts only live messages, live steps, the handoff callout and the open panel from a starting style", () => {
     const { rules } = sheet();
     const selectors = new Set(startingStyleRules(rules).flatMap((rule) => rule.selectors));
-    expect([...selectors].sort()).toEqual([...ENTERING].sort());
+    expect([...selectors].sort()).toEqual([...ENTERING, PANEL_OPEN].sort());
   });
 
   it("starts each entrance transparent and moved by the entrance distance", () => {
@@ -261,6 +264,96 @@ describe("entrances", () => {
   });
 });
 
+describe("the side panel", () => {
+  /** Transition items of rules (outside @starting-style) whose selector list holds `selector`. */
+  function itemsFor(rules: CssRule[], tokens: ReadonlyMap<string, string>, selector: string): TransitionItem[] {
+    return transitionItems(rules, tokens).filter(
+      (item) => !inContext(item.rule, /^@starting-style\b/) && item.rule.selectors.includes(selector),
+    );
+  }
+
+  function lastDeclared(rules: CssRule[], selector: string, property: string): string | undefined {
+    return rules
+      .filter((rule) => !inContext(rule, /^@starting-style\b/) && rule.selectors.includes(selector))
+      .map((rule) => declared(rule, property))
+      .filter((value) => value !== undefined)
+      .at(-1);
+  }
+
+  it("starts the opening panel transparent and moved by the panel distance", () => {
+    const { rules } = sheet();
+    const own = rules.filter((rule) => inContext(rule, /^@starting-style\b/) && rule.selectors.includes(PANEL_OPEN));
+    expect(own.length, `no @starting-style for ${PANEL_OPEN}`).toBeGreaterThan(0);
+    const opacity = own.map((rule) => declared(rule, "opacity")).filter((v) => v !== undefined).at(-1);
+    const transform = own.map((rule) => declared(rule, "transform")).filter((v) => v !== undefined).at(-1);
+    expect(opacity).toBe("0");
+    expect(varNames(transform ?? ""), `transform ${transform ?? "(none)"}`).toContain("--panel-distance");
+  });
+
+  it("slides in on the panel-enter duration with a strong ease-out, moving opacity and transform", () => {
+    const { rules, tokens } = sheet();
+    const items = itemsFor(rules, tokens, ".side-panel");
+    for (const property of ["opacity", "transform"]) {
+      const own = items.filter((item) => item.property === property);
+      expect(own.length, `.side-panel does not transition ${property}`).toBeGreaterThan(0);
+      for (const item of own) {
+        expect(item.writtenTimes, item.text).toContain("var(--duration-panel-enter)");
+        expect(item.writtenEasings, item.text).toContain("var(--ease-out)");
+      }
+    }
+  });
+
+  it("leaves on the shorter panel-exit duration, moving opacity and transform", () => {
+    const { rules, tokens } = sheet();
+    const items = itemsFor(rules, tokens, PANEL_CLOSED);
+    for (const property of ["opacity", "transform"]) {
+      const own = items.filter((item) => item.property === property);
+      expect(own.length, `${PANEL_CLOSED} does not transition ${property}`).toBeGreaterThan(0);
+      for (const item of own) {
+        expect(item.writtenTimes, item.text).toContain("var(--duration-panel-exit)");
+        expect(item.writtenEasings, item.text).toContain("var(--ease-exit)");
+      }
+    }
+  });
+
+  it("hides the closed panel: transparent, moved by the panel distance, not clickable", () => {
+    const { rules } = sheet();
+    expect(lastDeclared(rules, PANEL_CLOSED, "opacity")).toBe("0");
+    expect(varNames(lastDeclared(rules, PANEL_CLOSED, "transform") ?? "")).toContain("--panel-distance");
+    expect(lastDeclared(rules, PANEL_CLOSED, "pointer-events")).toBe("none");
+  });
+
+  it("enters in about 240 ms and leaves faster, in about 180 ms", () => {
+    const { tokens } = sheet();
+    const enter = parseMs(tokens.get("--duration-panel-enter") ?? "");
+    const exit = parseMs(tokens.get("--duration-panel-exit") ?? "");
+    expect(enter, "--duration-panel-enter").not.toBeNull();
+    expect(exit, "--duration-panel-exit").not.toBeNull();
+    expect(enter ?? 0).toBeGreaterThanOrEqual(200);
+    expect(enter ?? 0).toBeLessThanOrEqual(260);
+    expect(exit ?? 0).toBeGreaterThanOrEqual(150);
+    expect(exit ?? 0).toBeLessThanOrEqual(200);
+    expect(exit ?? 0).toBeLessThan(enter ?? 0);
+  });
+
+  it("uses a cubic-bezier ease-out and exit easing from tokens", () => {
+    const { tokens } = sheet();
+    expect(resolveVars(tokens.get("--ease-out") ?? "", tokens).replace(/\s+/g, "")).toBe("cubic-bezier(0.23,1,0.32,1)");
+    const exit = resolveVars(tokens.get("--ease-exit") ?? "", tokens);
+    expect(exit, "--ease-exit is not set").not.toBe("");
+    expect(isTimingFunction(exit), `--ease-exit is ${exit}`).toBe(true);
+  });
+
+  it("fades the backdrop with opacity alone", () => {
+    const { rules, tokens } = sheet();
+    const items = transitionItems(rules, tokens).filter(
+      (item) => item.text !== "none" && item.rule.selectors.some((s) => s.startsWith(".side-panel-backdrop")),
+    );
+    expect(items.length, "the backdrop has no transition").toBeGreaterThan(0);
+    expect(items.map((item) => item.property).filter((property) => property !== "opacity")).toEqual([]);
+  });
+});
+
 describe("reduced motion", () => {
   function reducedRootDeclarations(rules: CssRule[]): Map<string, string> {
     const values = new Map<string, string>();
@@ -284,6 +377,12 @@ describe("reduced motion", () => {
     const reduced = reducedRootDeclarations(rules);
     expect(Number(reduced.get("--press-scale"))).toBe(1);
     expect(["0", "0px"]).toContain(reduced.get("--enter-distance"));
+  });
+
+  it("stops the side panel sliding", () => {
+    const { rules } = sheet();
+    const reduced = reducedRootDeclarations(rules);
+    expect(["0", "0px"]).toContain(reduced.get("--panel-distance"));
   });
 });
 

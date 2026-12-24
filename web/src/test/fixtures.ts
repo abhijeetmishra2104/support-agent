@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createElement } from "react";
 import { expect, vi } from "vitest";
 import { App } from "../App.tsx";
+import { SIDE_PANEL_ID } from "../hooks/useSidePanel.ts";
 import type {
   Account,
   Conversation,
@@ -782,8 +783,42 @@ export async function startConversation(user: UserEvent): Promise<HTMLTextAreaEl
   return box;
 }
 
-/** Fills in the sign-in form on screen and submits it. */
+/** The visible headings of the two sign-in pages. */
+export const SIGN_IN_HEADING = {
+  customer: "Help with your orders, any time",
+  staff: "Answer what Harbor hands over",
+} as const;
+
+/** The summary of the disclosure that holds the email-and-password form. */
+export const EMAIL_FORM_SUMMARY = "Sign in with email and password";
+
+/** The <details> that holds the email-and-password form. */
+export async function findEmailFormDisclosure(): Promise<HTMLDetailsElement> {
+  const email = await screen.findByLabelText<HTMLInputElement>(/^email/i);
+  const details = email.closest("details");
+  if (details === null) {
+    throw new Error("the email field is not inside a <details> disclosure");
+  }
+  return details;
+}
+
+/** Opens the email-and-password disclosure, as a person would, if it is closed. */
+export async function openEmailForm(user: UserEvent): Promise<HTMLDetailsElement> {
+  const details = await findEmailFormDisclosure();
+  if (!details.open) {
+    const summary = details.querySelector("summary");
+    if (summary === null || summary.parentElement !== details) {
+      throw new Error("the email form's disclosure has no summary");
+    }
+    await user.click(summary);
+  }
+  await waitFor(() => expect(details.open).toBe(true));
+  return details;
+}
+
+/** Opens the email-and-password form, fills it in and submits it. */
 export async function signIn(user: UserEvent, account: Pick<FakeAccount, "email" | "password">): Promise<void> {
+  await openEmailForm(user);
   const email = await screen.findByLabelText<HTMLInputElement>(/^email/i);
   const password = screen.getByLabelText<HTMLInputElement>(/^password/i);
   await user.clear(email);
@@ -822,18 +857,92 @@ export async function sendMessage(user: UserEvent, text: string): Promise<void> 
   await user.click(screen.getByRole("button", { name: /^send$/i }));
 }
 
-export function traces(): HTMLDetailsElement[] {
-  return Array.from(document.querySelectorAll("details"));
+/** The heading, and so the accessible name, of the side panel showing a reply's steps. */
+export const STEPS_HEADING = "What Harbor did";
+
+/** The open side panel named `name`, or null. Role queries skip the closed panel, which
+ * stays in the document with aria-hidden so it can slide out. */
+export function openRegion(name: string): HTMLElement | null {
+  return screen.queryByRole("region", { name });
 }
 
-/** Waits for a trace (<details>) whose text includes every one of `parts`. */
-export async function findTrace(...parts: string[]): Promise<HTMLDetailsElement> {
+/** The side panel showing a reply's steps, when it is open. */
+export function stepsPanel(): HTMLElement | null {
+  return openRegion(STEPS_HEADING);
+}
+
+/** Every "What Harbor did" pill in the thread: the buttons in the main region that report
+ * aria-expanded, outside the side panel itself. */
+export function pills(): HTMLElement[] {
+  const main = screen.queryByRole("main");
+  if (main === null) {
+    return [];
+  }
+  return within(main)
+    .queryAllByRole("button")
+    .filter((button) => button.hasAttribute("aria-expanded") && button.closest(`#${SIDE_PANEL_ID}`) === null);
+}
+
+/** The pill in the thread row (<li>) that shows `text`. */
+export function pillFor(text: string): HTMLElement {
+  const row = screen.getByText(text).closest("li");
+  if (row === null) {
+    throw new Error(`no thread row shows ${text}`);
+  }
+  const pill = within(row)
+    .queryAllByRole("button")
+    .find((button) => button.hasAttribute("aria-expanded"));
+  if (pill === undefined) {
+    throw new Error(`the row showing ${text} has no steps pill`);
+  }
+  return pill;
+}
+
+/** Presses the pill under the reply that shows `replyText` and waits for its steps panel. */
+export async function openSteps(user: UserEvent, replyText: string): Promise<HTMLElement> {
+  const pill = await waitFor(() => pillFor(replyText));
+  if (pill.getAttribute("aria-expanded") !== "true") {
+    await user.click(pill);
+  }
   return waitFor(() => {
-    const found = traces().find((details) => parts.every((part) => details.textContent.includes(part)));
-    if (found === undefined) {
-      throw new Error(`no trace containing ${parts.join(", ")}`);
+    const panel = stepsPanel();
+    if (panel === null) {
+      throw new Error("the steps panel did not open");
     }
-    return found;
+    expect(pill.getAttribute("aria-expanded")).toBe("true");
+    return panel;
+  });
+}
+
+/** Presses "Orders" or "Usage" in the top bar and waits for its side panel. */
+export async function openPanel(user: UserEvent, name: "Orders" | "Usage"): Promise<HTMLElement> {
+  const button = await within(screen.getByRole("banner")).findByRole("button", { name });
+  if (button.getAttribute("aria-expanded") !== "true") {
+    await user.click(button);
+  }
+  return screen.findByRole("region", { name });
+}
+
+/**
+ * Waits for a reply's steps panel whose text includes every one of `parts`. The steps live
+ * in the side panel, opened from the pill under each reply, so this presses the pills in
+ * turn (one per check, as the thread settles) until the panel shows a turn with every
+ * part, and returns that panel. The panel holds each step's title, tool name and the
+ * arguments and result in a native "Details" disclosure.
+ */
+export async function findTrace(...parts: string[]): Promise<HTMLElement> {
+  return waitFor(() => {
+    const shown = stepsPanel();
+    if (shown !== null && parts.every((part) => shown.textContent.includes(part))) {
+      return shown;
+    }
+    const all = pills();
+    const open = all.findIndex((pill) => pill.getAttribute("aria-expanded") === "true");
+    const next = all[(open + 1) % Math.max(all.length, 1)];
+    if (next !== undefined && next !== all[open]) {
+      next.click();
+    }
+    throw new Error(`no steps panel containing ${parts.join(", ")}`);
   });
 }
 
