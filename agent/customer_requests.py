@@ -473,6 +473,16 @@ def customer_messages(history: Iterable[object]) -> list[str]:
 # The one amount a message asks to have refunded, and whether it asks about a refund at all
 
 
+# Words that make a refund sentence a question about one, or one that waits on something:
+# "Is a $45 refund possible?", "Would I get $45 back if I return it?", "If it breaks again,
+# refund the $45", "Do you refund $45 orders?". A plain request ("Can you refund the $45?")
+# has none of them.
+_HYPOTHETICAL: Final = re.compile(
+    r"\b(?:if|unless|when|whether|in\s+case|possible|eligible|allowed|would\s+i|could\s+i\s+have"
+    r"|do\s+you|does|is\s+(?:a|it|there)|are\s+(?:refunds|you))\b"
+)
+
+
 def requested_refund_cents(text: str) -> int | None:
     """The one amount the message asks to have refunded, in cents; None when it asks for no
     amount or for two different ones. The same wording, negation, put-off and price checks
@@ -485,6 +495,10 @@ def requested_refund_cents(text: str) -> int | None:
         return None
     amounts: set[int] = set()
     for sentence in _sentences(text):
+        if _HYPOTHETICAL.search(sentence):
+            # A question about whether a refund could be had, or one that waits on something,
+            # is not a request to make it now.
+            continue
         matches = [m for pattern in _REFUND_REQUESTS for m in pattern.finditer(sentence)]
         if not matches:
             continue
