@@ -123,7 +123,11 @@
   --ticket-list: 22.5rem;
   --sign-in-width: 26.25rem;
   --placeholder-width: 22rem;
+  --placeholder-glyph: 3rem;
   --top-bar-height: 3.75rem;
+  /* How far the sticky top bar reaches down: one row, or two when the actions wrap. */
+  --top-bar-offset: var(--top-bar-height);
+  --top-bar-actions-row: 3.5625rem;
   --control-height: 2.5rem;
   --segment-height: 2.125rem;
   --segment-reach: calc((var(--control-height) - var(--segment-height)) / -2);
@@ -341,15 +345,11 @@ input:disabled {
   outline-offset: var(--ring-offset);
 }
 
-/* Headings take focus from script on a view switch or a panel opening; the ring shows
-   only when the browser judges it keyboard focus. */
+/* Headings take focus from script (a view switch, a panel opening, a ticket picked) so
+   reading starts there. They are not controls, so they draw no ring; every interactive
+   element keeps the one above. */
 [tabindex="-1"]:focus {
   outline: none;
-}
-
-[tabindex="-1"]:focus-visible {
-  outline: var(--ring-width) solid var(--color-focus);
-  outline-offset: var(--ring-offset);
 }
 
 .visually-hidden {
@@ -471,7 +471,7 @@ input:disabled {
   z-index: 10;
   display: grid;
   grid-template-areas: "brand nav end";
-  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: var(--space-4);
   min-height: var(--top-bar-height);
@@ -543,6 +543,11 @@ input:disabled {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+}
+
+.top-bar-actions button {
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
 }
 
 .account {
@@ -774,14 +779,30 @@ input:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* Medium widths: the actions take a second row under the wordmark, views and account. */
-@media (max-width: 1099px) {
+/* Where the one row is tight, the conversation number is left to screen readers (it
+   comes back on the second row at medium widths). */
+@media (min-width: 1280px) and (max-width: 1439px) {
+  .conversation-number {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Medium widths: the actions take a second row under the wordmark, views and account,
+   so the views stay centred and nothing crowds. */
+@media (max-width: 1279px) {
+  :root:has(.top-bar-actions) {
+    --top-bar-offset: calc(var(--top-bar-height) + var(--top-bar-actions-row));
+  }
+
   .top-bar {
-    position: static;
     grid-template-areas:
       "brand nav account"
       "actions actions actions";
-    grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
     row-gap: 0;
   }
 
@@ -796,8 +817,8 @@ input:disabled {
 
   .top-bar-actions {
     grid-area: actions;
-    flex-wrap: wrap;
     justify-content: flex-end;
+    min-height: var(--top-bar-actions-row);
     padding: var(--space-2) 0;
     border-top: 1px solid var(--color-rule);
   }
@@ -832,8 +853,22 @@ input:disabled {
     flex: 1;
   }
 
+  .top-bar {
+    position: static;
+  }
+
   .top-bar-actions {
     justify-content: flex-start;
+  }
+
+  /* On a phone the number is left to screen readers, so the three buttons fit one row. */
+  .conversation-number {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .service-status {
@@ -1767,10 +1802,10 @@ input:disabled {
 
 .ticket-list {
   position: sticky;
-  top: var(--top-bar-height);
+  top: var(--top-bar-offset);
   align-self: start;
-  max-height: calc(100dvh - var(--top-bar-height));
-  min-height: calc(100dvh - var(--top-bar-height));
+  max-height: calc(100dvh - var(--top-bar-offset));
+  min-height: calc(100dvh - var(--top-bar-offset));
   padding: var(--space-4) var(--space-3);
   overflow-y: auto;
   border-right: 1px solid var(--color-rule);
@@ -1887,14 +1922,33 @@ input:disabled {
 }
 
 .console-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 50vh;
+}
+
+.placeholder-glyph {
   display: grid;
   place-items: center;
-  min-height: 50vh;
+  width: var(--placeholder-glyph);
+  height: var(--placeholder-glyph);
+  border-radius: var(--radius-tile);
+  background-color: var(--color-sunken);
+  color: var(--color-ink-muted);
+}
+
+.placeholder-glyph .icon {
+  width: var(--space-5);
+  height: var(--space-5);
 }
 
 .console-placeholder .status-empty,
 .console-placeholder .hint {
   max-width: var(--placeholder-width);
+  margin: 0;
   font-size: var(--text-md);
   text-align: center;
 }
@@ -2156,14 +2210,6 @@ input:disabled {
   font-size: var(--text-xs);
 }
 
-@media (max-width: 1099px) {
-  .ticket-list {
-    top: 0;
-    max-height: 100dvh;
-    min-height: 100dvh;
-  }
-}
-
 @media (max-width: 700px) {
   .view-console {
     margin: 0 calc(var(--space-4) * -1);
@@ -2321,7 +2367,7 @@ input:disabled {
 
 .side-panel {
   position: fixed;
-  top: var(--top-bar-height);
+  top: var(--top-bar-offset);
   right: 0;
   bottom: 0;
   z-index: 20;

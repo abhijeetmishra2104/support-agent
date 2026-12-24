@@ -38,6 +38,11 @@ export function ConsoleView({ focusHeading, panel }: ConsoleViewProps) {
             <TicketDetail key={selectedId} ticketId={selectedId} onChanged={tickets.refresh} />
           ) : (
             <div className="console-placeholder">
+              <span className="placeholder-glyph" aria-hidden="true">
+                <svg focusable="false" viewBox="0 0 16 16" width="16" height="16" className="icon">
+                  <path d="M2.5 4.5h11v7h-11zM2.5 4.5l5.5 4 5.5-4" />
+                </svg>
+              </span>
               {hasTickets ? (
                 <Empty>Pick a ticket to read the agent's summary and reply.</Empty>
               ) : (

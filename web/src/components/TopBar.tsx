@@ -71,8 +71,17 @@ export function TopBar({ views, current, onSelect, signedIn, actions }: TopBarPr
               Signed in as <strong className="text">{signedIn.name}</strong>
               {signedIn.roleLabel !== null && <> ({signedIn.roleLabel})</>}
             </span>
-            <button type="button" className="quiet" onClick={signedIn.onSignOut} disabled={signedIn.signingOut}>
-              {signedIn.signingOut ? "Signing out…" : "Sign out"}
+            <button
+              type="button"
+              className="icon-button"
+              title="Sign out"
+              onClick={signedIn.onSignOut}
+              disabled={signedIn.signingOut}
+            >
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16" className="icon">
+                <path d="M6.5 2.5h-3v11h3M10 5l3 3-3 3M13 8H6.5" />
+              </svg>
+              <span className="visually-hidden">{signedIn.signingOut ? "Signing out…" : "Sign out"}</span>
             </button>
           </div>
         )}
