@@ -1007,7 +1007,9 @@ input:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-/* The orders rail: what the store holds, to check the agent against. */
+/* The orders rail: what the store holds, to check the agent against. It scrolls with the
+   page rather than sticking with a scroller of its own, so no order is ever cut off and
+   there is no extra scroll area to reach by keyboard. */
 .orders-panel {
   padding: var(--space-4);
 }
@@ -1038,18 +1040,6 @@ input:disabled {
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   font-weight: var(--weight-medium);
-}
-
-/* Beside the thread, the rail stays in view while the thread scrolls; it scrolls on its
-   own if it is taller than the window. */
-@media (min-width: 701px) {
-  .orders-panel {
-    position: sticky;
-    top: var(--space-6);
-    max-height: calc(100vh - var(--space-12));
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
 }
 
 @media (max-width: 700px) {
