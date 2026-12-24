@@ -20,9 +20,9 @@ The web UI gets a coherent visual identity for the mock store, "Harbor": a light
   - ivory background `#F6F2EA`, raised surface `#FFFDF8`, sunken surface `#EFE9DE`
   - ink text `#17233B`, muted text a darker ink-grey that passes WCAG AA on every background it is used on
   - rule/border a warm grey
-  - coral accent `#E2553A` for the primary action and the one highlighted state per view; a darker coral for text on light backgrounds where `#E2553A` fails AA
+  - coral accent `#E2553A` for non-text accents (the mark's line, the current tab, the selected ticket, the escalation banner's rule); a darker coral of the same hue, `#B83A22`, for coral text and the primary button's fill, because no text colour reaches 4.5:1 on `#E2553A`
   - status colours (error, warning, success) muted to sit in the palette, each passing AA for its text
-- **Type.** Headings and the wordmark use a system serif stack (`ui-serif, "New York", "Iowan Old Style", Georgia, serif`); body uses the system sans stack; the agent trace, tool names, ids and amounts in the console use a system monospace stack (`ui-monospace, "SF Mono", Menlo, monospace`) with tabular numbers. A modular scale (about 1.25) defined as tokens; no font files are added.
+- **Type.** Headings and the wordmark use a system serif stack (`ui-serif, "New York", "Iowan Old Style", Georgia, serif`); body uses the system sans stack; the agent trace, tool names, ids and amounts in the console use a system monospace stack (`ui-monospace, "SF Mono", Menlo, monospace`) with tabular numbers. A modular scale of 1.25 above body size, with 0.875 and 0.75 steps below it so hints and badges stay legible, defined as tokens; no font files are added.
 - **Layout.** A centred reading column for chat and memory, a two-pane layout for the console (ticket list, ticket detail) that stacks on narrow screens. Generous whitespace, thin rules instead of heavy boxes, 8-point spacing tokens, one radius token family.
 - **Tokens.** All colours, type sizes, spacing, radii, shadows, durations and easings are CSS custom properties in one place at the top of `web/src/styles.css`; component rules use only tokens.
 
@@ -32,7 +32,7 @@ The web UI gets a coherent visual identity for the mock store, "Harbor": a light
 - The only text changes: the app title "Support agent demo" becomes the Harbor wordmark (with "Support" label) and the document title becomes "Harbor support"; the sign-in view gains the tagline. The README still describes the project as a support agent for a mock store.
 - **Motion** (CSS only, transitions not keyframes for anything that can be re-triggered):
   - buttons scale to 0.97 on press (about 140 ms, strong ease-out);
-  - a new message, a new trace row and the escalation banner enter with opacity plus a small upward translate (about 200 ms ease-out); messages already on screen never re-animate;
+  - rows that arrive live in this view (the customer's own message, streamed steps, the streamed reply) and the escalation banner enter with opacity plus a small upward translate (about 200 ms ease-out); rows loaded from the transcript, including support-team replies that arrive by polling, appear without movement, so nothing re-animates when the view is shown again;
   - hover effects only under `(hover: hover) and (pointer: fine)`;
   - nothing animates on keyboard-driven actions such as sending with Enter beyond the new message's own entrance, and no animation exceeds 300 ms;
   - under `prefers-reduced-motion: reduce` movement is removed and only short opacity changes remain;
