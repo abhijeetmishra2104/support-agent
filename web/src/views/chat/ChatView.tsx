@@ -52,23 +52,24 @@ export function ChatView({ focusHeading, customerId, session, panel }: ChatViewP
         Chat
       </ViewHeading>
       <ChatThread customerId={customerId} session={session} panel={panel} items={items} traces={traces} />
-      {/* Rendered whenever the panel holds steps, even a previous conversation's (then
-          empty): the openers' aria-controls must always name an element on the page. */}
-      {content?.kind === "steps" && (
+      {/* One panel element for steps and orders, so switching swaps what it shows instead
+          of replaying the slide-in. It is rendered whenever it holds either, even a
+          previous conversation's steps (then empty), so the openers' aria-controls always
+          name an element on the page. */}
+      {(content?.kind === "steps" || content?.kind === "orders") && (
         <SidePanel
-          title="What Harbor did"
+          title={content.kind === "orders" ? "Orders" : "What Harbor did"}
           open={panel.open}
-          contentKey={stepsTurn === null ? "steps-none" : `steps-${stepsTurn}`}
+          contentKey={content.kind === "orders" ? "orders" : stepsTurn === null ? "steps-none" : `steps-${stepsTurn}`}
           onClose={panel.close}
         >
-          {stepsTurn !== null && (
-            <StepsContent trace={traces.get(stepsTurn)} memories={session.memories.get(stepsTurn) ?? []} />
+          {content.kind === "orders" ? (
+            <OrdersContent orders={orders} />
+          ) : (
+            stepsTurn !== null && (
+              <StepsContent trace={traces.get(stepsTurn)} memories={session.memories.get(stepsTurn) ?? []} />
+            )
           )}
-        </SidePanel>
-      )}
-      {content?.kind === "orders" && (
-        <SidePanel title="Orders" open={panel.open} contentKey="orders" onClose={panel.close}>
-          <OrdersContent orders={orders} />
         </SidePanel>
       )}
     </section>
