@@ -4,95 +4,147 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces: ivory page, raised panels, sunken wells, and a tint per status. */
-  --color-bg: #F6F2EA;
-  --color-surface: #FFFDF8;
-  --color-sunken: #EFE9DE;
-  --color-error-bg: #F8E3DF;
-  --color-warning-bg: #F6E7C1;
-  --color-success-bg: #E1EEDD;
+  /* Surfaces: a warm off-white page, white cards, a soft well for the segmented control
+     and the customer's bubble, and a tint per status. */
+  --color-bg: #FBFAF8;
+  --color-surface: #FFFFFF;
+  --color-sunken: #F1EFEB;
+  --color-bubble-bg: #EFEDE8;
+  --color-code-bg: #F6F5F2;
+  --color-accent-bg: #E6EFEA;
+  --color-glow-bg: #E3EFE9;
+  --color-success-bg: #E6F2EB;
+  --color-error-bg: #FBEAE7;
+  --color-warning-bg: #FFF8EC;
 
-  /* Text. */
-  --color-ink: #17233B;
-  --color-ink-muted: #545C6B;
+  /* Text: ink, a softer ink for secondary copy, and a muted grey that still reads at
+     4.5:1 on every surface above. */
+  --color-ink: #1C1B19;
+  --color-ink-secondary: #44413C;
+  --color-ink-muted: #6E6A63;
 
-  /* The coral accent. No text colour reaches 4.5:1 on #E2553A, so it marks shapes only
-     (the mark's line, the current tab, the selected ticket, the banner's rule); the darker
-     coral is the one used for text and for the primary button's fill. */
-  --color-accent: #E2553A;
-  --color-accent-strong: #B83A22;
-  --color-accent-strong-hover: #9F311C;
-  --color-on-accent: #FFFDF8;
-  --color-focus: #B83A22;
+  /* The one accent: deep green. White on it is 6:1, so it carries the primary button,
+     the send button and the mark's tile, and it is the focus ring. */
+  --color-accent: #1F6F5C;
+  --color-accent-hover: #185A4A;
+  --color-on-accent: #FFFFFF;
+  --color-focus: #1F6F5C;
 
-  /* Status text, each readable on its own tint. */
-  --color-error: #9B2C2C;
-  --color-warning: #7A5300;
-  --color-success: #2F6B3F;
+  /* Status text, each readable on its own tint, the page and a card. */
+  --color-success: #2E6B47;
+  --color-error: #A3352A;
+  --color-warning: #6B4E16;
 
-  /* Lines: hairlines are decoration only; control borders reach 3:1. */
-  --color-rule: #DDD5C7;
-  --color-border-strong: #8C8577;
+  /* Status shapes: the pips and timeline dots. Shapes only, always next to words, and
+     each at 3:1 or more on a card. */
+  --color-pip-ok: #2E8A63;
+  --color-pip-error: #C0533D;
+  --color-pip-escalate: #B07A12;
 
-  --font-serif: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* Lines. Hairlines and the light grey are decoration only and never carry text; the
+     strong border outlines text-entry fields at 3:1. */
+  --color-rule: #ECEAE6;
+  --color-border: #E3E0DA;
+  --color-decor: #A8A49C;
+  --color-border-strong: #8A857D;
+  --color-success-border: #CFE3DA;
+  --color-error-border: #F0C9C0;
+  --color-warning-border: #F3E3C3;
+  --color-backdrop: #1C1B19;
 
-  /* A 1.25 scale above body size, with 0.875 and 0.75 steps below it. */
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  --text-2xs: 0.71875rem;
   --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.5625rem;
-  --text-2xl: 1.953rem;
+  --text-sm: 0.8125rem;
+  --text-ui: 0.84375rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
   --leading-tight: 1.2;
-  --leading-snug: 1.35;
-  --leading-body: 1.55;
+  --leading-snug: 1.4;
+  --leading-body: 1.6;
   --weight-regular: 400;
-  --weight-medium: 500;
+  --weight-medium: 550;
   --weight-semibold: 600;
-  --tracking-label: 0.06em;
-  --tracking-badge: 0.02em;
+  --weight-bold: 650;
+  --tracking-label: 0.04em;
   --tracking-tight: -0.01em;
-  --tracking-display: -0.015em;
+  --tracking-heading: -0.02em;
+  --tracking-display: -0.03em;
 
+  --space-0-5: 0.125rem;
   --space-1: 0.25rem;
+  --space-1-5: 0.375rem;
   --space-2: 0.5rem;
+  --space-2-5: 0.625rem;
   --space-3: 0.75rem;
+  --space-3-5: 0.875rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
+  --space-7: 1.75rem;
   --space-8: 2rem;
+  --space-10: 2.5rem;
   --space-12: 3rem;
   --space-16: 4rem;
 
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
   --radius-pill: 999px;
-  --shadow-raised: 0 1px 0 rgb(23 35 59 / 0.04), 0 1px 3px rgb(23 35 59 / 0.06);
+
+  /* Soft, layered shadows, kept for the few raised things: the composer, tiles, the
+     selected segment and ticket, and the open panel. */
+  --shadow-hairline: 0 1px 0 var(--color-rule);
+  --shadow-segment: 0 1px 2px rgb(28 27 25 / 0.08), 0 0 0 0.5px rgb(28 27 25 / 0.04);
+  --shadow-raised: 0 1px 2px rgb(28 27 25 / 0.05), 0 0 0 1px var(--color-rule);
+  --shadow-tile: 0 1px 2px rgb(28 27 25 / 0.04);
+  --shadow-tile-hover: 0 2px 4px rgb(28 27 25 / 0.05), 0 8px 20px rgb(28 27 25 / 0.06);
+  --shadow-composer: 0 2px 6px rgb(28 27 25 / 0.05), 0 12px 32px rgb(28 27 25 / 0.06);
+  --shadow-panel: -1px 0 0 var(--color-rule), -16px 0 40px rgb(28 27 25 / 0.08);
+  --shadow-mark: 0 8px 20px rgb(31 111 92 / 0.25);
+  --gradient-glow: radial-gradient(75rem 37.5rem at 50% -10%, var(--color-glow-bg) 0%, transparent 60%);
+  --gradient-dock: linear-gradient(to bottom, rgb(251 250 248 / 0) 0%, var(--color-bg) var(--space-6));
   --ring-width: 2px;
   --ring-offset: 2px;
 
-  --page-max: 72rem;
-  --measure: 42rem;
-  --rail: 17rem;
-  --pane: 20rem;
+  --column: 42.5rem;
+  --reading: 40rem;
+  --panel-width: 23.75rem;
+  --space-panel: var(--panel-width);
+  --ticket-list: 22.5rem;
+  --sign-in-width: 26.25rem;
+  --top-bar-height: 3.75rem;
   --control-height: 2.5rem;
-  --mark-size: 1.75rem;
-  --sign-in-max: 60rem;
-  --sign-in-form: 22rem;
-  --tagline-measure: 22ch;
-  --card-min: 15rem;
-  --table-max: 40rem;
+  --mark-size: 1.5rem;
+  --avatar-size: 1.875rem;
+  --pip-size: 6px;
+  --dot-size: 1.5rem;
+  --dot-core: 0.5rem;
+  --bubble-max: 30rem;
+  --composer-min: 2.75rem;
+  --composer-max: 12rem;
 
-  /* Motion: a quick press, a short entrance, plain colour changes on hover. */
+  /* Motion: a quick press, a short entrance, a panel that slides in on a strong ease-out
+     and leaves faster, and plain colour changes on hover. */
   --duration-press: 140ms;
   --duration-hover: 150ms;
   --duration-enter: 200ms;
+  --duration-panel-enter: 240ms;
+  --duration-panel-exit: 180ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
   --ease-hover: ease;
   --press-scale: 0.97;
   --enter-distance: 6px;
+  --panel-distance: 24px;
+  --backdrop-opacity: 0.18;
 }
 
 /* Base */
@@ -112,14 +164,16 @@ body {
   line-height: var(--leading-body);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 h1,
 h2,
 h3 {
+  margin: 0;
   color: var(--color-ink);
-  font-family: var(--font-serif);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-heading);
   line-height: var(--leading-tight);
   text-wrap: balance;
 }
@@ -149,7 +203,7 @@ code {
 
 pre {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   line-height: var(--leading-snug);
   white-space: pre-wrap;
 }
@@ -162,21 +216,25 @@ input {
   color: inherit;
 }
 
-/* Buttons: secondary by default, one primary per area, danger for deletion. */
+/* Buttons: quiet white by default, one green primary per area, danger for deletion. */
 
 button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   min-height: var(--control-height);
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--color-border-strong);
+  padding: 0 var(--space-3-5);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: var(--color-surface);
   color: var(--color-ink);
+  font-size: var(--text-ui);
   font-weight: var(--weight-medium);
   line-height: var(--leading-tight);
+  white-space: nowrap;
   cursor: pointer;
+  user-select: none;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   transition:
@@ -188,41 +246,51 @@ button {
 }
 
 button.primary {
-  border-color: var(--color-accent-strong);
-  background-color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+  background-color: var(--color-accent);
   color: var(--color-on-accent);
 }
 
+button.quiet {
+  border-color: transparent;
+  background-color: transparent;
+  color: var(--color-ink-secondary);
+}
+
 button.danger {
-  border-color: var(--color-error);
   color: var(--color-error);
 }
 
-/* Unavailable reads as muted and flat rather than as a faded version of the colour, so a
-   disabled Send never looks like a paler coral button. */
-button:disabled {
+/* A square button holding one glyph, such as the panel's close button. */
+.icon-button {
+  width: var(--control-height);
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--radius-pill);
+  background-color: transparent;
+  color: var(--color-ink-muted);
+}
+
+/* Unavailable reads as muted and flat rather than as a faded version of the colour. */
+button:disabled,
+button[aria-disabled="true"] {
   color: var(--color-ink-muted);
   cursor: not-allowed;
 }
 
 button.primary:disabled {
-  border-color: var(--color-border-strong);
+  border-color: var(--color-sunken);
   background-color: var(--color-sunken);
-  color: var(--color-ink-muted);
-}
-
-button.danger:disabled {
-  border-color: var(--color-border-strong);
   color: var(--color-ink-muted);
 }
 
 /* The press: pointer presses only. A key press on a focused button (Enter, Space) is
    repeated often and gets no movement. */
-button:active:not(:disabled):not(:focus-visible) {
+button:active:not(:disabled):not(:focus-visible):not([aria-disabled="true"]) {
   transform: scale(var(--press-scale));
 }
 
-/* Fields */
+/* Fields: text entry keeps a strong 1px outline, so an empty box is still visible. */
 
 select,
 textarea,
@@ -238,10 +306,16 @@ input {
     box-shadow var(--duration-hover) var(--ease-hover);
 }
 
+textarea::placeholder,
+input::placeholder {
+  color: var(--color-ink-muted);
+  opacity: 1;
+}
+
 select:focus-visible,
 textarea:focus-visible,
 input:focus-visible {
-  border-color: var(--color-ink);
+  border-color: var(--color-accent);
 }
 
 textarea:disabled,
@@ -257,13 +331,13 @@ input:disabled {
   outline-offset: var(--ring-offset);
 }
 
-/* Headings take focus from script on a view switch; the ring shows only when the browser
-   judges it keyboard focus. */
-.view-heading:focus {
+/* Headings take focus from script on a view switch or a panel opening; the ring shows
+   only when the browser judges it keyboard focus. */
+[tabindex="-1"]:focus {
   outline: none;
 }
 
-.view-heading:focus-visible {
+[tabindex="-1"]:focus-visible {
   outline: var(--ring-width) solid var(--color-focus);
   outline-offset: var(--ring-offset);
 }
@@ -279,32 +353,44 @@ input:disabled {
 
 /* Hover: colour only, and only where a fine pointer can really hover. */
 @media (hover: hover) and (pointer: fine) {
-  button:hover:not(:disabled) {
-    background-color: var(--color-sunken);
+  button:hover:not(:disabled):not([aria-disabled="true"]) {
+    border-color: var(--color-border-strong);
   }
 
   button.primary:hover:not(:disabled) {
-    border-color: var(--color-accent-strong-hover);
-    background-color: var(--color-accent-strong-hover);
+    border-color: var(--color-accent-hover);
+    background-color: var(--color-accent-hover);
   }
 
-  button.danger:hover:not(:disabled) {
-    background-color: var(--color-error-bg);
-  }
-
-  .tab:hover:not(:disabled) {
+  button.quiet:hover:not(:disabled),
+  .icon-button:hover:not(:disabled) {
+    border-color: transparent;
+    background-color: var(--color-sunken);
     color: var(--color-ink);
   }
 
-  /* A lighter tint than the selected ticket's sunken fill, so a hovered row never reads
-     as the open one. */
-  .ticket-item:hover:not(:disabled):not([aria-current="true"]) {
-    background-color: var(--color-bg);
+  button.danger:hover:not(:disabled) {
+    border-color: var(--color-error-border);
+    background-color: var(--color-error-bg);
   }
+}
 
-  .trace summary:hover {
-    color: var(--color-accent-strong-hover);
-  }
+
+/* Legacy names still used by the view rules below until each view is restyled. */
+:root {
+  --color-accent-strong: var(--color-accent);
+  --color-accent-strong-hover: var(--color-accent-hover);
+  --font-serif: var(--font-sans);
+  --tracking-badge: 0.02em;
+  --page-max: 72rem;
+  --measure: 42rem;
+  --rail: 17rem;
+  --pane: 20rem;
+  --sign-in-max: 60rem;
+  --sign-in-form: 22rem;
+  --tagline-measure: 22ch;
+  --card-min: 15rem;
+  --table-max: 40rem;
 }
 
 /* The Harbor mark: posts in ink, the mooring line in coral. */
