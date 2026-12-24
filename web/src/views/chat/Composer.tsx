@@ -38,24 +38,33 @@ export function Composer({ value, onChange, onSend, enabled, busy, textareaRef }
 
   return (
     <form className="composer" onSubmit={submit}>
-      <label htmlFor={id}>Message</label>
+      <label htmlFor={id} className="visually-hidden">
+        Message
+      </label>
       <textarea
         id={id}
         ref={textareaRef}
         value={value}
-        rows={3}
+        rows={2}
         maxLength={MAX_MESSAGE_LENGTH}
         disabled={!enabled}
+        placeholder="Message Harbor…"
         aria-describedby={hintId}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
       />
       <div className="composer-row">
-        <p id={hintId} className="hint">
-          Enter sends, Shift+Enter starts a new line. {value.length}/{MAX_MESSAGE_LENGTH}
+        <p id={hintId} className="composer-hint">
+          Enter sends, Shift+Enter starts a new line.{" "}
+          <span className="composer-count">
+            {value.length}/{MAX_MESSAGE_LENGTH}
+          </span>
         </p>
-        <button type="submit" className="primary" disabled={!canSend}>
-          Send
+        <button type="submit" className="send-button" disabled={!canSend}>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16" className="icon">
+            <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
+          </svg>
+          <span className="visually-hidden">Send</span>
         </button>
       </div>
     </form>

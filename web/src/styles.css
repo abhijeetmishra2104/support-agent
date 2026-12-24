@@ -389,6 +389,16 @@ input:disabled {
     color: var(--color-ink);
   }
 
+  .chip:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    color: var(--color-ink);
+  }
+
+  .send-button:hover:not(:disabled) {
+    border-color: var(--color-accent-hover);
+    background-color: var(--color-accent-hover);
+  }
+
   .details > summary:hover {
     color: var(--color-ink);
   }
@@ -1453,73 +1463,154 @@ input:disabled {
   line-height: var(--leading-snug);
 }
 
-/* Suggestions are pills that fill the composer; they never send. */
+/* The dock: the suggestions and the composer, kept at the bottom of the window. */
+.chat-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  padding: var(--space-6) 0 var(--space-6);
+  background: var(--gradient-dock);
+}
+
+/* Suggestions are quiet chips that fill the composer; they never send. */
 .suggestions {
-  margin: var(--space-6) 0 var(--space-4);
+  margin-bottom: var(--space-3);
 }
 
-.suggestion-list {
+.suggestions-hint {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.chips {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.suggestion-list button {
-  border-radius: var(--radius-pill);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-regular);
-}
-
-.composer {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin-top: var(--space-4);
-}
-
-.composer label {
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-}
-
-.composer textarea {
-  width: 100%;
-  resize: vertical;
-  line-height: var(--leading-body);
-}
-
-.composer-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.composer-row .hint {
-  font-variant-numeric: tabular-nums;
-}
-
-/* The orders rail: what the store holds, to check the agent against. It scrolls with the
-   page rather than sticking with a scroller of its own, so no order is ever cut off and
-   there is no extra scroll area to reach by keyboard. */
-.orders-panel {
-  padding: var(--space-4);
-}
-
-.order-list {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.order + .order {
-  margin-top: var(--space-4);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-rule);
+.chip {
+  position: relative;
+  min-height: var(--chip-height);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  color: var(--color-ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+
+.chip::before {
+  position: absolute;
+  inset: var(--chip-reach) 0;
+  content: "";
+}
+
+/* The composer: one large rounded box with the round send button inside it. The ring
+   for keyboard focus is drawn around the whole box rather than the bare text area. */
+.composer {
+  padding: var(--space-3-5) var(--space-3) var(--space-2-5) var(--space-5);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xl);
+  background-color: var(--color-surface);
+  box-shadow: var(--shadow-composer);
+  transition:
+    border-color var(--duration-hover) var(--ease-hover),
+    box-shadow var(--duration-hover) var(--ease-hover);
+}
+
+.composer:focus-within {
+  border-color: var(--color-accent);
+}
+
+.composer:has(textarea:focus-visible) {
+  outline: var(--ring-width) solid var(--color-focus);
+  outline-offset: var(--ring-offset);
+}
+
+.composer:has(textarea:disabled) {
+  background-color: var(--color-bg);
+  box-shadow: none;
+}
+
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: var(--composer-min);
+  max-height: var(--composer-max);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  line-height: var(--leading-body);
+  resize: none;
+  field-sizing: content;
+}
+
+.composer textarea:focus {
+  outline: none;
+}
+
+.composer textarea:disabled {
+  background-color: transparent;
+}
+
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-1);
+}
+
+.composer-hint {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  color: var(--color-ink-muted);
+  font-size: var(--text-xs);
+}
+
+.composer-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.send-button {
+  flex: none;
+  width: var(--control-height);
+  padding: 0;
+  border-color: var(--color-accent);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.send-button:disabled {
+  border-color: var(--color-sunken);
+  background-color: var(--color-sunken);
+}
+
+.send-button .icon {
+  stroke-width: 2;
+}
+
+/* Orders in the side panel: compact rows, the number and status, then the figures. */
+.order-list {
+  margin: var(--space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.order {
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--color-rule);
+}
+
+.order:last-child {
+  border-bottom: 0;
 }
 
 .order-head {
@@ -1532,29 +1623,66 @@ input:disabled {
 }
 
 .order-id {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
+  font-size: var(--text-ui);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-semibold);
+}
+
+.order-facts {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: var(--space-0-5) var(--space-3);
+  font-size: var(--text-xs);
 }
 
 @media (max-width: 700px) {
-  .chat-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-8);
+  .chat-thread {
+    padding-top: var(--space-6);
   }
 
-  .message {
-    max-width: 100%;
+  .chat-welcome {
+    padding: var(--space-10) 0 var(--space-6);
   }
 
-  /* The hint takes its own line and Send spans the width, an easy target for a thumb. */
-  .composer-row .hint {
-    flex-basis: 100%;
+  .message-user {
+    max-width: 92%;
   }
 
-  .composer-row button {
-    flex: 1 0 auto;
+  .message-assistant,
+  .message-human,
+  .message-orphan,
+  .message-callout {
+    gap: var(--space-2-5);
+  }
+
+  .live-steps {
+    padding-left: calc(var(--avatar-size) + var(--space-2-5));
+  }
+
+  .chat-dock {
+    padding: var(--space-4) 0 var(--space-3);
+  }
+
+  /* One scrolling row of chips, so the dock stays short on a phone. */
+  .chips {
+    flex-wrap: nowrap;
+    margin: 0 calc(var(--space-4) * -1);
+    padding: var(--space-1) var(--space-4);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .chip {
+    flex: none;
+  }
+
+  .composer {
+    padding: var(--space-3) var(--space-2) var(--space-2) var(--space-4);
+    border-radius: var(--radius-lg);
+  }
+
+  .composer-hint {
+    flex-direction: column;
+    gap: 0;
   }
 }
 
