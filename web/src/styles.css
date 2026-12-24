@@ -393,21 +393,25 @@ input:disabled {
   --table-max: 40rem;
 }
 
-/* The Harbor mark: posts in ink, the mooring line in coral. */
+/* The Harbor mark: a green tile with the white posts and mooring line. The tile is part
+   of the drawing, so the mark keeps its shape where backgrounds are repainted. */
 .harbor-mark {
   flex: none;
   width: var(--mark-size);
   height: var(--mark-size);
-  color: var(--color-ink);
+}
+
+.harbor-mark-tile {
+  fill: var(--color-accent);
 }
 
 .harbor-mark-line {
-  stroke: var(--color-accent);
+  stroke: var(--color-on-accent);
   stroke-linecap: round;
 }
 
 .harbor-mark-post {
-  fill: currentColor;
+  fill: var(--color-on-accent);
 }
 
 /* Layout */
