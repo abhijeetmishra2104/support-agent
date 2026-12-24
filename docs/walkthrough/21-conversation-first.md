@@ -65,7 +65,7 @@ What did not change: every API call, the polling, the hash routing, the session 
 - **The tile is part of the SVG mark**, not a CSS background, so Windows High Contrast (which drops backgrounds) still draws it.
 - **`--color-border-strong` for text inputs** (3.51:1 on the page) so fields stay visible (WCAG 1.4.11), while other borders stay hairline.
 - **The panel's room.** From 1000 px the open panel pushes the content left, but on the chat only below 1500 px: from there the centred column already clears the panel, so the conversation keeps its place.
-- **The bundle limit is read as the whole bundle.** Total +11% raw and +7.5% gzip against feature 20, while the CSS alone grew about 82% (22.56 kB to about 41 kB raw), for the full token set, the panel, narrow-screen and forced-colour rules and touch-target extensions.
+- **The bundle limit is read as the whole bundle.** Total +11.3% raw and +7.7% gzip against feature 20 (290.96 kB to 323.72 kB raw, 86.96 kB to 93.68 kB gzip), while the CSS alone grew about 84% (22.56 kB to 41.44 kB raw), for the full token set, the panel, narrow-screen and forced-colour rules and touch-target extensions.
 
 ## Deliberate departures and items not fixed
 
