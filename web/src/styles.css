@@ -1031,7 +1031,7 @@ input:disabled {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
 }
 
 /* Beside the thread, the rail stays in view while the thread scrolls; it scrolls on its
