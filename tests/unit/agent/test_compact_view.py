@@ -232,9 +232,7 @@ def test_get_order_leaves_out_dates_that_are_empty(order_id: int, dates: set[str
     order = _data(_run("get_order", {"order_id": order_id}))
 
     assert {key for key in order if key.endswith("_at")} == dates
-    assert set(order) == DETAIL_KEYS - ({"shipped_at", "delivered_at"} - dates) - {
-        "refunded_cents"
-    }
+    assert set(order) == DETAIL_KEYS - ({"shipped_at", "delivered_at"} - dates) - {"refunded_cents"}
     assert None not in order.values()
 
 
