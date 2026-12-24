@@ -12,7 +12,12 @@ from typing import Any
 
 import pytest
 
-from agent.customer_requests import requested_refund_cents
+from agent.customer_requests import (
+    _NOUN_FORMS,
+    _REFUND_REQUESTS,
+    asks_about_refund,
+    requested_refund_cents,
+)
 from agent.policy.decisions import Allowed
 from agent.policy.facts import OrderFacts
 from agent.policy.refunds import check_refund, refund_room
@@ -397,3 +402,26 @@ def test_the_next_request_carries_the_loops_call_and_its_result() -> None:
     output = next(i for i in sent if i.get("call_id") == call["call_id"] and i is not call)
     assert kinds.index("function_call_output") > kinds.index("function_call")
     assert '"decision":"Allowed"' in output["output"].replace(" ", "")
+
+
+def test_the_noun_forms_are_the_wordings_that_name_a_refund() -> None:
+    # _NOUN_FORMS holds indexes into _REFUND_REQUESTS: reordering that tuple must fail here.
+    named = {"a refund of $45", "a $45 refund", "$45 refunded"}
+    asked = {"refund the $45", "want $45 back"}
+    for index, pattern in enumerate(_REFUND_REQUESTS):
+        hits = {text for text in named | asked if pattern.search(text)}
+        assert bool(hits & named) == (index in _NOUN_FORMS), (index, hits)
+
+
+@pytest.mark.parametrize(
+    ("text", "asks"),
+    [
+        (PEN, True),
+        ("Where is my refund for order 1003?", False),
+        ("Has my refund gone through?", False),
+    ],
+)
+def test_a_question_about_a_refund_already_made_is_not_asking_for_one(
+    text: str, asks: bool
+) -> None:
+    assert asks_about_refund(text) is asks
