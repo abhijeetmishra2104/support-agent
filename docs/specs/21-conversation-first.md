@@ -110,7 +110,7 @@ Chosen by the user on 2026-12-24 from three mockups (workspace, conversation fir
 - [ ] Unit tests for the side panel: the pill opens the steps of its own reply, "Orders" and "Usage" open their content, only one content shows at a time, focus moves to the panel heading and back to the opener on close, Escape and the close button close it, and `aria-expanded` follows.
 - [ ] Unit tests for sign-in: a demo tile signs in with that account's credentials through the existing sign-in call, shows a busy state, and on failure shows the error and opens the email-and-password form; the form still works on its own.
 - [ ] A unit test renders the top bar: the three views in a segmented control with `aria-current` on the current one, the Harbor mark named exactly once per view (or hidden next to the word), and the document title still "Harbor support".
-- [ ] The plain-text tests (`web/src/plainText.test.tsx`) and the CSP and nginx tests pass unchanged; a new plain-text case covers the steps panel and the pill.
+- [ ] The plain-text tests (`web/src/plainText.test.tsx`) and the CSP and nginx tests pass unchanged, except that the case for a memory used in a turn opens that reply's pill before looking for the memory text (the notes now live only in the side panel, which is closed by default); its checks stay the same. A new plain-text case covers the steps panel and the pill.
 - [ ] A review against the Web Interface Guidelines and the 21st `check` leaves no unaddressed must-fix finding in the changed files; anything deliberately not fixed is listed with a reason in the walkthrough.
 - [ ] Manual (user): the screens look right at desktop and phone widths, and the demo recording is made on the new UI.
 
