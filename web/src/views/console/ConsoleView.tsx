@@ -22,7 +22,7 @@ export function ConsoleView({ focusHeading }: ConsoleViewProps) {
   const hasTickets = (tickets.data?.length ?? 0) > 0;
 
   return (
-    <section className="view" aria-labelledby="view-heading">
+    <section className="view view-console" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading}>Console</ViewHeading>
       <UsagePanel />
       <div className="console-layout">
