@@ -517,6 +517,15 @@ def assistant_item(text: str) -> HistoryItem:
     return HistoryItem(kind="assistant", item={"role": "assistant", "content": text})
 
 
+def function_call_item(call_id: str, name: str, arguments: str) -> HistoryItem:
+    """A tool call our code made (the refund guard), not the model: the Responses API's
+    function_call input item, whose id and status are optional."""
+    return HistoryItem(
+        kind="tool_call",
+        item={"type": "function_call", "call_id": call_id, "name": name, "arguments": arguments},
+    )
+
+
 def tool_output_item(call_id: str, output: str) -> HistoryItem:
     return HistoryItem(
         kind="tool_result",

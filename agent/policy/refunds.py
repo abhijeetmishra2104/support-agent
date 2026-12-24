@@ -6,6 +6,7 @@ escalating would only make a person say no.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from agent.policy.decisions import Allowed, Denied, MustEscalate, OrderNotFound, PolicyOutcome
@@ -199,3 +200,55 @@ def unattempted_request_escalates(*, customer_id: int, order: OrderFacts) -> boo
     if order.customer_id != customer_id or order.status == "cancelled":
         return False
     return order.total_cents - order.refunded_cents > AGENT_REFUND_LIMIT_CENTS
+
+
+@dataclass(frozen=True)
+class RefundRoom:
+    """What the refund rules leave room for on one order now, before the customer names an
+    amount. `agent_cents` is the most the agent may refund on its own; `person_cents` is the
+    most a person could approve after an escalation (0 when no one may refund). `text` says
+    it in one sentence for the model, so it never works out the window or the limit."""
+
+    agent_cents: int
+    person_cents: int
+    text: str
+
+
+def refund_room(order: OrderFacts, now: datetime) -> RefundRoom:
+    """The room the rules of check_refund leave on `order` at `now`, the same rules in the
+    same order. Never more than check_refund would allow: every earlier refund on the order
+    is counted against the agent's $100, as if the agent had made it, because the order
+    alone does not say who did. The limit of agent refunds per customer is not read here
+    (it needs the customer's refunds); create_refund still checks it."""
+    remaining = order.total_cents - order.refunded_cents
+    if order.status == "cancelled":
+        return RefundRoom(0, 0, "No refund is possible: the order is cancelled.")
+    if remaining <= 0:
+        return RefundRoom(0, 0, "No refund is possible: the order is already fully refunded.")
+    if order.status != "delivered" or order.delivered_at is None:
+        return RefundRoom(0, 0, "No refund yet: the order has not been delivered.")
+    days = days_between(order.delivered_at, now)
+    if days > REFUND_WINDOW_DAYS:
+        return RefundRoom(
+            0,
+            remaining,
+            f"Only a person can approve a refund: it was delivered {days} days ago, past the "
+            f"{REFUND_WINDOW_DAYS}-day window. Up to {format_usd(remaining)} is left to refund.",
+        )
+    agent = min(remaining, max(0, AGENT_REFUND_LIMIT_CENTS - order.refunded_cents))
+    if agent == 0:
+        return RefundRoom(
+            0,
+            remaining,
+            f"Only a person can approve a refund: the agent's "
+            f"{format_usd(AGENT_REFUND_LIMIT_CENTS)} for this order is used up. Up to "
+            f"{format_usd(remaining)} is left to refund.",
+        )
+    # Short on purpose: it is in every order the model looks up, and the local model's
+    # context is 4,096 tokens. The day count is left out once the window is open.
+    text = f"The agent may refund up to {format_usd(agent)} now."
+    if agent < remaining:
+        # No larger figure is named: an amount to aim for invites splitting a refund the
+        # agent may not make into ones it may.
+        text += " Above that needs a person."
+    return RefundRoom(agent, remaining, text)

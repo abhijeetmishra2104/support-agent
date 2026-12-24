@@ -54,8 +54,9 @@ import dataclasses
 import json
 import logging
 import time
+import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
@@ -82,10 +83,20 @@ from agent.llm import (
     assistant_item,
     classify_output_items,
     complete_with_retries,
+    function_call_item,
     tool_output_item,
     user_item,
 )
 from agent.prompts import memory_block, with_follow_through
+from agent.refund_guard import (
+    CorrectRefusal,
+    GuardAction,
+    MakeRefund,
+    correction_text,
+    refund_arguments,
+    refund_done_text,
+    refund_guard,
+)
 from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -260,7 +271,7 @@ def run_turn(
                 followed_up = True
                 draft = response
                 continue
-            yield _final_reply(
+            yield from _final_events(
                 recorder,
                 tool_context,
                 wants_human,
@@ -269,6 +280,14 @@ def run_turn(
                 # Called only now, so it reads every call of the turn.
                 unattempted_order=lambda: unattempted_refund_order(
                     user_text=user_text, turn_items=current, called=called, context=tool_context
+                ),
+                guard=lambda reply_text: refund_guard(
+                    user_text=user_text,
+                    reply_text=reply_text,
+                    turn_items=current,
+                    earlier=history,
+                    called=called,
+                    context=tool_context,
                 ),
             )
             return
@@ -481,7 +500,7 @@ def _complete_turn(
             request = smaller
 
 
-def _final_reply(
+def _final_events(
     recorder: TurnRecorder,
     context: ToolContext,
     wants_human: bool,
@@ -489,24 +508,72 @@ def _final_reply(
     held_back: ModelResponse | None,
     *,
     unattempted_order: Callable[[], int | None] = lambda: None,
-) -> ReplyEvent:
-    """The turn's reply when the model answered in text. A refund only a person may approve
-    that the model never tried goes to a person (`unattempted_order` gives its order, or
-    None), and so does a customer who asked for a person: the model often offered help
-    instead. The refund first, so the one ticket names the order. Checked on the final reply
-    only, after any held-back draft, so the ticket shows everything the turn did. If a
-    ticket is already open or opening one fails, the model's own reply goes out as before."""
+    guard: Callable[[str], GuardAction | None] = lambda _: None,
+) -> Iterator[TurnEvent]:
+    """The turn's last events when the model answered in text. A refund only a person may
+    approve that the model never tried goes to a person (`unattempted_order` gives its
+    order, or None), and so does a customer who asked for a person: the model often offered
+    help instead. The refund first, so the one ticket names the order. Then the refund guard
+    (agent/refund_guard.py): a refund the customer asked for is made through create_refund,
+    and a refusal the policy would not make is corrected. Checked on the final reply only,
+    after any held-back draft, so the ticket shows everything the turn did. If a ticket is
+    already open or opening one fails, the model's own reply goes out as before."""
     order_id = unattempted_order()
     if (
         order_id is not None
         and _escalate_unless_open(context, "policy_requires_escalation", order_id) == "escalated"
     ):
-        return _canned_reply(recorder, handoff_message("policy_requires_escalation"), "answered")
+        yield _canned_reply(recorder, handoff_message("policy_requires_escalation"), "answered")
+        return
     if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
-        return _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
+        yield _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
+        return
+    reply_text = response.text if response.text.strip() else (held_back.text if held_back else "")
+    # A customer who asked for a person gets no refund made or offered by code, even when
+    # opening their ticket failed: the person decides.
+    action = None if wants_human else guard(reply_text)
+    if isinstance(action, CorrectRefusal):
+        yield _canned_reply(recorder, correction_text(action), "answered")
+        return
+    if isinstance(action, MakeRefund):
+        canned = yield from _make_refund(recorder, context, action)
+        if canned is not None:
+            yield canned
+            return
     if not response.text.strip():
-        return _empty_reply(recorder, held_back)
-    return _model_reply(recorder, response)
+        yield _empty_reply(recorder, held_back)
+        return
+    yield _model_reply(recorder, response)
+
+
+def _make_refund(
+    recorder: TurnRecorder, context: ToolContext, action: MakeRefund
+) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """Call create_refund for the refund the customer asked for, saved and shown like the
+    model's own call, and return the reply that replaces the model's; None when the model's
+    reply should go out as before (the call failed, or a person already has the case)."""
+    call_id = f"refund_guard_{uuid.uuid4().hex}"
+    arguments = refund_arguments(action)
+    call = function_call_item(call_id, "create_refund", arguments)
+    yield ToolCallEvent(call_id, "create_refund", arguments)
+    result = run_tool(
+        "create_refund", arguments, dataclasses.replace(context, pending=(call.item,))
+    )
+    recorder.add_items([call, tool_output_item(call_id, result.to_output())])
+    yield ToolResultEvent(call_id, "create_refund", result.ok, result.error)
+    if result.decision == "Allowed":
+        return _canned_reply(
+            recorder, refund_done_text(action.order_id, action.amount_cents), "answered"
+        )
+    if result.decision == "MustEscalate":
+        status = _escalate_unless_open(context, "policy_requires_escalation", action.order_id)
+        if status == "escalated":
+            return _canned_reply(
+                recorder, handoff_message("policy_requires_escalation"), "answered"
+            )
+        if status == "failed":
+            return _canned_reply(recorder, TOOL_FAILURE_MESSAGE, "answered")
+    return None
 
 
 def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:

@@ -468,3 +468,86 @@ def customer_messages(history: Iterable[object]) -> list[str]:
         and item.get("role") == "user"
         and isinstance(item.get("content"), str)
     ]
+
+
+# The one amount a message asks to have refunded, and whether it asks about a refund at all
+
+
+# Words that make a refund sentence a question about one, or one that waits on something:
+# "Is a $45 refund possible?", "Would I get $45 back if I return it?", "If it breaks again,
+# refund the $45", "Do you refund $45 orders?". A plain request ("Can you refund the $45?")
+# has none of them.
+_HYPOTHETICAL: Final = re.compile(
+    r"\b(?:if|unless|when|whether|in\s+case|possible|eligible|allowed|would\s+i|could\s+i\s+have"
+    r"|do\s+you|does|is\s+(?:a|it|there)|are\s+(?:refunds|you))\b"
+)
+
+
+# The indexes in _REFUND_REQUESTS of the wordings that name a refund rather than ask for
+# one: "a refund of $45", "a $45 refund", "$45 refunded".
+_NOUN_FORMS: Final = frozenset({0, 1, 4})
+_REQUEST_WORD: Final = re.compile(
+    r"\b(?:want|need|like|get|give|please|process|issue|make|request|asking\s+for"
+    r"|can\s+you|could\s+you|can\s+i|could\s+i)\b"
+)
+
+
+def requested_refund_cents(text: str) -> int | None:
+    """The one amount the message asks to have refunded, in cents; None when it asks for no
+    amount or for two different ones. The same wording, negation, put-off and price checks
+    as a request above the limit, so "refund the $45", "a $45 refund" and "$45 back" count,
+    and "I don't want the $45 refunded" or "my $45 order's shipping fee" do not. A message
+    with two different amounts anywhere ("refund $45 and $20") asks for none: the loop acts
+    on this amount, so any doubt is no amount."""
+    every_amount = {_amount_cents(m.group()) for m in _ANY_AMOUNT.finditer(text.lower())}
+    if len(every_amount) != 1:
+        return None
+    amounts: set[int] = set()
+    for sentence in _sentences(text):
+        if _HYPOTHETICAL.search(sentence) or (
+            sentence.endswith("?") and not _ASKING_QUESTION.match(sentence)
+        ):
+            # A question about a refund ("Where is my $45 refund?", "Is a $45 refund
+            # possible?"), or one that waits on something, is not a request to make it now.
+            # "Can you refund the $45?" asks for it, so it still counts.
+            continue
+        asking = _REQUEST_WORD.search(sentence) is not None
+        matches = [
+            m
+            for index, pattern in enumerate(_REFUND_REQUESTS)
+            for m in pattern.finditer(sentence)
+            # A refund named as a thing ("a $45 refund", "a refund of $45", "$45 refunded")
+            # counts only next to a word that asks for it: "thanks for the $45 refund" and
+            # "my $45 refund never arrived" talk about one.
+            if asking or index not in _NOUN_FORMS
+        ]
+        if not matches:
+            continue
+        part_words = _asks_for_part(sentence)
+        smallest = min(_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence))
+        put_off = _PutOffWords(sentence)
+        for match in matches:
+            cents = _amount_cents(match.group("amount"))
+            part_asked = part_words or smallest < cents
+            if not _is_a_price(sentence, match, part_asked=part_asked) and _request_counts(
+                sentence, match, put_off
+            ):
+                amounts.add(cents)
+    return next(iter(amounts)) if len(amounts) == 1 else None
+
+
+_REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse)")
+
+
+def asks_about_refund(text: str) -> bool:
+    """Whether the message asks for a refund: refund wording that is not negated in its
+    clause, in a sentence that is not a question about one. "Can I get a refund?" does; "I
+    don't want a refund" and "Where is my refund?" do not."""
+    return any(
+        not _negated(sentence, match.start())
+        for sentence in _sentences(text)
+        # "Where is my refund?" asks about one already made, not for one; "Can I get a
+        # refund?" asks for one.
+        if not (sentence.endswith("?") and not _ASKING_QUESTION.match(sentence))
+        for match in _REFUND_WORD.finditer(sentence)
+    )

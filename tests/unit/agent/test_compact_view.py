@@ -46,7 +46,8 @@ SUMMARY_KEYS = {
     "total_cents",
     "refunded_cents",
 }
-DETAIL_KEYS = SUMMARY_KEYS | {"items", "shipping_address"}
+# refund_check: the policy's reading of the refund rules (feature 22), on get_order only.
+DETAIL_KEYS = SUMMARY_KEYS | {"items", "shipping_address", "refund_check"}
 ITEM_KEYS = {"name", "quantity", "line_total_cents"}
 REFUND_KEYS = {"id", "order_id", "amount_cents", "approved_by", "created_at"}
 ADDRESS_RESULT_KEYS = {"order_id", "status", "shipping_address"}
@@ -200,11 +201,11 @@ def test_every_date_in_an_order_tool_result_is_a_day(name: str, arguments: dict[
 def test_get_order_of_a_delivered_order_keeps_every_field_the_model_needs() -> None:
     order = _data(_run("get_order", {"order_id": 1001}))
 
-    assert set(order) == DETAIL_KEYS
+    # A refunded amount of 0 is left out, like an empty date (feature 22).
+    assert set(order) == DETAIL_KEYS - {"refunded_cents"}
     assert order["id"] == 1001
     assert order["status"] == "delivered"
     assert order["total_cents"] == 4500
-    assert order["refunded_cents"] == 0
     assert (order["placed_at"], order["shipped_at"], order["delivered_at"]) == (
         "2026-12-01",
         "2026-12-03",
@@ -231,7 +232,7 @@ def test_get_order_leaves_out_dates_that_are_empty(order_id: int, dates: set[str
     order = _data(_run("get_order", {"order_id": order_id}))
 
     assert {key for key in order if key.endswith("_at")} == dates
-    assert set(order) == DETAIL_KEYS - ({"shipped_at", "delivered_at"} - dates)
+    assert set(order) == DETAIL_KEYS - ({"shipped_at", "delivered_at"} - dates) - {"refunded_cents"}
     assert None not in order.values()
 
 
@@ -298,7 +299,6 @@ def test_list_orders_entries_keep_the_summary_fields_without_items_or_address() 
         "shipped_at": "2026-12-03",
         "delivered_at": "2026-12-06",
         "total_cents": 4500,
-        "refunded_cents": 0,
     }
     assert orders[1005]["refunded_cents"] == 1500
 
@@ -312,7 +312,10 @@ def test_list_orders_leaves_out_dates_that_are_empty(order_id: int, dates: set[s
     orders = {order["id"]: order for order in _data(_run("list_orders", {}))}
 
     order = orders[order_id]
-    assert set(order) == SUMMARY_KEYS - ({"shipped_at", "delivered_at"} - dates)
+    # None of these has had a refund, so the 0 is left out too (feature 22).
+    assert set(order) == SUMMARY_KEYS - ({"shipped_at", "delivered_at"} - dates) - {
+        "refunded_cents"
+    }
     assert None not in order.values()
 
 

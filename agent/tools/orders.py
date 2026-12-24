@@ -4,6 +4,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
+from agent.policy.refunds import refund_room
 from agent.tools.base import (
     CUSTOMER_NOT_FOUND,
     INVALID_ARGUMENTS,
@@ -13,6 +14,7 @@ from agent.tools.base import (
     ToolContext,
     ToolResult,
     no_parameters,
+    order_facts,
 )
 from agent.tools.compact import compact_order
 from agent.tools.store_client import MAX_DB_INT, StoreNotFound, StoreUnavailable
@@ -51,7 +53,12 @@ def get_order(arguments: dict[str, Any], context: ToolContext) -> ToolResult:
         return ORDER_NOT_FOUND
     except StoreUnavailable:
         return STORE_UNAVAILABLE
-    return ToolResult(ok=True, data=compact_order(order))
+    data = compact_order(order)
+    # The policy's own reading of the refund rules for this order, so the model never works
+    # out the 30-day window or the $100 limit itself: a small model got both wrong and
+    # refused a refund the policy allows, without ever calling create_refund.
+    data["refund_check"] = refund_room(order_facts(order), context.now()).text
+    return ToolResult(ok=True, data=data)
 
 
 LIST_ORDERS = Tool(
