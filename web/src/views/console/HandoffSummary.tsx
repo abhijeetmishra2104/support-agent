@@ -62,6 +62,8 @@ function attempts(raw: unknown): Attempt[] {
   });
 }
 
+type Outcome = "ok" | "refused" | "failed" | "escalate" | "unknown";
+
 /** The decision in words, so the dot's colour is never the only signal. A switch rather
  * than a table lookup, since the decision is text from stored JSON. */
 function decisionWords(decision: string | null): string | null {
@@ -77,17 +79,25 @@ function decisionWords(decision: string | null): string | null {
   }
 }
 
-function attemptOutcome(decision: string | null): "ok" | "refused" | "escalate" | "unknown" {
-  switch (decision) {
-    case "Allowed":
-      return "ok";
-    case "Denied":
-      return "refused";
-    case "MustEscalate":
-      return "escalate";
-    default:
-      return "unknown";
+/** The agent writes a failed lookup's finding as "error: <code>". */
+function checkOutcome(check: Check): Outcome {
+  return check.found.startsWith("error:") ? "failed" : "ok";
+}
+
+/** Matches the chat's step outcome: a policy decision of Denied or MustEscalate wins, then
+ * a write that did not happen ("not done: <code>") is failed even when the policy allowed
+ * it, and one that happened is ok. */
+function attemptOutcome(attempt: Attempt): Outcome {
+  if (attempt.decision === "Denied") {
+    return "refused";
   }
+  if (attempt.decision === "MustEscalate") {
+    return "escalate";
+  }
+  if (attempt.result.startsWith("not done") || attempt.result.startsWith("error:")) {
+    return "failed";
+  }
+  return attempt.decision === "Allowed" || attempt.result.startsWith("done") ? "ok" : "unknown";
 }
 
 /** The agent's structured handoff, so the person picking up the ticket knows why Harbor
@@ -147,7 +157,7 @@ function HandoffFacts({ handoff }: { handoff: Record<string, unknown> }) {
           ) : (
             <ol className="timeline timeline-compact">
               {checked.map((check, index) => (
-                <li key={index} className="timeline-item" data-outcome="ok">
+                <li key={index} className="timeline-item" data-outcome={checkOutcome(check)}>
                   <span className="timeline-dot" aria-hidden="true" />
                   <div className="timeline-body">
                     <p className="timeline-title">{check.what}</p>
@@ -165,7 +175,7 @@ function HandoffFacts({ handoff }: { handoff: Record<string, unknown> }) {
           ) : (
             <ol className="timeline timeline-compact">
               {tried.map((attempt, index) => (
-                <li key={index} className="timeline-item" data-outcome={attemptOutcome(attempt.decision)}>
+                <li key={index} className="timeline-item" data-outcome={attemptOutcome(attempt)}>
                   <span className="timeline-dot" aria-hidden="true" />
                   <div className="timeline-body">
                     <p className="timeline-title">{attempt.action}</p>
