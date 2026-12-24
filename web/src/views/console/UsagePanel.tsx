@@ -1,8 +1,7 @@
-import { useId } from "react";
 import { agentApi, errorMessage } from "../../api/client.ts";
 import type { DailyLimit, UsageSummary, UsageWindow } from "../../api/types.ts";
 import { ErrorMessage, Loading } from "../../components/Status.tsx";
-import { usePolling } from "../../hooks/usePolling.ts";
+import { usePolling, type PollResult } from "../../hooks/usePolling.ts";
 import { formatPercent, formatUsd } from "../../lib/format.ts";
 import { formatDateTime } from "../../lib/time.ts";
 
@@ -75,24 +74,25 @@ function UsageFigures({ usage }: { usage: UsageSummary }) {
 
 /**
  * Staff-only figures from the agent's GET /admin/usage: activity, model calls, cost and
- * refusals for today and the last 7 days, and the daily cost limit. A failed refresh keeps
- * the last figures on screen under the error; a 401 signs the staff member out through the
+ * refusals for today and the last 7 days, and the daily cost limit. Polled by the console
+ * whether or not the panel is open, so a 401 still signs the staff member out through the
  * client, like any console route.
  */
-export function UsagePanel() {
-  const headingId = useId();
-  const usage = usePolling(() => agentApi.getUsage(), USAGE_POLL_MS);
+export function useUsage(): PollResult<UsageSummary> {
+  return usePolling(() => agentApi.getUsage(), USAGE_POLL_MS);
+}
+
+/** The usage figures, shown in the side panel. A failed refresh keeps the last figures on
+ * screen under the error. */
+export function UsageContent({ usage }: { usage: PollResult<UsageSummary> }) {
   return (
-    <section className="panel usage-panel" aria-labelledby={headingId}>
-      <h2 id={headingId} className="panel-heading">
-        Usage
-      </h2>
+    <div className="usage">
       {usage.error !== null && <ErrorMessage message={errorMessage(usage.error)} onRetry={usage.refresh} />}
       {usage.data !== undefined ? (
         <UsageFigures usage={usage.data} />
       ) : (
         usage.error === null && <Loading>Loading usage figures…</Loading>
       )}
-    </section>
+    </div>
   );
 }

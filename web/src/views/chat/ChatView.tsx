@@ -1,14 +1,16 @@
 import { useEffect, useRef } from "react";
 import { agentApi } from "../../api/client.ts";
 import { Empty, ErrorMessage, Loading } from "../../components/Status.tsx";
+import { SidePanel } from "../../components/SidePanel.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
+import type { SidePanelControl } from "../../hooks/useSidePanel.ts";
 import { plural } from "../../lib/format.ts";
 import { buildThread } from "../../lib/turns.ts";
 import { Composer } from "./Composer.tsx";
 import { EscalationBanner } from "./EscalationBanner.tsx";
 import { MessageList } from "./MessageList.tsx";
-import { OrdersPanel } from "./OrdersPanel.tsx";
+import { OrdersContent } from "./OrdersPanel.tsx";
 import { Suggestions } from "./Suggestions.tsx";
 import type { ChatSession, EndState } from "./useChatSession.ts";
 
@@ -18,9 +20,10 @@ interface ChatViewProps {
   customerId: number;
   /** Owned by App, so the thread outlives this view. */
   session: ChatSession;
+  panel: SidePanelControl;
 }
 
-export function ChatView({ focusHeading, customerId, session }: ChatViewProps) {
+export function ChatView({ focusHeading, customerId, session, panel }: ChatViewProps) {
   // Orders are read once per customer and again after each turn, since a turn can refund
   // or change an order. The agent serves them, for the signed-in customer only.
   const orders = usePolling(() => agentApi.listOrders(customerId), null, String(customerId));
@@ -37,11 +40,15 @@ export function ChatView({ focusHeading, customerId, session }: ChatViewProps) {
 
   return (
     <section className="view view-chat" aria-labelledby="view-heading">
-      <ViewHeading focusOnMount={focusHeading}>Chat</ViewHeading>
-      <div className="chat-layout">
-        <ChatThread customerId={customerId} session={session} />
-        <OrdersPanel orders={orders} />
-      </div>
+      <ViewHeading focusOnMount={focusHeading} visuallyHidden>
+        Chat
+      </ViewHeading>
+      <ChatThread customerId={customerId} session={session} />
+      {panel.content?.kind === "orders" && (
+        <SidePanel title="Orders" open={panel.open} contentKey="orders" onClose={panel.close}>
+          <OrdersContent orders={orders} />
+        </SidePanel>
+      )}
     </section>
   );
 }
@@ -65,26 +72,6 @@ function ChatThread({ customerId, session }: { customerId: number; session: Chat
 
   return (
     <div className="chat-main">
-      <div className="toolbar">
-        <button type="button" className="primary" onClick={() => void session.start()} disabled={session.starting}>
-          New conversation
-        </button>
-        {conversation !== null && (
-          <>
-            <span className="hint">Conversation #{conversation.id}</span>
-            {!ended && (
-              <button
-                type="button"
-                onClick={() => void session.finish()}
-                disabled={streaming || end.phase === "saving"}
-              >
-                End conversation
-              </button>
-            )}
-          </>
-        )}
-      </div>
-
       {session.starting && <Loading>Starting a conversation…</Loading>}
       {conversation === null && !session.starting && session.error === null && (
         <Empty>Press New conversation to chat with the agent as this customer.</Empty>

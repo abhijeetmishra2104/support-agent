@@ -1,4 +1,3 @@
-import { useId } from "react";
 import { errorMessage } from "../../api/client.ts";
 import type { OrderSummary } from "../../api/types.ts";
 import { Empty, ErrorMessage, Loading } from "../../components/Status.tsx";
@@ -6,20 +5,16 @@ import type { PollResult } from "../../hooks/usePolling.ts";
 import { formatMoney } from "../../lib/format.ts";
 import { formatDate } from "../../lib/time.ts";
 
-interface OrdersPanelProps {
+interface OrdersContentProps {
   orders: PollResult<OrderSummary[]>;
 }
 
-/** The signed-in customer's orders as the store holds them, so the person trying the demo
- * can check what the agent says against the truth. */
-export function OrdersPanel({ orders }: OrdersPanelProps) {
-  const headingId = useId();
+/** The signed-in customer's orders as the store holds them, shown in the side panel, so
+ * the person trying the demo can check what the agent says against the truth. */
+export function OrdersContent({ orders }: OrdersContentProps) {
   const list = orders.data;
   return (
-    <aside className="panel orders-panel" aria-labelledby={headingId}>
-      <h2 id={headingId} className="panel-heading">
-        Orders
-      </h2>
+    <div className="orders">
       {orders.loading && <Loading>Loading orders…</Loading>}
       {orders.error !== null && (
         <ErrorMessage message={`Orders could not be loaded. ${errorMessage(orders.error)}`} onRetry={orders.refresh} />
@@ -32,7 +27,7 @@ export function OrdersPanel({ orders }: OrdersPanelProps) {
           ))}
         </ul>
       )}
-    </aside>
+    </div>
   );
 }
 
@@ -41,9 +36,12 @@ function OrderItem({ order }: { order: OrderSummary }) {
     <li className="order">
       <p className="order-head">
         <span className="order-id">Order {order.id}</span>{" "}
-        <span className={`badge order-${order.status}`}>{order.status}</span>
+        <span className={`status-label order-${order.status}`}>
+          <span className="status-dot" aria-hidden="true" />
+          {order.status}
+        </span>
       </p>
-      <dl className="facts">
+      <dl className="facts order-facts">
         <dt>Placed</dt>
         <dd>{formatDate(order.placed_at)}</dd>
         {order.shipped_at !== null && (

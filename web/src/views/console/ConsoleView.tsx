@@ -1,30 +1,35 @@
 import { useState } from "react";
 import { agentApi } from "../../api/client.ts";
+import { SidePanel } from "../../components/SidePanel.tsx";
 import { Empty } from "../../components/Status.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
+import type { SidePanelControl } from "../../hooks/useSidePanel.ts";
 import { TicketDetail } from "./TicketDetail.tsx";
 import { TicketList } from "./TicketList.tsx";
-import { UsagePanel } from "./UsagePanel.tsx";
+import { UsageContent, useUsage } from "./UsagePanel.tsx";
 
 export const TICKET_LIST_POLL_MS = 5_000;
 
 interface ConsoleViewProps {
   focusHeading: boolean;
+  panel: SidePanelControl;
 }
 
 /** Where a staff member answers escalated tickets and sees the demo's usage. It reads and
  * writes them through the agent's console and admin routes, which need a staff session; the
  * store answers only the agent. */
-export function ConsoleView({ focusHeading }: ConsoleViewProps) {
+export function ConsoleView({ focusHeading, panel }: ConsoleViewProps) {
+  const usage = useUsage();
   const tickets = usePolling(() => agentApi.listTickets(), TICKET_LIST_POLL_MS);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const hasTickets = (tickets.data?.length ?? 0) > 0;
 
   return (
     <section className="view view-console" aria-labelledby="view-heading">
-      <ViewHeading focusOnMount={focusHeading}>Console</ViewHeading>
-      <UsagePanel />
+      <ViewHeading focusOnMount={focusHeading} visuallyHidden>
+        Console
+      </ViewHeading>
       <div className="console-layout">
         <TicketList tickets={tickets} selectedId={selectedId} onSelect={setSelectedId} />
         {selectedId !== null ? (
@@ -33,6 +38,11 @@ export function ConsoleView({ focusHeading }: ConsoleViewProps) {
           hasTickets && <Empty>Pick a ticket to read the agent's summary and reply.</Empty>
         )}
       </div>
+      {panel.content?.kind === "usage" && (
+        <SidePanel title="Usage" open={panel.open} contentKey="usage" onClose={panel.close}>
+          <UsageContent usage={usage} />
+        </SidePanel>
+      )}
     </section>
   );
 }
