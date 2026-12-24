@@ -52,6 +52,9 @@
   --weight-medium: 500;
   --weight-semibold: 600;
   --tracking-label: 0.06em;
+  --tracking-badge: 0.02em;
+  --tracking-tight: -0.01em;
+  --tracking-display: -0.015em;
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -76,6 +79,11 @@
   --pane: 20rem;
   --control-height: 2.5rem;
   --mark-size: 1.75rem;
+  --sign-in-max: 60rem;
+  --sign-in-form: 22rem;
+  --tagline-measure: 22ch;
+  --card-min: 15rem;
+  --table-max: 40rem;
 
   /* Motion: a quick press, a short entrance, plain colour changes on hover. */
   --duration-press: 140ms;
@@ -348,7 +356,7 @@ input:disabled {
   font-family: var(--font-serif);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-tight);
   line-height: var(--leading-tight);
 }
 
@@ -428,7 +436,7 @@ input:disabled {
   max-width: 100%;
   margin: 0 0 var(--space-6);
   font-size: var(--text-xl);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-tight);
 }
 
 /* A view's one-line introduction sits close under its heading. */
@@ -547,7 +555,7 @@ input:disabled {
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
-  letter-spacing: 0.02em;
+  letter-spacing: var(--tracking-badge);
   line-height: var(--leading-body);
   white-space: nowrap;
 }
@@ -627,7 +635,7 @@ input:disabled {
    accounts side by side. */
 
 .sign-in {
-  max-width: 60rem;
+  max-width: var(--sign-in-max);
   margin: 0 auto;
 }
 
@@ -644,13 +652,13 @@ input:disabled {
 }
 
 .tagline {
-  max-width: 22ch;
+  max-width: var(--tagline-measure);
   margin: 0;
   color: var(--color-ink);
   font-family: var(--font-serif);
   font-size: var(--text-2xl);
   font-weight: var(--weight-regular);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--tracking-display);
   line-height: var(--leading-tight);
   text-wrap: balance;
 }
@@ -661,7 +669,7 @@ input:disabled {
 
 .sign-in-layout {
   display: grid;
-  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, var(--sign-in-form)) minmax(0, 1fr);
   gap: var(--space-8);
   align-items: start;
 }
@@ -694,7 +702,7 @@ input:disabled {
 /* A hairline list rather than boxed cards. */
 .demo-account-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--card-min), 1fr));
   gap: 0 var(--space-6);
   margin: 0;
   padding: 0;
@@ -1083,7 +1091,7 @@ input:disabled {
 
 .usage-table {
   width: 100%;
-  max-width: 40rem;
+  max-width: var(--table-max);
   border-collapse: collapse;
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
