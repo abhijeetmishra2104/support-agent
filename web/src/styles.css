@@ -120,9 +120,6 @@
   --reading: 40rem;
   --panel-width: 23.75rem;
   --space-panel: var(--panel-width);
-  /* The indent of a reply's text: past the avatar and its gap. */
-  --space-reply: calc(var(--avatar-size) + var(--space-3-5));
-  --space-reply-narrow: calc(var(--avatar-size) + var(--space-2-5));
   --ticket-list: 22.5rem;
   --sign-in-width: 26.25rem;
   --placeholder-width: 22rem;
@@ -1271,7 +1268,10 @@ input:disabled {
 
 /* The turn in flight: quiet lines with a pip each, in the reply's column. */
 .live-steps {
-  padding-left: var(--space-reply);
+  display: grid;
+  grid-template-columns: var(--avatar-size) minmax(0, 1fr);
+  gap: var(--space-3-5);
+  align-items: center;
   color: var(--color-ink-muted);
   font-size: var(--text-sm);
 }
@@ -1302,6 +1302,11 @@ input:disabled {
 
 .live-steps [data-state="ok"]::before {
   background-color: var(--color-pip-ok);
+}
+
+.live-steps [data-state="running"]::before,
+.live-steps [data-state="thinking"]::before {
+  background-color: var(--color-accent);
 }
 
 .live-steps [data-state="failed"]::before {
@@ -1717,7 +1722,7 @@ input:disabled {
   }
 
   .live-steps {
-    padding-left: var(--space-reply-narrow);
+    gap: var(--space-2-5);
   }
 
   .chat-dock {
@@ -2206,6 +2211,14 @@ input:disabled {
   font-weight: var(--weight-bold);
   letter-spacing: var(--tracking-display);
   line-height: var(--leading-tight);
+}
+
+.memories > .status-empty {
+  padding: var(--space-10) var(--space-6);
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-md);
+  text-align: center;
 }
 
 .memory-toolbar {

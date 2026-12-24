@@ -203,6 +203,8 @@ function PendingRows({ pending, live }: { pending: PendingTurn; live: boolean })
       <Message kind="user" text={pending.text} entering={live} />
       {(live || pending.steps.length > 0) && (
         <li className={live ? "live-steps live-steps-enter" : "live-steps"}>
+          {/* Harbor's mark beside its work until the reply, which then carries it. */}
+          <span className="message-avatar">{pending.reply === null && <HarborMark labelled={false} />}</span>
           <ul role={live ? "status" : undefined} aria-label={live ? "Agent progress" : "Tools used"}>
             {pending.steps.map((step, index) => (
               <li key={`${step.callId}-${index}`} data-state={stepState(step)}>
