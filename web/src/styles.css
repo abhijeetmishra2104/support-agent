@@ -128,6 +128,8 @@
   /* How far the sticky top bar reaches down: one row, or two when the actions wrap. */
   --top-bar-offset: var(--top-bar-height);
   --top-bar-actions-row: 3.5625rem;
+  /* How much of the window the chat's sticky dock (suggestions and composer) can cover. */
+  --dock-reach: 16rem;
   --control-height: 2.5rem;
   --segment-height: 2.125rem;
   --segment-reach: calc((var(--control-height) - var(--segment-height)) / -2);
@@ -169,6 +171,16 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* The sticky top bar and the chat's dock sit over the page, so an element scrolled into
+   view (by Tab, say) stops clear of them rather than under them. */
+html {
+  scroll-padding-top: var(--top-bar-offset);
+}
+
+html:has(.chat-dock) {
+  scroll-padding-bottom: var(--dock-reach);
 }
 
 body {
@@ -854,6 +866,13 @@ input:disabled {
   .segmented > li {
     display: flex;
     flex: 1;
+  }
+
+  /* The top bar scrolls away with the page here, so nothing reaches down from it. */
+  :root,
+  :root:has(.top-bar-actions) {
+    --top-bar-offset: 0px;
+    --dock-reach: 12rem;
   }
 
   .top-bar {
