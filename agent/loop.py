@@ -528,7 +528,9 @@ def _final_events(
         yield _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
         return
     reply_text = response.text if response.text.strip() else (held_back.text if held_back else "")
-    action = guard(reply_text)
+    # A customer who asked for a person gets no refund made or offered by code, even when
+    # opening their ticket failed: the person decides.
+    action = None if wants_human else guard(reply_text)
     if isinstance(action, CorrectRefusal):
         yield _canned_reply(recorder, correction_text(action), "answered")
         return
