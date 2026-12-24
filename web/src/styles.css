@@ -1977,9 +1977,9 @@ input:disabled {
 }
 
 .ticket-reason-line {
-  margin: var(--space-3) 0 0;
+  margin: var(--space-2) 0 0;
   color: var(--color-ink-secondary);
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
   line-height: var(--leading-snug);
 }
 
@@ -2127,20 +2127,31 @@ input:disabled {
   border-left-color: var(--color-warning-border);
 }
 
+/* Tool rows fold to one line: the raw JSON is there for whoever wants it, but it does not
+   push the conversation itself off the screen. */
 .transcript-tool {
-  padding: var(--space-2-5) var(--space-3);
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--color-rule);
   border-radius: var(--radius-md);
   background-color: var(--color-code-bg);
 }
 
-.transcript-tool pre {
-  margin-top: var(--space-1);
+.transcript-tool-details {
+  margin-top: 0;
+}
+
+.transcript-tool-details > summary {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.transcript-tool-details > summary code {
   color: var(--color-ink);
 }
 
-.transcript-tool .message-label code {
-  color: var(--color-ink-secondary);
+.transcript-tool pre {
+  margin: var(--space-1) 0 var(--space-2);
+  color: var(--color-ink);
 }
 
 .transcript-handoff,

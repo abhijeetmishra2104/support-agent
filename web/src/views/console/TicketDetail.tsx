@@ -3,7 +3,7 @@ import { ApiError, errorMessage, agentApi } from "../../api/client.ts";
 import type { Ticket } from "../../api/types.ts";
 import { ErrorMessage, Loading } from "../../components/Status.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
-import { prettyJson } from "../../lib/format.ts";
+import { codeWords, prettyJson } from "../../lib/format.ts";
 import { asList, asNumber, asText, isRecord } from "../../lib/guards.ts";
 import { formatAge, formatDateTime } from "../../lib/time.ts";
 import { parseToolOutput } from "../../lib/turns.ts";
@@ -178,7 +178,7 @@ function TicketFacts({ ticket }: { ticket: Ticket }) {
         <span className={`badge ticket-${ticket.status}`}>{ticket.status}</span> Customer #{ticket.customer_id}
         {ticket.order_id !== null && <> · order {ticket.order_id}</>} · opened {formatAge(ticket.created_at)}
       </p>
-      <p className="ticket-reason-line text">{ticket.reason}</p>
+      <p className="ticket-reason-line text">{codeWords(ticket.reason)}</p>
     </>
   );
 }
@@ -243,10 +243,12 @@ function TranscriptRow({ entry }: { entry: unknown }) {
     case "tool_call":
       return (
         <li className="transcript-entry transcript-tool">
-          <p className="message-label">
-            Tool call <code>{asText(entry.tool_name) ?? ""}</code>
-          </p>
-          <pre>{prettyJson(asText(entry.arguments) ?? "")}</pre>
+          <details className="details transcript-tool-details">
+            <summary>
+              Tool call <code>{asText(entry.tool_name) ?? ""}</code>
+            </summary>
+            <pre>{prettyJson(asText(entry.arguments) ?? "")}</pre>
+          </details>
         </li>
       );
     case "tool_result": {
@@ -254,16 +256,18 @@ function TranscriptRow({ entry }: { entry: unknown }) {
       const decision = parseToolOutput(output).decision;
       return (
         <li className="transcript-entry transcript-tool">
-          <p className="message-label">
-            Tool result <code>{asText(entry.tool_name) ?? ""}</code>
-            {decision !== null && (
-              <>
-                {" "}
-                <span className={`badge decision decision-${decision}`}>{decision}</span>
-              </>
-            )}
-          </p>
-          <pre>{prettyJson(output ?? "")}</pre>
+          <details className="details transcript-tool-details">
+            <summary>
+              Tool result <code>{asText(entry.tool_name) ?? ""}</code>
+              {decision !== null && (
+                <>
+                  {" "}
+                  <span className={`badge decision decision-${decision}`}>{decision}</span>
+                </>
+              )}
+            </summary>
+            <pre>{prettyJson(output ?? "")}</pre>
+          </details>
         </li>
       );
     }
