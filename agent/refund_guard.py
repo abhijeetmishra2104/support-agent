@@ -32,8 +32,8 @@ from agent.customer_requests import (
     refund_request_sentences,
     requested_refund_cents,
 )
-from agent.policy.facts import format_usd
-from agent.policy.refunds import RefundRoom, refund_room
+from agent.policy.facts import PastRefund, format_usd
+from agent.policy.refunds import RefundRoom, agent_refunds_used_up, refund_room
 from agent.tools.base import ToolContext, order_facts
 from agent.tools.store_client import StoreNotFound, StoreUnavailable
 from agent.unattempted_refunds import looked_up_orders
@@ -76,8 +76,7 @@ def refund_guard(
     called: Collection[str],
     context: ToolContext,
 ) -> GuardAction | None:
-    """The action for a turn ending in text, or None. Reads the store at most once, and only
-    to correct a refusal."""
+    """The action for a turn ending in text, or None. Reads the store only to correct a refusal."""
     if "create_refund" in called or not refuses_refund(reply_text):
         # Either the policy already had its say in this turn, or the model did not turn a
         # refund down: only a refusal is the failure this guards against.
@@ -129,17 +128,33 @@ def order_meant(
 
 
 def _correction(order_id: int, context: ToolContext) -> CorrectRefusal | None:
+    """The correction for a refusal on `order_id`, or None when the policy would not let the
+    agent refund it now. The customer's agent refunds this month are read too, so the reply
+    never promises a refund that rule 8 would then send to a person."""
     try:
         if context.escalator.is_escalated():
             # A person has the case: no refund is offered here.
             return None
         order = context.store.get_order(order_id, owner_id=context.customer_id)
+        refunds = context.store.list_refunds(context.customer_id)
     except (StoreNotFound, StoreUnavailable):
         return None
     except Exception:
         # The open-ticket check failed: offer nothing rather than guess.
         return None
-    room = refund_room(order_facts(order), context.now())
+    now = context.now()
+    past = [
+        PastRefund(
+            order_id=refund.order_id,
+            amount_cents=refund.amount_cents,
+            approved_by=refund.approved_by,
+            created_at=refund.created_at,
+        )
+        for refund in refunds
+    ]
+    if agent_refunds_used_up(past, now):
+        return None
+    room = refund_room(order_facts(order), now)
     return CorrectRefusal(order_id, room) if room.agent_cents > 0 else None
 
 

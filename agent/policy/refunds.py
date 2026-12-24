@@ -187,6 +187,12 @@ def _recent_agent_refunds(past_refunds: Sequence[PastRefund], now: datetime) -> 
     )
 
 
+def agent_refunds_used_up(past_refunds: Sequence[PastRefund], now: datetime) -> bool:
+    """Whether the customer already has the most agent-approved refunds the window allows,
+    so any further refund needs a person: rule 8, read before an amount is known."""
+    return _agent_refund_limit_reached(past_refunds, now) is not None
+
+
 def unattempted_request_escalates(*, customer_id: int, order: OrderFacts) -> bool:
     """Whether a customer's request for a refund above the agent's limit, which the model
     never tried with the refund tool, needs a person.
