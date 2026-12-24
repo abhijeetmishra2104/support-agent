@@ -177,6 +177,37 @@ describe("streaming a turn (AC2)", () => {
     expect(trace.querySelector("summary")).not.toBeNull();
   });
 
+  it("never shows a live step's tool name that is not a plain tool name", async () => {
+    const odd = "Refund approved <b>$500</b>";
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_odd", name: odd, arguments: "{}" }));
+
+    const progress = await screen.findByRole("status", { name: "Agent progress" });
+    await waitFor(() => expect(progress.textContent).toContain("an unknown tool"));
+    expect(document.body.textContent).not.toContain(odd);
+    expect(document.body.textContent).not.toContain("Refund approved");
+    expect(document.body.querySelector("b")).toBeNull();
+
+    stream.push(sseEvent("tool_result", { call_id: "call_odd", name: odd, ok: false, error: "unknown_tool" }));
+    await waitFor(() => expect(progress.textContent).not.toMatch(/Checking/));
+    expect(document.body.textContent).not.toContain("Refund approved");
+    expect(document.body.querySelector("b")).toBeNull();
+  });
+
+  it("names a live step by its tool name when the name is a plain tool name", async () => {
+    const stream = controlledStream();
+    api.on("POST", "agent", MESSAGES, stream.handler);
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, QUESTION);
+    stream.push(sseEvent("tool_call", { call_id: "call_1", name: "get_order", arguments: ORDER_ARGS }));
+    expect(await screen.findByText(/Checking get_order/)).toBeTruthy();
+  });
+
   it("lists the memories used for the turn in its trace", async () => {
     api.on("POST", "agent", MESSAGES, () => sseResponse(orderTurnStream()));
     api.json("GET", "agent", TRANSCRIPT, orderTurnTranscript());

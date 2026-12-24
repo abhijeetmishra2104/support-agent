@@ -18,11 +18,14 @@ import {
   type FakeApi,
   assistantEntry,
   composer,
+  conversation,
   createFakeApi,
   escalatedTranscript,
   findAlert,
   findStatus,
   humanEntry,
+  allContaining,
+  isBefore,
   jsonResponse,
   mainRegion,
   openPanel,
@@ -343,6 +346,94 @@ describe("the steps panel's content", () => {
     expect(panel.textContent).toContain("Handed to a person · ticket #7");
     expect(panel.textContent).toMatch(/model requested/i);
     expect(panel.textContent).not.toContain("model_requested");
+  });
+});
+
+describe("review fixes", () => {
+  const NOT_FOUND = "No order 9999 belongs to this customer.";
+
+  async function haveTurn(entries: ReturnType<typeof userEntry>[], stream: string, reply: string): Promise<UserEvent> {
+    api.on("POST", "agent", MESSAGES, () => sseResponse(stream));
+    api.json("GET", "agent", TRANSCRIPT, transcript(entries));
+    const { user } = renderApp("#/chat");
+    await startConversation(user);
+    await sendMessage(user, "hello");
+    await waitFor(() => pillFor(reply));
+    return user;
+  }
+
+  it("shows a reason line only for a policy decision; a failed result's message stays in Details", async () => {
+    const reply = "I could not find that order, and I cannot refund it.";
+    const user = await haveTurn(
+      [
+        userEntry("hello"),
+        toolCallEntry("c1", "get_order", '{"order_id":9999}'),
+        toolResultEntry("c1", "get_order", JSON.stringify({ error: "order_not_found", message: NOT_FOUND, ok: false })),
+        toolCallEntry("c2", "create_refund", REFUND_ARGS),
+        toolResultEntry("c2", "create_refund", DENIED_OUTPUT),
+        assistantEntry(reply),
+      ],
+      sseEvent("reply", { text: reply, outcome: "answered" }),
+      reply,
+    );
+    const panel = await openSteps(user, reply);
+
+    const notFound = allContaining(NOT_FOUND, panel);
+    expect(notFound.length, "the failed result's message is not in its Details").toBeGreaterThan(0);
+    for (const element of notFound) {
+      expect(element.closest("details"), "the message shows outside Details as a reason line").not.toBeNull();
+    }
+
+    const denied = allContaining(DENIED_REASON, panel);
+    expect(denied.some((element) => element.closest("details") === null), "no reason line for the refusal").toBe(true);
+  });
+
+  it("lists the notes used before the handoff", async () => {
+    const user = await haveTurn(
+      escalatedTranscript().messages,
+      sseEvent("memories", { source: "search", memories: [turnMemory(5, NOTE1)] }) +
+        sseEvent("reply", { text: ESCALATION_REPLY, outcome: "answered" }),
+      ESCALATION_REPLY,
+    );
+    const panel = await openSteps(user, ESCALATION_REPLY);
+    const note = allContaining(NOTE1, panel)[0];
+    const handoff = allContaining("Handed to a person · ticket #7", panel)[0];
+    expect(note, "the note is not in the panel").toBeDefined();
+    expect(handoff, "the handoff is not in the panel").toBeDefined();
+    expect(isBefore(note as HTMLElement, handoff as HTMLElement)).toBe(true);
+  });
+
+  it("leaves Orders pointing at no missing element after a closed pill and a new conversation", async () => {
+    const user = await haveOneTurn();
+    const panel = await openSteps(user, A1);
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(stepsPanel()).toBeNull());
+    // The next conversation gets its own id, as the real API gives it, so the closed
+    // panel's steps belong to a conversation no longer on screen.
+    const NEXT_ID = CONVERSATION_ID + 2;
+    api.json("POST", "agent", "/conversations", conversation(NEXT_ID, CUSTOMER_ACCOUNT.id), 201);
+    api.json("GET", "agent", `/conversations/${NEXT_ID}`, transcript([], { id: NEXT_ID }));
+    await user.click(bannerButton(/new conversation/i));
+    await waitFor(() => expect(within(banner()).getByText(`Conversation #${NEXT_ID}`)).toBeTruthy());
+
+    for (const name of ["Orders", /new conversation/i]) {
+      const controls = bannerButton(name).getAttribute("aria-controls");
+      if (controls !== null) {
+        expect(document.getElementById(controls), `aria-controls="${controls}" names no element`).not.toBeNull();
+      }
+    }
+  });
+
+  it("keeps one panel element when it switches from a reply's steps to Orders", async () => {
+    const user = await haveOneTurn();
+    const steps = await openSteps(user, A1);
+    const before = document.getElementById(SIDE_PANEL_ID);
+    expect(before).toBe(steps);
+
+    const orders = await openPanel(user, "Orders");
+    expect(orders).toBe(steps);
+    expect(document.getElementById(SIDE_PANEL_ID)).toBe(before);
+    expect(steps.isConnected).toBe(true);
   });
 });
 

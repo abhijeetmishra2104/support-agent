@@ -267,6 +267,27 @@ describe("a demo tile", () => {
     expect(api.callsTo("POST", "agent", "/auth/login")).toHaveLength(1);
   });
 
+  it("announces the busy tile to assistive technology", async () => {
+    const pending = deferred<Response>();
+    api.on("POST", "agent", "/auth/login", () => pending.promise);
+    const { user } = renderApp("#/chat");
+    await findSignInHeading("customer");
+    const busy = tile(UMA);
+    await user.click(busy);
+    await waitFor(() => expect(busy.getAttribute("aria-busy")).toBe("true"));
+
+    // aria-busy alone is not read out: the tile's description or a polite live region
+    // must say it is signing in.
+    const politeRegions = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="status"], [aria-live="polite"]'),
+    ).filter((region) => region.getAttribute("aria-live") !== "off");
+    const announced =
+      descriptionOf(busy).includes("Signing in…") ||
+      politeRegions.some((region) => region.textContent.includes("Signing in…"));
+    expect(announced, "the busy state is not in the tile's description or a polite live region").toBe(true);
+    pending.resolve(jsonResponse({ code: "invalid_credentials", message: "x" }, 401));
+  });
+
   it("on failure shows the server's message in the opened form and clears the busy state", async () => {
     const { user } = renderApp("#/chat");
     await findSignInHeading("customer");
