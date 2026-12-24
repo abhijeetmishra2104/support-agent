@@ -20,7 +20,7 @@ The web UI gets a coherent visual identity for the mock store, "Harbor": a light
   - ivory background `#F6F2EA`, raised surface `#FFFDF8`, sunken surface `#EFE9DE`
   - ink text `#17233B`, muted text a darker ink-grey that passes WCAG AA on every background it is used on
   - rule/border a warm grey
-  - coral accent `#E2553A` for non-text accents (the mark's line, the current tab, the selected ticket, the escalation banner's rule); a darker coral of the same hue, `#B83A22`, for coral text and the primary button's fill, because no text colour reaches 4.5:1 on `#E2553A`
+  - coral accent `#E2553A` for non-text accents (the mark's line, the current tab, the selected ticket, the escalation banner's rule); a darker coral of the same hue, `#B83A22`, for coral text and the primary button's fill, because no text colour in the palette reaches 4.5:1 on `#E2553A` (ivory 3.75:1, ink 4.17:1)
   - status colours (error, warning, success) muted to sit in the palette, each passing AA for its text
 - **Type.** Headings and the wordmark use a system serif stack (`ui-serif, "New York", "Iowan Old Style", Georgia, serif`); body uses the system sans stack; the agent trace, tool names, ids and amounts in the console use a system monospace stack (`ui-monospace, "SF Mono", Menlo, monospace`) with tabular numbers. A modular scale of 1.25 above body size, with 0.875 and 0.75 steps below it so hints and badges stay legible, defined as tokens; no font files are added.
 - **Layout.** A centred reading column for chat and memory, a two-pane layout for the console (ticket list, ticket detail) that stacks on narrow screens. Generous whitespace, thin rules instead of heavy boxes, 8-point spacing tokens, one radius token family.
