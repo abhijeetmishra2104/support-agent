@@ -14,10 +14,16 @@ const SOURCE_LABELS: Record<UsedMemory["source"], string> = {
   search: "found by search",
 };
 
+/** A policy's reason is shown under the title; any other message (a failed lookup's error,
+ * say) is the tool's own output and stays in Details with the raw result. */
+function hasPolicyReason(step: ToolStep): boolean {
+  return step.reason !== null && (step.decision === "Denied" || step.decision === "MustEscalate");
+}
+
 /**
  * What Harbor did behind one reply, in the side panel: each step as a plain-language
  * title with the policy's reason and the tool's name, the raw arguments and result behind
- * a native "Details" disclosure, then the notes it used and any handoff. Everything the
+ * a native "Details" disclosure, then the notes it used, then any handoff. Everything the
  * model or a tool wrote is rendered as text.
  */
 export function StepsContent({ trace, memories }: StepsContentProps) {
@@ -35,10 +41,10 @@ export function StepsContent({ trace, memories }: StepsContentProps) {
           ))}
         </ol>
       )}
+      {memories.length > 0 && <NotesUsed memories={memories} />}
       {handoffs.map((handoff) => (
         <HandoffLine key={handoff.id} handoff={handoff} />
       ))}
-      {memories.length > 0 && <NotesUsed memories={memories} />}
     </div>
   );
 }
@@ -49,7 +55,7 @@ function StepItem({ step }: { step: ToolStep }) {
       <span className="timeline-dot" aria-hidden="true" />
       <div className="timeline-body">
         <p className="timeline-title">{stepTitle(step)}</p>
-        {step.reason !== null && <p className="timeline-reason">{step.reason}</p>}
+        {hasPolicyReason(step) && <p className="timeline-reason">{step.reason}</p>}
         <p className="timeline-tool">
           <code>{step.name === "" ? "(unnamed tool)" : step.name}</code>
         </p>
