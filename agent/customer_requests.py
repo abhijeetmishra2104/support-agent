@@ -468,3 +468,47 @@ def customer_messages(history: Iterable[object]) -> list[str]:
         and item.get("role") == "user"
         and isinstance(item.get("content"), str)
     ]
+
+
+# The one amount a message asks to have refunded, and whether it asks about a refund at all
+
+
+def requested_refund_cents(text: str) -> int | None:
+    """The one amount the message asks to have refunded, in cents; None when it asks for no
+    amount or for two different ones. The same wording, negation, put-off and price checks
+    as a request above the limit, so "refund the $45", "a $45 refund" and "$45 back" count,
+    and "I don't want the $45 refunded" or "my $45 order's shipping fee" do not. A message
+    with two different amounts anywhere ("refund $45 and $20") asks for none: the loop acts
+    on this amount, so any doubt is no amount."""
+    every_amount = {_amount_cents(m.group()) for m in _ANY_AMOUNT.finditer(text.lower())}
+    if len(every_amount) != 1:
+        return None
+    amounts: set[int] = set()
+    for sentence in _sentences(text):
+        matches = [m for pattern in _REFUND_REQUESTS for m in pattern.finditer(sentence)]
+        if not matches:
+            continue
+        part_words = _asks_for_part(sentence)
+        smallest = min(_amount_cents(m.group("amount")) for m in _ANY_AMOUNT.finditer(sentence))
+        put_off = _PutOffWords(sentence)
+        for match in matches:
+            cents = _amount_cents(match.group("amount"))
+            part_asked = part_words or smallest < cents
+            if not _is_a_price(sentence, match, part_asked=part_asked) and _request_counts(
+                sentence, match, put_off
+            ):
+                amounts.add(cents)
+    return next(iter(amounts)) if len(amounts) == 1 else None
+
+
+_REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse)")
+
+
+def asks_about_refund(text: str) -> bool:
+    """Whether the message brings up a refund for itself: refund wording that is not negated
+    in its clause. "Can I get a refund?" does; "I don't want a refund" does not."""
+    return any(
+        not _negated(sentence, match.start())
+        for sentence in _sentences(text)
+        for match in _REFUND_WORD.finditer(sentence)
+    )
