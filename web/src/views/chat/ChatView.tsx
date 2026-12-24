@@ -1,16 +1,18 @@
 import { useEffect, useRef } from "react";
 import { agentApi } from "../../api/client.ts";
+import { HarborMark } from "../../components/HarborMark.tsx";
 import { Empty, ErrorMessage, Loading } from "../../components/Status.tsx";
 import { SidePanel } from "../../components/SidePanel.tsx";
 import { ViewHeading } from "../../components/ViewHeading.tsx";
 import { usePolling } from "../../hooks/usePolling.ts";
 import type { SidePanelControl } from "../../hooks/useSidePanel.ts";
 import { plural } from "../../lib/format.ts";
-import { buildThread } from "../../lib/turns.ts";
+import { buildThread, type ThreadItem, type TurnTrace } from "../../lib/turns.ts";
 import { Composer } from "./Composer.tsx";
 import { EscalationBanner } from "./EscalationBanner.tsx";
 import { MessageList } from "./MessageList.tsx";
 import { OrdersContent } from "./OrdersPanel.tsx";
+import { StepsContent } from "./StepsContent.tsx";
 import { Suggestions } from "./Suggestions.tsx";
 import type { ChatSession, EndState } from "./useChatSession.ts";
 
@@ -38,13 +40,24 @@ export function ChatView({ focusHeading, customerId, session, panel }: ChatViewP
     }
   }, [turnsFinished, refreshOrders]);
 
+  const { items, traces } = buildThread(session.transcript?.messages ?? []);
+  const conversationId = session.conversation?.id ?? null;
+  const content = panel.content;
+  const stepsTurn =
+    content?.kind === "steps" && content.conversationId === conversationId ? content.turnIndex : null;
+
   return (
     <section className="view view-chat" aria-labelledby="view-heading">
       <ViewHeading focusOnMount={focusHeading} visuallyHidden>
         Chat
       </ViewHeading>
-      <ChatThread customerId={customerId} session={session} />
-      {panel.content?.kind === "orders" && (
+      <ChatThread customerId={customerId} session={session} panel={panel} items={items} traces={traces} />
+      {stepsTurn !== null && (
+        <SidePanel title="What Harbor did" open={panel.open} contentKey={`steps-${stepsTurn}`} onClose={panel.close}>
+          <StepsContent trace={traces.get(stepsTurn)} memories={session.memories.get(stepsTurn) ?? []} />
+        </SidePanel>
+      )}
+      {content?.kind === "orders" && (
         <SidePanel title="Orders" open={panel.open} contentKey="orders" onClose={panel.close}>
           <OrdersContent orders={orders} />
         </SidePanel>
@@ -53,11 +66,32 @@ export function ChatView({ focusHeading, customerId, session, panel }: ChatViewP
   );
 }
 
-function ChatThread({ customerId, session }: { customerId: number; session: ChatSession }) {
+/** The latest turn that recorded a handoff, whose reply carries the callout; null when
+ * none did (the callout then follows the thread). */
+function handoffTurn(traces: ReadonlyMap<number, TurnTrace>): number | null {
+  let latest: number | null = null;
+  for (const [turnIndex, trace] of traces) {
+    if (trace.handoffs.length > 0 && (latest === null || turnIndex > latest)) {
+      latest = turnIndex;
+    }
+  }
+  return latest;
+}
+
+interface ChatThreadProps {
+  customerId: number;
+  session: ChatSession;
+  panel: SidePanelControl;
+  items: ThreadItem[];
+  traces: ReadonlyMap<number, TurnTrace>;
+}
+
+function ChatThread({ customerId, session, panel, items, traces }: ChatThreadProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { conversation, transcript, streaming, ended, end, draft, setDraft } = session;
   const active = conversation !== null && !ended;
-  const { items, traces } = buildThread(transcript?.messages ?? []);
+  const escalated = transcript?.status === "escalated";
+  const calloutTurn = escalated ? handoffTurn(traces) : null;
 
   // Focus the composer when a conversation starts, so typing can begin straight away. Not
   // on mount: coming back to this view, focus belongs to the heading.
@@ -71,45 +105,56 @@ function ChatThread({ customerId, session }: { customerId: number; session: Chat
   }, [conversationId]);
 
   return (
-    <div className="chat-main">
-      {session.starting && <Loading>Starting a conversation…</Loading>}
-      {conversation === null && !session.starting && session.error === null && (
-        <Empty>Press New conversation to chat with the agent as this customer.</Empty>
-      )}
-      {transcript?.status === "escalated" && <EscalationBanner ticketId={transcript.ticket_id} />}
-      {transcript?.human_replies_complete === false && (
-        <p className="note">The store could not be reached, so human replies may be missing.</p>
-      )}
+    <div className="chat column">
+      <div className="chat-thread">
+        {session.starting && <Loading>Starting a conversation…</Loading>}
+        {conversation === null && !session.starting && session.error === null && (
+          <div className="chat-welcome">
+            <HarborMark labelled={false} className="welcome-mark" />
+            <p className="welcome-title">How can Harbor help?</p>
+            <Empty>Press New conversation to chat with the agent as this customer.</Empty>
+          </div>
+        )}
+        {transcript?.human_replies_complete === false && (
+          <p className="note">The store could not be reached, so human replies may be missing.</p>
+        )}
 
-      <MessageList
-        items={items}
-        traces={traces}
-        memories={session.memories}
-        pending={session.pending}
-        unconfirmed={session.unconfirmed}
-      />
-
-      {session.error !== null && <ErrorMessage message={session.error} />}
-      {session.pollError !== null && <ErrorMessage message={session.pollError} />}
-      <EndStatus end={end} />
-
-      {active && (
-        <Suggestions
-          customerId={customerId}
-          onPick={(suggestion) => {
-            setDraft(suggestion.text);
-            textareaRef.current?.focus();
-          }}
+        <MessageList
+          items={items}
+          traces={traces}
+          memories={session.memories}
+          pending={session.pending}
+          unconfirmed={session.unconfirmed}
+          conversationId={conversation?.id ?? null}
+          panel={panel}
+          escalation={escalated && calloutTurn !== null ? { ticketId: transcript.ticket_id, turnIndex: calloutTurn } : null}
         />
-      )}
-      <Composer
-        value={draft}
-        onChange={setDraft}
-        onSend={() => void session.sendDraft()}
-        enabled={active}
-        busy={streaming}
-        textareaRef={textareaRef}
-      />
+        {escalated && calloutTurn === null && <EscalationBanner ticketId={transcript.ticket_id} />}
+
+        {session.error !== null && <ErrorMessage message={session.error} />}
+        {session.pollError !== null && <ErrorMessage message={session.pollError} />}
+        <EndStatus end={end} />
+      </div>
+
+      <div className="chat-dock">
+        {active && (
+          <Suggestions
+            customerId={customerId}
+            onPick={(suggestion) => {
+              setDraft(suggestion.text);
+              textareaRef.current?.focus();
+            }}
+          />
+        )}
+        <Composer
+          value={draft}
+          onChange={setDraft}
+          onSend={() => void session.sendDraft()}
+          enabled={active}
+          busy={streaming}
+          textareaRef={textareaRef}
+        />
+      </div>
     </div>
   );
 }
