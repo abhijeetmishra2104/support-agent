@@ -1,4 +1,5 @@
 import type { View } from "../hooks/useHashView.ts";
+import { HarborMark } from "./HarborMark.tsx";
 
 const LABELS: Record<View, string> = {
   chat: "Chat",
@@ -23,12 +24,20 @@ interface TopBarProps {
   signedIn: SignedInAs | null;
 }
 
-/** App title, view tabs and the signed-in account. The tabs are buttons that change the
- * hash, with aria-current marking the open view. */
+/** The Harbor wordmark, view tabs and the signed-in account. The tabs are buttons that
+ * change the hash, with aria-current marking the open view. The wordmark stays a <p>, so
+ * each view keeps its own h1, and its mark is hidden because the word "Harbor" is beside
+ * it. */
 export function TopBar({ views, current, onSelect, signedIn }: TopBarProps) {
   return (
     <header className="top-bar">
-      <p className="app-title">Support agent demo</p>
+      <p className="app-title">
+        <HarborMark labelled={false} />{" "}
+        <span className="wordmark" translate="no">
+          Harbor
+        </span>{" "}
+        <span className="wordmark-label">Support</span>
+      </p>
       <nav aria-label="Views">
         <ul className="tabs">
           {views.map((view) => (
