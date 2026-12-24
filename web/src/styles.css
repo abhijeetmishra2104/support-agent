@@ -729,13 +729,20 @@ input:disabled {
   margin-bottom: var(--space-6);
 }
 
+/* The chat's one highlighted state: a raised card with the coral rule. */
 .banner {
-  margin: 0 0 var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border-left: 3px solid var(--color-warning);
+  margin: 0 0 var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-rule);
+  border-left: 3px solid var(--color-accent);
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  background-color: var(--color-warning-bg);
-  color: var(--color-warning);
+  background-color: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: var(--shadow-raised);
+}
+
+.banner strong {
+  font-weight: var(--weight-semibold);
 }
 
 .messages {
@@ -963,6 +970,11 @@ input:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* The orders rail: what the store holds, to check the agent against. */
+.orders-panel {
+  padding: var(--space-4);
+}
+
 .order-list {
   margin: 0;
   padding: 0;
@@ -970,17 +982,37 @@ input:disabled {
 }
 
 .order + .order {
-  margin-top: var(--space-3);
-  padding-top: var(--space-3);
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
   border-top: 1px solid var(--color-rule);
 }
 
 .order-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   margin: 0;
 }
 
 .order-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
   font-weight: var(--weight-semibold);
+}
+
+/* Beside the thread, the rail stays in view while the thread scrolls; it scrolls on its
+   own if it is taller than the window. */
+@media (min-width: 701px) {
+  .orders-panel {
+    position: sticky;
+    top: var(--space-6);
+    max-height: calc(100vh - var(--space-12));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 
 @media (max-width: 700px) {
