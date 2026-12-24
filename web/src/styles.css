@@ -275,6 +275,12 @@ input:disabled {
     color: var(--color-ink);
   }
 
+  /* A lighter tint than the selected ticket's sunken fill, so a hovered row never reads
+     as the open one. */
+  .ticket-item:hover:not(:disabled):not([aria-current="true"]) {
+    background-color: var(--color-bg);
+  }
+
   .trace summary:hover {
     color: var(--color-accent-strong-hover);
   }
