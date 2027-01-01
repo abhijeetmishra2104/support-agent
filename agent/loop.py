@@ -311,7 +311,9 @@ def run_turn(
             reason = _extra_call_reason(response, called, extra_used, round_number)
             # One plain request outside the conversation, so there is nothing to fit.
             ask = functools.partial(_ask_besides_the_turn, model, recorder, sleep, clock)
-            end = _TurnEnd(user_text, history, current, called, tool_context, recorder, ask)
+            end = _TurnEnd(
+                user_text, history, current, called, tool_context, recorder, ask, context_notes
+            )
             if reason is not None and not (
                 reason == "announced" and _refund_is_ready(end, response.text)
             ):
@@ -417,6 +419,8 @@ class _TurnEnd:
     context: ToolContext
     recorder: TurnRecorder
     ask: Callable[[ModelRequest], ModelResponse]
+    # The saved notes in the context block.
+    notes: Sequence[MemoryNote] = ()
 
 
 @dataclass(frozen=True)
@@ -747,6 +751,7 @@ def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
         turn_items=end.current,
         earlier=end.earlier,
         context=end.context,
+        recalled_refund=_recalled_refund(end),
     )
     if correction is not None:
         return _reply_with_done(end, correction)
@@ -755,6 +760,16 @@ def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
         if status == "failed":
             return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
     return _send(end.recorder, reply)
+
+
+def _recalled_refund(end: _TurnEnd) -> bool:
+    """Whether a saved note this turn read, in the context block or by a search, is about a
+    refund."""
+    searches = {i.get("call_id") for i in end.current if i.get("name") == "search_memory"}
+    found = [
+        str(i.get("output")) for i in end.current if "output" in i and i["call_id"] in searches
+    ]
+    return any("refund" in text.lower() for text in [*(n.text for n in end.notes), *found])
 
 
 def _reply_to_send(

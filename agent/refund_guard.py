@@ -61,6 +61,8 @@ from agent.refund_replies import (
     agrees_to_refund,
     asks_for_something_else,
     asks_to_confirm_refund,
+    claims_refund_now,
+    is_about_the_past,
     names_another_amount,
     names_refund_of,
     refund_claims,
@@ -147,7 +149,7 @@ def refund_guard(
     if amount is not None:
         action = _refund_to_make(order_id, amount, earlier, context)
         # A reply may refuse one thing and still claim the refund.
-        claimed = bool(refund_claims(reply_text))
+        claimed = claims_refund_now(reply_text)
         return dataclasses.replace(action, agreed=claimed) if action else None
     return _correction(order_id, context, full=asks_for_full_refund(user_text))
 
@@ -218,7 +220,7 @@ def _asked_before(
     if not agrees_to_refund(offer, amount):
         return nothing
     said_yes = agrees_to_amount(user_text, amount) and asks_to_confirm_refund(offer)
-    if not said_yes and (may_call_off(user_text) or not refund_claims(reply_text)):
+    if not said_yes and (may_call_off(user_text) or not claims_refund_now(reply_text)):
         return nothing
     if amounts_in(user_text) - {amount} or names_another_amount(reply_text, amount):
         return nothing
@@ -236,10 +238,13 @@ def claim_correction(
     turn_items: Sequence[Mapping[str, Any]],
     earlier: Sequence[Mapping[str, Any]],
     context: ToolContext,
+    recalled_refund: bool = False,
 ) -> str | None:
     """The fixed reply in place of one that says a refund was made when none was, or None
     when the reply may go out. It may when a refund was made in this conversation, a tool
-    result shows one, or the store has one on an order the claim is about."""
+    result shows one, or the store has one on an order the claim is about. A claim that
+    names no order may also be about a refund on any of the customer's orders, when it tells
+    of the past or `recalled_refund` says that a saved note this turn read is about one."""
     claims = refund_claims(reply_text)
     if not claims:
         return None
@@ -265,7 +270,12 @@ def claim_correction(
         return None if shown else UNCONFIRMED_MESSAGE
     for sentence, _ in claims:
         named = named_order_ids(sentence)
-        true = bool(refunded & set(named)) if named else shown or bool(refunded & set(about))
+        if named:
+            true = bool(refunded & set(named))
+        elif recalled_refund or is_about_the_past(sentence):
+            true = shown or bool(refunded)
+        else:
+            true = shown or bool(refunded & set(about))
         if not true:
             return UNCONFIRMED_MESSAGE if unknown else not_made_text(only_one(named))
     return None

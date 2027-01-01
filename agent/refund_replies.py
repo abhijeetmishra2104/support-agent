@@ -99,7 +99,7 @@ def agrees_to_refund(reply: str, amount_cents: int) -> bool:
     return (
         any("refund" in sentence for sentence in offers)
         or asks_to_confirm_refund(reply)
-        or bool(refund_claims(reply))
+        or claims_refund_now(reply)
     )
 
 
@@ -221,3 +221,19 @@ def _stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
     return is_asserted(sentence, match, own=own) and not _REPORTED.search(
         sentence, 0, match.start()
     )
+
+
+_IN_THE_PAST: Final = re.compile(
+    r"\blast\s+(?:week|month|year|spring|summer|autumn|fall|winter)\b|\bago\b"
+    r"|\bi\s+(?:remember|recall)\b"
+)
+
+
+def is_about_the_past(claim: str) -> bool:
+    """Whether the sentence tells of an earlier refund: "last month you were refunded"."""
+    return _IN_THE_PAST.search(claim) is not None
+
+
+def claims_refund_now(reply: str) -> bool:
+    """Whether the reply claims a refund and does not only tell of an earlier one."""
+    return any(not is_about_the_past(sentence) for sentence, _ in refund_claims(reply))
