@@ -349,9 +349,7 @@ def _speaks(field: str) -> bool:
 def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new: bool) -> bool:
     """Whether the message holds the fields as the one new address, with nothing lost. A
     country that `is_new` for the order must be typed too."""
-    first_word = next(iter(_lower_words(fields.line1)), "")
-    if not _DIGIT.search(first_word) and not _PO_BOX.match(_plain(fields.line1)):
-        # "Main Street" split from "One Main Street", or a name.
+    if not _in_their_places(fields):
         return False
     words = _lower_words(request.text)
     # A real message names its street a few times at most; a bound keeps a crafted one cheap.
@@ -367,6 +365,19 @@ def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new
         ):
             return True
     return False
+
+
+def _in_their_places(fields: _Fields) -> bool:
+    """Whether the numbers stand in the fields they belong in: a house number before the street's
+    name (or a PO Box) and a postal code, and none in the region. "Main Street" was split from
+    "One Main Street", and "212" from "212 Elm Street"."""
+    house, *street = _lower_words(fields.line1) or [""]
+    numbered = _DIGIT.search(house) and not all(_DIGIT.search(word) for word in street)
+    return (
+        bool(numbered or _PO_BOX.match(_plain(fields.line1)))
+        and _DIGIT.search(fields.postal_code) is not None
+        and _DIGIT.search(fields.region) is None
+    )
 
 
 def _leads_to_the_new_one(request: AddressRequest, words: list[str], start: int) -> bool:
