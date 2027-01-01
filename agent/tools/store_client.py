@@ -17,9 +17,13 @@ tool the model can reach.
 
 A read (GET) whose connection broke or could not be made is sent once more, which opens a
 fresh connection: a kept-alive connection the store or the network closed between two calls
-fails at once on reuse. A write is never sent twice, since the first may have reached the
-store, and neither is a timeout (the store may be busy, and a second wait doubles the
-customer's) or an HTTP error answer.
+fails at once on reuse. A read that timed out is not (the store may be busy, and a second
+wait doubles the customer's).
+
+A refund is the one write sent once more, after a broken connection or a timeout. The first
+request may have reached the store, so both carry the same idempotency key: the store answers
+a key it has already saved with the refund it made, and never pays twice. No other write has
+a key, so no other write is sent twice. An HTTP error answer is never retried.
 
 Every failed attempt, and every call slower than SLOW_STORE_CALL_MS, writes one log line:
 the method, the route with its ids replaced, the error's class and its underlying cause,
@@ -30,6 +34,7 @@ Never the host, the port, an id, a header, the token, a body or an exception's m
 import logging
 import re
 import time
+import uuid
 from typing import Any, Final, Literal
 
 import httpx2
@@ -37,6 +42,11 @@ import pydantic_core
 from pydantic import TypeAdapter, ValidationError
 
 from agent.policy.decisions import Action, Allowed
+from agent.policy.limits import (
+    AGENT_REFUND_LIMIT_CENTS,
+    AGENT_REFUNDS_WINDOW_DAYS,
+    MAX_AGENT_REFUNDS_IN_WINDOW,
+)
 from agent.tools.schemas import (
     AccountView,
     AddressView,
@@ -51,14 +61,18 @@ from agent.tools.schemas import (
 # Postgres INTEGER upper bound: the store answers 422 above it, so it is rejected here first.
 MAX_DB_INT = 2_147_483_647
 STORE_TIMEOUT_SECONDS = 5.0
-# The failures a read is sent again after: the connection broke or could not be made. Not the
-# timeouts, which are a separate branch of httpx2's exceptions.
+# The failures a read is sent again after: the connection broke or could not be made. The
+# timeouts are a separate branch of httpx2's exceptions.
 _RETRIED_READ_ERRORS: Final = (
     httpx2.ConnectError,
     httpx2.RemoteProtocolError,
     httpx2.ReadError,
     httpx2.WriteError,
 )
+# The failures a write that carries an idempotency key is sent again after. A timeout is one
+# of them: the store may have saved the write, and asking again is how we find out.
+_RETRIED_KEYED_WRITE_ERRORS: Final = (*_RETRIED_READ_ERRORS, httpx2.TimeoutException)
+_MAX_ATTEMPTS: Final = 2
 # A successful call at least this slow is logged, so a stalling store shows in the log
 # before calls start to time out.
 SLOW_STORE_CALL_MS: Final = 1_000
@@ -188,6 +202,10 @@ class StoreClient:
         """Refund `amount_cents` on the order, recorded as approved by the agent.
 
         `allowed` must be the refund policy's approval of this refund: same order, same amount.
+
+        The body carries the policy's limits, which the store checks again under its lock, and
+        a new random key. Both are set here, never taken from tool arguments. The key is made
+        once per call and the retry sends the same body, so one call makes at most one refund.
         """
         _require_allowed(allowed, "refund", order_id, amount_cents)
         path = f"/orders/{validate_id(order_id)}/refunds"
@@ -195,8 +213,14 @@ class StoreClient:
             "amount_cents": _validate_amount(amount_cents),
             "reason": reason,
             "approved_by": AGENT_APPROVER,
+            "agent_limits": {
+                "max_cents_per_order": AGENT_REFUND_LIMIT_CENTS,
+                "max_refunds_in_window": MAX_AGENT_REFUNDS_IN_WINDOW,
+                "window_days": AGENT_REFUNDS_WINDOW_DAYS,
+            },
+            "idempotency_key": uuid.uuid4().hex,
         }
-        response = self._send("POST", path, body, 201, _REFUND_CONFLICTS)
+        response = self._send("POST", path, body, 201, _REFUND_CONFLICTS, keyed=True)
         return _validate(_REFUND, _json(response))
 
     def change_shipping_address(
@@ -317,15 +341,17 @@ class StoreClient:
         *,
         params: dict[str, str] | None = None,
         credentials: bool = False,
+        keyed: bool = False,
     ) -> httpx2.Response:
         """A response with exactly `expected_status`, or one of the three exceptions.
 
         With `credentials`, a 401 invalid_credentials raises _WrongCredentials instead.
+        `keyed` says the body carries an idempotency key, so the write may be sent twice.
         """
         # Exception text is dropped (`from None`): it names hosts and ports, and the
         # handlers only need to know which case happened.
         try:
-            response = self._request(method, path, body, params)
+            response = self._request(method, path, body, params, keyed=keyed)
         except httpx2.HTTPError:
             raise StoreUnavailable("request failed") from None
         if response.status_code == expected_status:
@@ -351,12 +377,18 @@ class StoreClient:
         raise StoreUnavailable(f"status {response.status_code}")
 
     def _request(
-        self, method: str, path: str, body: dict[str, Any] | None, params: dict[str, str] | None
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        params: dict[str, str] | None,
+        *,
+        keyed: bool,
     ) -> httpx2.Response:
-        """The store's response, sending a read once more after a broken connection (the
-        pool has dropped that connection, so the second attempt opens a fresh one). Each
-        failed attempt and each slow call is logged."""
-        attempts = 2 if method == "GET" else 1
+        """The store's response, sending a read or a keyed write once more after a failure
+        that is safe to repeat (the pool has dropped the failed connection, so the second
+        attempt does not reuse it). Each failed attempt and each slow call is logged."""
+        retried = _retried_errors(method, keyed)
         attempt = 1
         while True:
             trace = _CallTrace()
@@ -365,7 +397,7 @@ class StoreClient:
                     method, path, json=body, params=params, extensions={"trace": trace}
                 )
             except httpx2.HTTPError as error:
-                retry = attempt < attempts and isinstance(error, _RETRIED_READ_ERRORS)
+                retry = attempt < _MAX_ATTEMPTS and isinstance(error, retried)
                 _log_failure(method, path, attempt, error, trace, retry=retry)
                 if not retry:
                     raise
@@ -409,6 +441,14 @@ class _CallTrace:
         if not opened or not done:
             return "none"
         return str(round((max(done) - min(opened)) * 1000))
+
+
+def _retried_errors(method: str, keyed: bool) -> tuple[type[httpx2.HTTPError], ...]:
+    """The failures after which a request may be sent once more; none for a write without a
+    key, because the store could not tell the second request from a new one."""
+    if keyed:
+        return _RETRIED_KEYED_WRITE_ERRORS
+    return _RETRIED_READ_ERRORS if method == "GET" else ()
 
 
 def _route_template(path: str) -> str:
