@@ -304,7 +304,7 @@ def run_turn(
                 withheld = _HeldBack(reason, response)
                 continue
             # One plain request outside the conversation, so there is nothing to fit.
-            ask = functools.partial(_ask_once, model, recorder, sleep, clock)
+            ask = functools.partial(_ask_besides_the_turn, model, recorder, sleep, clock)
             end = _TurnEnd(user_text, history, current, called, tool_context, recorder, ask)
             yield from _final_events(end, _reply_to_send(response, held_back))
             return
@@ -557,7 +557,7 @@ def _complete_turn(
             request = smaller
 
 
-def _ask_once(
+def _ask_besides_the_turn(
     model: ModelClient,
     recorder: TurnRecorder,
     sleep: Callable[[float], None],
@@ -574,10 +574,9 @@ def _ask_once(
 def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
     """The turn's last events when the model answered in text: a ticket for what only a
     person may handle, else the refund or the address change the customer asked for, else the
-    reply. Checked on
-    the final reply only, after any held-back one, so the ticket shows everything the turn
-    did. If a ticket is already open or opening one fails, the model's own reply goes out,
-    unless it claims a handoff that did not happen."""
+    reply. Checked on the final reply only, after any held-back one, so the ticket shows
+    everything the turn did. If a ticket is already open or opening one fails, the model's
+    own reply goes out, unless it claims a handoff that did not happen."""
     due = _tickets_due(end)
     for trigger, order_id in due:
         if _escalate_unless_open(end.context, trigger, order_id) == "escalated":
