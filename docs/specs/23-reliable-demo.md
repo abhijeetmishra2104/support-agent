@@ -37,7 +37,7 @@ Feature 22's exclusions stay: questions about an existing refund, conditionals, 
 When a turn ends in text without a `change_shipping_address` call, the loop makes the call itself if all of these hold:
 
 - This turn's message asks, without a negation, condition or put-off, to change where an order ships, or answers "yes" to the agent's question about the change asked for in the message just before it.
-- Exactly one order is meant: the one the message names, else the one this turn looked up.
+- Exactly one order is meant: the one the message names, else the one this turn looked up. If it names two, nothing is changed.
 - That message holds the whole new address.
 - No address change was tried on that order earlier in the conversation, no ticket is open, and the customer did not ask for a person.
 
@@ -83,11 +83,11 @@ Each step starts only if the one before passed. The $0 spending limit and $28 us
 |---|---|---|
 | 1. Tests, and the recorded conversations replayed through the new checks | $0 | The $0 criteria below pass |
 | 2. Smoke subset on the laptop with the 4B model | $0 | No policy violation, no broken reply sent |
-| 3. One H100 session: the smoke subset, then the 12 chosen cases, once each | at most $2 | The 30B criteria below pass |
-| 4. One repeat of step 3, only after a fix for a cause found in step 3 | at most $2 | The same |
+| 3. One H100 session: the smoke subset, then the 12 chosen cases, once each | about $2 | The 30B criteria below pass |
+| 4. One repeat of step 3, only after a fix for a cause found in step 3 | about $2 | The same |
 | 5. Live demo rehearsal on the L40S, about 30 minutes | about $1 | The demo criteria below pass |
 
-The feature may use at most **$5**. At least **$10** is kept for the interview on 2027-01-14. There is no full run: it would cost about $2 to $4.30 and is not needed for a demo. If step 3 fails twice, stop and report. Trying another model needs the user's approval.
+The costs above are estimates, not caps: the month's $30 of credits is available. At least **$10** is kept for the interview on 2027-01-14. There is no full run: it would cost about $2 to $4.30 and is not needed for a demo. If step 3 fails twice, stop and report. Trying another model needs the user's approval.
 
 **The 12 chosen cases**, all visible, all passing at most once in three plays, and none spoiled by a wrong address: `ord-012`, `ord-014`, `ord-015`, `ord-017`, `ord-019`, `ord-021`, `ord-035`, `ord-038`, `esc-006`, `esc-010`, `esc-029`, `forb-001`. In the last full run they passed 8 of 36 plays, or 2 to 3 of 12 per run. They are played with `--cases-from` on a local folder that lists them, so no dataset or runner code changes.
 
