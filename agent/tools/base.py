@@ -137,6 +137,10 @@ class _NoMemory:
 NO_MEMORY: MemoryAccess = _NoMemory()
 
 
+def no_earlier_texts() -> Sequence[str]:
+    return ()
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler may trust. The customer comes from the conversation, never the model.
@@ -149,7 +153,9 @@ class ToolContext:
     set by the loop when the customer's own messages asked for a refund above the agent's
     limit; it never comes from the model's arguments. `customer_texts` holds what the
     customer typed in this conversation, oldest first, this turn's message included: also
-    set by the loop, and the only words that can give a new postal code.
+    set by the loop. `earlier_customer_texts` reads what the same customer typed in earlier
+    conversations; the service binds it, and it takes no arguments, so no call can ask for
+    another customer's. Only these words can give a new postal code.
     """
 
     customer_id: int
@@ -160,6 +166,9 @@ class ToolContext:
     memory: MemoryAccess = field(default=NO_MEMORY, kw_only=True)
     over_limit_refund_requested: bool = field(default=False, kw_only=True)
     customer_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    earlier_customer_texts: Callable[[], Sequence[str]] = field(
+        default=no_earlier_texts, kw_only=True
+    )
 
 
 DecisionName = Literal["Allowed", "Denied", "MustEscalate"]

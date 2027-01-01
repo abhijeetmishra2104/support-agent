@@ -42,6 +42,7 @@ from agent.conversations import (
     EndReason,
     create_conversation,
     cut_off_conversation,
+    earlier_customer_texts,
     get_conversation,
     idle_conversation_ids,
     list_transcript,
@@ -88,6 +89,7 @@ from agent.tools.base import (
     MemoryNote,
     MemoryUnavailableError,
     ToolContext,
+    no_earlier_texts,
     utc_now,
 )
 from agent.tools.memory import FORGET_MEMORY, MAX_SEARCH_NOTES, SEARCH_MEMORY
@@ -371,6 +373,7 @@ class AgentService:
                 now=self.now,
                 escalator=handoff,
                 memory=memory or NO_MEMORY,
+                earlier_customer_texts=self._earlier_texts(conversation),
             ),
             # A code-written line from the database's state. Human replies are not passed
             # to the model.
@@ -755,6 +758,18 @@ class AgentService:
         return SessionMemory(
             self.memories, self.sessions, conversation.customer_id, conversation.id
         )
+
+    def _earlier_texts(self, conversation: Conversation) -> Callable[[], Sequence[str]]:
+        """Reads what the conversation's customer typed in earlier conversations, for the
+        address tool. A memory-off conversation uses nothing from the past, so it gets none."""
+        if conversation.memory_mode == "off":
+            return no_earlier_texts
+
+        def read() -> Sequence[str]:
+            with self.sessions() as session:
+                return earlier_customer_texts(session, conversation.customer_id, conversation.id)
+
+        return read
 
     def _require_memories(self) -> Memories:
         if self.memories is None:
