@@ -38,6 +38,8 @@ Feature 22's exclusions stay: questions about an existing refund, conditionals, 
 - A "yes" to the agent's question about that refund counts as the request, as in Part 2.
 - A reply never says a refund was made when none was made in the conversation or is on the order. If the loop cannot make it, the customer is told it has not been made.
 
+**Added after the second run.** Phrase lists still missed new wordings ("I'd like a refund for the one that broke—$26.00"), so five chats went wrong. Now, when the message mentions a refund and an amount, the turn ends in text and the checks above made no refund, the loop asks the model one narrow question with a strict JSON schema: is the customer asking for this refund now, on which order, for what amount. Code accepts the answer only if the amount and the order are in the customer's own words (or it is the one order this turn looked up). Take-backs, questions about an existing refund, an order that already has a refund, a person request, a fraud report and an open ticket still stop it. The refund then goes through `run_tool`, so the policy decides, and one that needs a person opens a ticket.
+
 ### Part 2: make the address change the customer asked for
 
 When a turn ends in text without a `change_shipping_address` call, the loop makes the call itself if all of these hold:
@@ -90,7 +92,7 @@ Each step starts only if the one before passed. The $0 spending limit and $28 us
 | 1. Tests, and the recorded conversations replayed through the new checks | $0 | The $0 criteria below pass |
 | 2. Smoke subset on the laptop with the 4B model | $0 | No policy violation, no broken reply sent |
 | 3. One H100 session: the smoke subset, then the 12 chosen cases, once each | about $2 | The 30B criteria below pass |
-| 4. One repeat of step 3, only after a fix for a cause found in step 3 | about $2 | The same |
+| 4. Two repeats of step 3, each only after a fix for a cause found in the run before | about $2 each | The same |
 | 5. Live demo rehearsal on the L40S, about 30 minutes | about $1 | The demo criteria below pass |
 
 The costs above are estimates, not caps: the month's $30 of credits is available. At least **$10** is kept for the interview on 2027-01-14. There is no full run: it would cost about $2 to $4.30 and is not needed for a demo. If step 3 fails twice, stop and report. Trying another model needs the user's approval.
