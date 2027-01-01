@@ -666,6 +666,57 @@ def asks_how_refunds_work(text: str) -> bool:
     )
 
 
+# Whether the message may ask for a refund in words the lists above miss, so that a model
+# call to read it is worth making (agent/refund_reader.py)
+
+_REFUND_MENTION: Final = re.compile(rf"{_REFUND_WORD.pattern}|{_AMOUNT}\s+back\b")
+# "About my $20.00 refund", "to understand the $25.00 refund": read just before the mention.
+_PLAIN_AMOUNT: Final = _AMOUNT.replace("?P<amount>", "?:")
+_ABOUT_THE_REFUND: Final = re.compile(
+    r"\b(?:about|understand|explain|happened\s+(?:to|with)"
+    r"|(?:status|update|information|details)\s+(?:of|on|for))\s+"
+    rf"(?:(?:the|my|this|that|your|full|partial|last|{_PLAIN_AMOUNT})\s+)*$"
+)
+# "Where is my $45 refund?", "Did my $45 refund go through?", "How do refunds work?"
+_ONLY_ASKS: Final = re.compile(
+    r"(?:(?:hi|hello|hey|so|and|ok|okay),?\s+)*"
+    r"(?:where|when|how\s+long|how\s+do\s+refunds|did|has|have|was|is\s+my)\b.*\?$"
+)
+
+
+def may_ask_for_refund(text: str) -> bool:
+    """Whether the message names an amount and mentions a refund that it does not turn down,
+    only ask about, or take back."""
+    sentences = _sentences(text)
+    asked = [i for i, sentence in enumerate(sentences) if _may_ask_for_refund(sentence)]
+    return bool(asked and amounts_in(text)) and not _taken_back(sentences[asked[-1] + 1 :])
+
+
+def _may_ask_for_refund(sentence: str) -> bool:
+    if _ONLY_ASKS.match(sentence):
+        return False
+    # The stretch, not the clause: "it does not work so I want a refund" turns nothing down.
+    return any(
+        not _NEGATION.search(before) and not _ABOUT_THE_REFUND.search(before)
+        for match in _REFUND_MENTION.finditer(sentence)
+        for before in [_stretch_before(sentence, match.start())]
+    )
+
+
+# "Which was $34.00", "it cost $34.00", "I paid $34.00": what something cost.
+_PRICE_LEAD: Final = re.compile(
+    r"\b(?:(?:which|it|they|that)\s+(?:is|was|were|comes\s+to)|costs?|paid|price\s+(?:is|was|of)"
+    r"|(?:bought|ordered)\s+(?:it|them)\s+for)\s+(?:only\s+|about\s+)?$"
+)
+
+
+def is_only_a_price(text: str, cents: int) -> bool:
+    """Whether the message names the amount only as what something cost."""
+    lowered = text.lower()
+    named = [m for m in _ANY_AMOUNT.finditer(lowered) if _amount_cents(m.group()) == cents]
+    return all(_PRICE_LEAD.search(lowered[max(0, m.start() - 40) : m.start()]) for m in named)
+
+
 # A report of fraud, or of a product that hurt someone or could
 
 # Words the customer's account goes by, and what an order or charge is called.
