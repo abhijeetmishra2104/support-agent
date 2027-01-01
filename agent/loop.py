@@ -35,6 +35,10 @@ calling create_refund, the loop makes it the same way (agent/refund_guard.py). I
 already looked the order up, it does so in place of the extra call described below. A reply
 that says a refund was made when none was is replaced by a fixed message.
 
+Those checks read fixed phrases. When they made no refund and the message mentions a refund and
+an amount, one extra model call reads what was asked for, and code checks its answer against
+the customer's words before making the refund the same way (agent/refund_reader.py).
+
 When the reply about to go out says the case was escalated or handed to a person
 (claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
 message replaces the reply, so the customer is never told of a handoff that did not happen.
@@ -138,6 +142,7 @@ from agent.refund_guard import (
     refund_done_text,
     refund_guard,
 )
+from agent.refund_reader import checked_refund, reading_request, refundable_orders
 from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -649,9 +654,10 @@ def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
 def _finish_request(end: _TurnEnd, reply: _Reply) -> Generator[TurnEvent, None, ReplyEvent | None]:
     """Finish what the customer asked for and the model only talked about, and return the
     reply that replaces the model's; None when that one should go out. The refund guard
-    (agent/refund_guard.py) goes first: a refund is made, or a refusal the policy would not
-    make is corrected. When it acts, an address change waits for the next turn, so a turn
-    never makes two changes its one reply does not both confirm."""
+    (agent/refund_guard.py) goes first. Unless it has a refund to make, the model may read the
+    request, before a wrong refusal is corrected with "how much would you like back?". When
+    one of them acts, an address change waits for the next turn, so a turn never makes two
+    changes its one reply does not both confirm."""
     action = refund_guard(
         user_text=end.user_text,
         reply_text=reply.text,
@@ -660,12 +666,36 @@ def _finish_request(end: _TurnEnd, reply: _Reply) -> Generator[TurnEvent, None, 
         called=end.called,
         context=end.context,
     )
+    if not isinstance(action, MakeRefund) and not reply.fallback:
+        action = _read_refund(end, reply.text) or action
     if isinstance(action, CorrectRefusal):
         return _reply_with_done(end, correction_text(action))
     if isinstance(action, MakeRefund) and not (action.agreed and reply.fallback):
         # A fallback draft goes out as if no check had run, so its promise starts nothing.
         return (yield from _make_refund(end, action))
     return (yield from _change_address(end))
+
+
+def _read_refund(end: _TurnEnd, reply_text: str) -> MakeRefund | None:
+    """The refund the customer asked for in words the guard's phrases miss, read with one
+    model call, or None."""
+    orders = refundable_orders(
+        user_text=end.user_text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        called=end.called,
+        context=end.context,
+    )
+    if not orders:
+        return None
+    try:
+        answer = end.ask(reading_request(end.user_text))
+    except ModelUnavailable:
+        # The model's reply is already there, so this is no reason for a handoff.
+        return None
+    return checked_refund(
+        answer.text, user_text=end.user_text, reply_text=reply_text, orders=orders
+    )
 
 
 def _make_refund(
