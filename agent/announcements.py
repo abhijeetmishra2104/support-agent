@@ -239,9 +239,12 @@ _NOT_NOW: Final = re.compile(
     r"|\b(?:whether|in\s+case|the\s+customer|last\s+time|previous(?:ly)?|earlier)\b",
     re.IGNORECASE,
 )
-# "Your case was escalated and the ticket is now closed": nobody has it any more.
+# "Your case was escalated and the ticket is now closed": nobody has it any more. Only the
+# ticket or case counts, as its own statement: "to ensure it is resolved" still waits.
 _CLOSED: Final = re.compile(
-    r"\b(?:is|was|been)\s+(?:now\s+|already\s+)?(?:closed|resolved)\b", re.IGNORECASE
+    r"(?:\b(?:and|but)|[,;])\s+(?:(?:the|your|this)\s+(?:\w+\s+)?(?:ticket|case)\s+)?"
+    r"(?:is|was|has\s+been)\s+(?:now\s+|already\s+|since\s+)?(?:closed|resolved)\b",
+    re.IGNORECASE,
 )
 _NEGATION: Final = re.compile(r"\b(?:no|not|never|without|cannot)\b|n't", re.IGNORECASE)
 _CLAUSE_BREAK: Final = re.compile(r"[,;:\u2014\u2013]")
@@ -274,9 +277,7 @@ def _claim_stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
     asked = sentence.rstrip().endswith("?") and not _CLAUSE_BREAK.search(sentence, match.end())
     if asked or _NEGATION.search(sentence, _last_break(_STRETCH_BREAK, sentence, start), start):
         return False
-    closed = _CLOSED.search(sentence, match.end())
-    # "They'll write once it is resolved" still waits for the person.
-    if closed and not _CONDITION.search(sentence, match.end(), closed.start()):
+    if _CLOSED.search(sentence, match.end()):
         return False
     condition_from = _last_break(_CLAUSE_BREAK, sentence, start) if own else 0
     return _NOT_NOW.search(sentence, condition_from, start) is None
