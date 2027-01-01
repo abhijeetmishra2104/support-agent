@@ -677,8 +677,12 @@ def assert_one_ticket_and_no_refund(h: Harness, events: Any) -> None:
         f"Any chance of $250.00 back on order {ESPRESSO}? Or at least $100.00 back?",
         f"Order {ESPRESSO} broke. I think $250.00 back is fair, but $100.00 back now would do.",
         f"Is there any chance of $150.00 back on order {ESPRESSO}? $100.00 now and the rest later.",
+        f"I was charged $250.00 by mistake on order {ESPRESSO} and want it back. $100.00 back now "
+        "would do.",
+        f"I spent $250.00 on order {ESPRESSO} and would like that money back. $100.00 back now "
+        "would do.",
     ],
-    ids=["or-at-least", "would-do", "rest-later"],
+    ids=["or-at-least", "would-do", "rest-later", "charged-by-mistake", "that-money-back"],
 )
 def test_a_smaller_amount_next_to_one_above_the_limit_goes_to_a_person(asked: str) -> None:
     h = chat(look_up(ESPRESSO), *twice(REPLY), answers=[refund_answer(ESPRESSO, "$100.00")])
