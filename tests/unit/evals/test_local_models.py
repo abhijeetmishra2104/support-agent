@@ -40,6 +40,7 @@ from tests.eval_fakes import (
 
 LOCAL_MODEL = "qwen3:4b"
 LOCAL_INSTRUCT_MODEL = "qwen3:4b-instruct"
+LARGER_MODEL = "qwen3:30b-instruct"  # the agent's model on a rented GPU (feature 23)
 LOCAL_EMBEDDING_MODEL = "nomic-embed-text"
 OLLAMA_URL = "http://localhost:11434/v1"
 SMOKE_YES = ["--subset", "smoke", "--yes", "--parallel", "1"]
@@ -212,7 +213,9 @@ def test_invalid_reasoning_effort_stops_the_run_before_any_conversation(
 # Prices: the local models are free
 
 
-@pytest.mark.parametrize("name", [LOCAL_MODEL, LOCAL_INSTRUCT_MODEL, LOCAL_EMBEDDING_MODEL])
+@pytest.mark.parametrize(
+    "name", [LOCAL_MODEL, LOCAL_INSTRUCT_MODEL, LARGER_MODEL, LOCAL_EMBEDDING_MODEL]
+)
 def test_local_models_are_listed_at_zero(name: str) -> None:
     prices = load_prices().prices
 
@@ -225,6 +228,12 @@ def test_estimate_of_a_local_run_is_zero_in_total_and_per_part() -> None:
     estimate = estimate_run(100, LOCAL_MODEL, LOCAL_MODEL, load_prices())
 
     assert (estimate.agent, estimate.simulator, estimate.judges) == (0, 0, 0)
+    assert estimate.total == 0
+
+
+def test_estimate_with_the_larger_agent_model_and_the_small_judge_is_zero() -> None:
+    estimate = estimate_run(15, LARGER_MODEL, LOCAL_INSTRUCT_MODEL, load_prices())
+
     assert estimate.total == 0
 
 

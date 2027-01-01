@@ -181,6 +181,17 @@ def test_the_agent_price_table_loads_to_the_same_prices_as_the_evals_one() -> No
     }
 
 
+def test_the_larger_self_hosted_model_costs_nothing() -> None:
+    # qwen3:30b-instruct runs on a rented GPU billed by time, not by token (feature 23).
+    from agent.spending import load_prices
+
+    prices = load_prices()
+
+    assert "qwen3:30b-instruct" in prices, sorted(prices)
+    price = prices["qwen3:30b-instruct"]
+    assert (price.input, price.cached_input, price.output) == (0, 0, 0)
+
+
 # The UTC day
 
 
