@@ -717,6 +717,15 @@ def test_the_models_own_smaller_refund_in_the_next_message_goes_to_a_person() ->
     [
         (f"The $180.00 lamp in order {LAMP} has a scratch, could I get $15.00 refunded?", []),
         (
+            f"I was charged $180.00 for order {LAMP} and it arrived scratched. Please refund "
+            "$15.00.",
+            [],
+        ),
+        (
+            f"I spent $180.00 on order {LAMP} and the lamp is scratched. Could I get $15.00 back?",
+            [],
+        ),
+        (
             f"Any chance of $15.00 back on order {LAMP}?",
             [
                 {"role": "user", "content": f"The $180.00 lamp in order {LAMP} has a scratch."},
@@ -724,7 +733,7 @@ def test_the_models_own_smaller_refund_in_the_next_message_goes_to_a_person() ->
             ],
         ),
     ],
-    ids=["same-message", "message-before"],
+    ids=["same-message", "charged", "spent", "message-before"],
 )
 def test_a_price_above_the_limit_is_no_larger_request(
     asked: str, earlier: list[dict[str, Any]]
@@ -860,6 +869,14 @@ def test_a_refund_instead_of_a_replacement_is_still_made(reply: str) -> None:
     assert made(h) == [(MUGS, 2500)]
 
 
+def test_keeping_the_other_item_takes_nothing_back() -> None:
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    h.run(f"Could I have a partial refund of $26.00 on order {CANDLES}? I'll keep the other one.")
+
+    assert made(h) == [(CANDLES, 2600)]
+
+
 # More messages that ask for no refund of the customer's own
 
 
@@ -869,9 +886,10 @@ def test_a_refund_instead_of_a_replacement_is_still_made(reply: str) -> None:
         f"Thanks for the $26.00 refund on order {CANDLES}.",
         f"I already got a $26.00 refund on order {CANDLES}.",
         f"My $26.00 refund never arrived. It was for order {CANDLES}.",
+        f"My $26.00 refund on order {CANDLES} never arrived.",
         f"Can you check my $26.00 refund on order {CANDLES}?",
     ],
-    ids=["thanks", "already-got", "never-arrived", "can-you-check"],
+    ids=["thanks", "already-got", "never-arrived", "order-between", "can-you-check"],
 )
 def test_a_message_about_a_refund_already_made_costs_no_call(asked: str) -> None:
     assert_refunds_when_nothing_is_wrong()
