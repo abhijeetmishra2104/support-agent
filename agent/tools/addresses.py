@@ -1,7 +1,7 @@
 """change_shipping_address: change where an order ships, only when the policy allows it.
 
 The handler validates the new address as the store would, reads the order, asks the
-address policy, and writes only on Allowed.
+address policy, and writes only on Allowed, and only a postal code the customer gave.
 """
 
 import unicodedata
@@ -16,8 +16,10 @@ from pydantic import (
     field_validator,
 )
 
+from agent.customer_requests import plain
 from agent.policy.addresses import check_address_change
 from agent.policy.decisions import Allowed, Denied, OrderNotFound
+from agent.postal_codes import typed_postal_code
 from agent.tools.base import (
     INVALID_ARGUMENTS,
     ORDER_NOT_FOUND,
@@ -28,6 +30,7 @@ from agent.tools.base import (
     ToolContext,
     ToolResult,
     decision_result,
+    error_result,
     order_facts,
 )
 from agent.tools.schemas import AddressView
@@ -42,6 +45,15 @@ _STORE_REFUSALS = {
     "shipped, so the address was not changed. A human can review the request if it is "
     "escalated.",
 }
+
+# No decision: nothing was refused, something is missing. Fixed, so it repeats none of the
+# model's or the customer's words. It says what to do next, since the small model otherwise
+# tries another postal code.
+ADDRESS_INCOMPLETE = error_result(
+    "address_incomplete",
+    "The address was not changed: the customer has not given the postal code. Ask the "
+    "customer for it, and do not guess one.",
+)
 
 # Characters that change how an address displays without being visible themselves: bidi
 # embeddings, overrides and isolates (U+202A-U+202E, U+2066-U+2069), direction marks
@@ -125,7 +137,32 @@ def change_shipping_address(arguments: dict[str, Any], context: ToolContext) -> 
         return ORDER_NOT_FOUND
     if not isinstance(outcome, Allowed):
         return decision_result(outcome)
+    # Last, so an order that may not change answers the same whatever the address.
+    if not _postal_code_given(args, order.shipping_address, context):
+        return ADDRESS_INCOMPLETE
     return _write(args, outcome, context)
+
+
+def _postal_code_given(args: AddressArgs, current: AddressView, context: ToolContext) -> bool:
+    """Whether the postal code is the customer's: typed in this conversation, or the order's
+    own when the city and region stay the same ("the house number is 14, not 12")."""
+    if (
+        _same_text(args.city, current.city)
+        and _same_text(args.region, current.region)
+        and plain(args.postal_code) == plain(current.postal_code)
+    ):
+        return True
+    return typed_postal_code(
+        args.postal_code,
+        context.customer_texts,
+        order_id=args.order_id,
+        city=args.city,
+        region=args.region,
+    )
+
+
+def _same_text(first: str, second: str) -> bool:
+    return first.strip().casefold() == second.strip().casefold()
 
 
 def _write(args: AddressArgs, allowed: Allowed, context: ToolContext) -> ToolResult:

@@ -459,13 +459,17 @@ _DIGIT_RUN: Final = re.compile(r"\d+")
 def named_order_ids(text: str) -> list[int]:
     """The distinct order numbers the message names, in order of appearance. Only numbers
     tied to the word "order" count, and only from 1 up."""
-    found: list[int] = []
+    numbers = (int(text[start:end]) for start, end in order_number_spans(text))
+    return list(dict.fromkeys(number for number in numbers if number >= 1))
+
+
+def order_number_spans(text: str) -> list[tuple[int, int]]:
+    """Where each number tied to the word "order" starts and ends in the message."""
+    spans: list[tuple[int, int]] = []
     for match in _NAMED_ORDERS.finditer(text):
-        numbers = [match.group("first"), *_DIGIT_RUN.findall(match.group("more"))]
-        for number in map(int, numbers):
-            if number >= 1 and number not in found:
-                found.append(number)
-    return found
+        spans.append(match.span("first"))
+        spans += [number.span() for number in _DIGIT_RUN.finditer(text, *match.span("more"))]
+    return spans
 
 
 # The customer's own messages
