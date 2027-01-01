@@ -13,7 +13,7 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, cast
 
 import httpx2
 import openai
@@ -146,12 +146,29 @@ class EmbeddingClient(Protocol):
         ...
 
 
+# Ollama reads an input that ends in the model's own message as already finished: the answer is
+# empty. Measured on qwen3:30b-instruct, 10 of 10 such requests came back empty, and with this
+# item after them 10 of 10 called the right tool. The loop's extra call ends that way.
+NEXT_TURN_ITEM: Final[dict[str, Any]] = {
+    "role": "developer",
+    "content": "Write your next turn now.",
+}
+
+
 class OpenAIModelClient:
+    """`asks_for_next_turn` is for servers other than OpenAI's: see NEXT_TURN_ITEM."""
+
     def __init__(
-        self, client: openai.OpenAI, model: str, reasoning_effort: str | None = None
+        self,
+        client: openai.OpenAI,
+        model: str,
+        reasoning_effort: str | None = None,
+        *,
+        asks_for_next_turn: bool = False,
     ) -> None:
         self._client = client
         self._model = model
+        self._asks_for_next_turn = asks_for_next_turn
         self._reasoning = _reasoning_config(reasoning_effort)
 
     @property
@@ -165,7 +182,7 @@ class OpenAIModelClient:
                 instructions=request.instructions,
                 # The items are built by the helpers below or replayed from a response, so
                 # they match the SDK's typed dicts; the casts only satisfy the type checker.
-                input=cast(ResponseInputParam, request.input),
+                input=cast(ResponseInputParam, self._input(request.input)),
                 tools=cast(list[ToolParam], request.tools),
                 store=False,
                 # With store=False the API keeps no reasoning state; the encrypted copy is
@@ -175,6 +192,11 @@ class OpenAIModelClient:
                 reasoning=self._reasoning,
             )
         return _parse_response(response)
+
+    def _input(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if self._asks_for_next_turn and items and items[-1].get("role") == "assistant":
+            return [*items, NEXT_TURN_ITEM]
+        return items
 
 
 class OpenAIEmbeddingClient:
@@ -300,7 +322,9 @@ def make_openai_model_client(
     if missing:
         raise ConfigError(f"Set {' and '.join(missing)} before starting the agent.")
     client = _openai_sdk_client(api_key, transport, base_url)
-    return OpenAIModelClient(client, model, reasoning_effort)
+    return OpenAIModelClient(
+        client, model, reasoning_effort, asks_for_next_turn=base_url is not None
+    )
 
 
 def make_openai_embedding_client(
