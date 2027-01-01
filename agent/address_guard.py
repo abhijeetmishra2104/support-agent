@@ -18,6 +18,7 @@ model's own call.
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -401,6 +402,10 @@ def checked_arguments(answer: str, request: AddressRequest, current: AddressView
 def _speaks(field: str) -> bool:
     """Whether the field holds a promise or a sentence. "St. Louis" and "212 Elm St. Apt 4"
     hold neither."""
+    # Full-width letters become plain ones and invisible characters go, so neither hides a
+    # word. The same as agent/memory's normalise, which the loop must not depend on.
+    folded = unicodedata.normalize("NFKC", field)
+    field = "".join(char for char in folded if unicodedata.category(char) != "Cf")
     stops = [stop.group(1).lower() for stop in _FULL_STOP.finditer(field)]
     return _SPEAKS.search(field) is not None or any(
         len(word) > 1 and word not in _ABBREVIATIONS for word in stops
@@ -570,7 +575,10 @@ def _plain(value: str | None) -> str:
 
 
 def address_done_text(order_id: int, stored: Mapping[str, str | None]) -> str:
-    """The reply that confirms the change, with the address as the store saved it."""
+    """The reply that confirms the change, with the address as the store saved it, or without
+    it when a field would make the reply promise something."""
+    if any(_speaks(value) for value in stored.values() if value):
+        return f"Done: order {order_id} will now ship to the new address."
     place = f"{stored['region']} {stored['postal_code']}"
     parts = [stored["line1"], stored["line2"], stored["city"], place, stored["country"]]
     return f"Done: order {order_id} will now ship to {', '.join(part for part in parts if part)}."
