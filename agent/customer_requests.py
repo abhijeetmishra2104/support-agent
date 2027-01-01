@@ -209,8 +209,9 @@ _REFUND_REQUESTS: Final = tuple(
         # $250 order" (but see _FOLLOWED_BY_PURCHASE below)
         r"\brefund\s+(?:me\s+)?(?:(?:the|my|all)\s+)?"
         rf"(?:(?:full|entire|whole|remaining|total)\s+)?(?:amount\s+of\s+)?{_AMOUNT}",
-        # "I want my $120 back", "give me 250 dollars back"
+        # "I want my $120 back", "give me 250 dollars back", "I'd like exactly $26.00 back"
         r"\b(?:want|need|get|like|have|give\s+me)\s+(?:(?:my|the|all)\s+)?(?:full\s+)?"
+        r"(?:(?:exactly|only|just)\s+)?"
         rf"{_AMOUNT}\s+back\b",
         # "the full $159.00 refunded"
         rf"{_AMOUNT}\s+refunded\b",
@@ -487,8 +488,15 @@ _HYPOTHETICAL: Final = re.compile(
 # one: "a refund of $45", "a $45 refund", "$45 refunded".
 _NOUN_FORMS: Final = frozenset({0, 1, 4})
 _REQUEST_WORD: Final = re.compile(
-    r"\b(?:want|need|like|get|give|please|process|issue|make|request|asking\s+for"
+    r"\b(?:want|need|like|get|give|please|process|issue|make|request(?:ing)?|asking\s+for"
     r"|can\s+you|could\s+you|can\s+i|could\s+i)\b"
+)
+# "I was wondering if you could refund $20?" is a polite "could you refund $20?": its "if"
+# puts nothing under a condition. Only that opening is rewritten, so a second "if" in the
+# sentence still does, and "I was wondering if you had sent my refund?" stays a question.
+_WONDERING: Final = re.compile(
+    r"^(?P<greeting>(?:(?:hi|hello|hey|yes|ok|okay|so),?\s+)*)"
+    r"(?:i\s+was|i\s+am|i'm)\s+wondering\s+if\s+you\s+could\b"
 )
 
 
@@ -504,6 +512,7 @@ def requested_refund_cents(text: str) -> int | None:
         return None
     amounts: set[int] = set()
     for sentence in _sentences(text):
+        sentence = _WONDERING.sub(r"\g<greeting>could you", sentence)
         if _HYPOTHETICAL.search(sentence) or (
             sentence.endswith("?") and not _ASKING_QUESTION.match(sentence)
         ):
