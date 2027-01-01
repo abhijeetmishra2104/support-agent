@@ -4,7 +4,9 @@ AC6).
 During the demo the agent answered 503 store_unavailable for about 40 seconds while the
 store was up, and its own logs could not say why. Now a read (GET) whose connection broke
 or could not be made is retried once, on a fresh connection; a write is never retried, nor
-is a timeout or an HTTP error, so a write is sent exactly once and fails as before. Every
+is a timeout or an HTTP error, so a write is sent exactly once and fails as before. The one
+exception since feature 24 is a refund, which carries a key that makes sending it again safe:
+test_store_client_refund_retry.py covers it. Every
 failed attempt, and every call slower than one second, writes one log line with the method,
 the route template, the error class and its cause, whether a new connection was opened, the
 last connection step reached and the time taken: never the host, the port, an id, a
@@ -106,16 +108,6 @@ def client_for(transport: httpx2.BaseTransport, monkeypatch: pytest.MonkeyPatch)
     return make_store_client(STORE_BASE_URL, TOKEN)
 
 
-def refund_allowed() -> Allowed:
-    return Allowed(
-        code="allowed",
-        reason="The request meets every rule.",
-        action="refund",
-        order_id=ORDER_ID,
-        amount_cents=4000,
-    )
-
-
 def address_allowed() -> Allowed:
     return Allowed(
         code="allowed",
@@ -144,10 +136,8 @@ READS: dict[str, Callable[[StoreClient], object]] = {
     "list_tickets": lambda c: c.list_tickets(status="open"),
     "get_ticket_for_staff": lambda c: c.get_ticket_for_staff(TICKET_ID),
 }
+# Every write but create_refund, the only one that may be sent twice.
 WRITES: dict[str, Callable[[StoreClient], object]] = {
-    "create_refund": lambda c: c.create_refund(
-        ORDER_ID, amount_cents=4000, reason=BODY_TEXT, allowed=refund_allowed()
-    ),
     "change_shipping_address": lambda c: c.change_shipping_address(
         ORDER_ID, ADDRESS, allowed=address_allowed()
     ),
@@ -306,7 +296,7 @@ def test_a_read_answered_not_found_is_not_retried(monkeypatch: pytest.MonkeyPatc
     assert len(flaky.requests) == 1
 
 
-# Writes are sent exactly once
+# Writes other than a refund are sent exactly once
 
 
 @pytest.mark.parametrize(
@@ -420,7 +410,6 @@ def test_a_timed_out_read_logs_one_line_without_retry(
 @pytest.mark.parametrize(
     ("write", "method", "route"),
     [
-        (WRITES["create_refund"], "POST", "/orders/{id}/refunds"),
         (WRITES["change_shipping_address"], "PATCH", "/orders/{id}/shipping-address"),
         (WRITES["create_ticket"], "POST", "/tickets"),
         (WRITES["add_ticket_note"], "POST", "/tickets/{id}/notes"),
