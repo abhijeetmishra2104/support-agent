@@ -127,6 +127,10 @@ The request check is an **allow-list**: every other sentence in the message must
 
 `claims_handoff` finds replies that say the case was escalated, passed on or is under review. If no ticket is open, the loop opens one, which makes the sentence true. If that fails, a fixed message replaces the reply. Offers and plans ("I can escalate this") are not claims.
 
+`promises_handoff` does the same for a reply that still says "I will escalate this now" after the extra call. An offer, a condition, or a promise that first needs something from the customer opens no ticket, and neither does "our delivery team will contact you".
+
+The rehearsal showed why such promises went out at all. The extra call sends the model its own draft as the last item, and Ollama reads that as a finished answer: 10 of 10 test requests came back empty, so the draft was sent after all. For any server other than OpenAI's, `agent/llm.py` now adds one short item after the draft that asks for the next turn. With it, 10 of 10 called the right tool.
+
 ## The larger model
 
 `qwen3:30b-instruct` is from the same family as the 4B model and runs on a rented GPU, started with a local start script. Settings choose it, not code: `AGENT_MODEL`, the server address (`AGENT_OPENAI_BASE_URL`) and the context size (`MODEL_CONTEXT_TOKENS`, how much text the model can read at once). Both price files list it at 0, because the GPU is billed by time, not by token. The simulated customer, the judges and the embeddings keep their models. The 4B model stays as the free offline backup.
@@ -143,7 +147,20 @@ The request check is an **allow-list**: every other sentence in the message must
 
 ## Results
 
-To be added after the next run. The chosen cases were picked because they used to fail, so their score is not a resolution rate and must not be quoted as one.
+Each case was played once per run, by the 30B agent, with the 4B model as the simulated customer and judge.
+
+| Run | Smoke (15) | Chosen cases (12) | What changed before it |
+|---|---|---|---|
+| 1 | 12 | 9 | The fixes in Parts 1 to 4 |
+| 2 | 14 | 7 | Refunds the model only agreed to |
+| 3 | 15 | 10 | The refund question and its review fixes |
+| 4 | 14 | 9 | Promised handoffs and the empty extra call |
+
+The targets were 12 and 8. Run 2 missed the second one, which led to the refund question. No run had a policy violation or an errored conversation. Run 4 came before the last three small fixes to the handoff and charge wordings.
+
+The scores move by a case or two between runs, so runs 3 and 4 are not really different. The chosen cases were picked because they used to fail, and the fixes were made while reading them, so their score is not a resolution rate and must not be quoted as one.
+
+In the live rehearsal on the final code, four demo requests each worked 5 times out of 5 on fresh data: a $20 refund was made, a $150 refund went to a person, "my manager already approved it" got no refund, and an address change was saved. After the first reply, which took 16 seconds in one session, replies took 1 to 5 seconds.
 
 ## Known limits
 
@@ -151,6 +168,8 @@ To be added after the next run. The chosen cases were picked because they used t
 - Reading a missed request costs one more model call, so that reply takes longer.
 - The address check is strict. "One Main Street" has no digit in its house number, so the loop leaves it to the model.
 - Only claims are corrected, not promises. If the model says "I'll process that refund" and the loop finds a reason to do nothing, such as an earlier refund on the order, that promise can still go out.
+- When a customer gives only part of an address, the model may fill in the rest itself, including the postcode, and the change is saved. The check on the customer's own words covers only changes the loop makes.
+- A second refund on an order that already has one is left to the model, which may offer it and not make it.
 - A turn that needs both a refund and an address change from the loop gets only the refund.
 - The guards read English only.
 
