@@ -290,6 +290,7 @@ _LEADS: Final = frozenset({"to", "is", "be", "address", "at", "as", "this", "now
 _COURTESIES: Final = frozenset(
     {"please", "thanks", "thank", "you", "so", "much", "instead", "now", "asap"}
     | {"for", "on", "my", "the", "this", "that", "order"}
+    | {"before", "it", "ships", "and", "let", "me", "know"}
 )
 _UNITED_STATES: Final = frozenset({"us", "usa", "u", "s", "a", "united", "states", "of", "america"})
 _UNIT_WORDS: Final = frozenset(
