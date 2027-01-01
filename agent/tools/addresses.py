@@ -56,8 +56,8 @@ _STORE_REFUSALS = {
 # tries another postal code.
 ADDRESS_INCOMPLETE = error_result(
     "address_incomplete",
-    "The address was not changed: the customer has not given the postal code. Ask the "
-    "customer for it, and do not guess one.",
+    "The address was not changed: the customer never typed this postal code. Use the one "
+    "they typed, or ask them for it. Do not guess one.",
 )
 
 # Characters that change how an address displays without being visible themselves: bidi
