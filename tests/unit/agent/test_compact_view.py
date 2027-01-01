@@ -60,6 +60,8 @@ NEW_ADDRESS: dict[str, Any] = {
     "country": "GB",
 }
 PLACED_ORDER = 1003
+# The address as the customer typed it: a postal code nobody typed is refused (feature 25).
+TYPED_ADDRESS = "221B Baker Street, Flat 2, London, Greater London, NW1 6XE, GB"
 
 
 def _store(*orders: dict[str, Any]) -> FakeStore:
@@ -90,7 +92,9 @@ def _run(
 ) -> str:
     """The tool's output exactly as the model reads it."""
     fake = store if store is not None else _lookup_store()
-    context = tool_context(customer_id, fake.transport, now=FAKE_NOW)
+    context = tool_context(
+        customer_id, fake.transport, now=FAKE_NOW, customer_texts=[f"Send it to {TYPED_ADDRESS}"]
+    )
     return run_tool(name, json.dumps(arguments), context).to_output()
 
 

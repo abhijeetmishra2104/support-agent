@@ -26,9 +26,13 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agent.customer_requests import (
+    Run,
     address_change_asked_at,
     agrees,
+    lower_words,
     named_order_ids,
+    plain,
+    typed_runs,
     wants_a_person,
     words_of,
 )
@@ -43,6 +47,7 @@ from agent.refund_guard import (
     previous_turn,
     tried_before,
 )
+from agent.tools.addresses import ADDRESS_INCOMPLETE
 from agent.tools.base import ToolContext, order_facts
 from agent.tools.schemas import AddressView
 from agent.unattempted_refunds import looked_up_orders
@@ -63,6 +68,7 @@ class AddressRequest:
 
 
 _DIGIT: Final = re.compile(r"\d")
+_INCOMPLETE_OUTPUT: Final = ADDRESS_INCOMPLETE.to_output()
 # Right before an address, these say which one it is: "my old address was 12 Elm Street", "I
 # moved to 9 Oak Avenue".
 _OLD_LEAD: Final = re.compile(r"\b(?:old|previous|former|current|existing) address(?: is)?$")
@@ -82,9 +88,18 @@ def address_request(
         request = _request_for(user_text, looked_up_orders(turn_items))
     else:
         return None
-    if request is None or tried_before(earlier, "change_shipping_address", request.order_id):
+    if request is None or tried_before(
+        _without_incomplete(earlier), "change_shipping_address", request.order_id
+    ):
         return None
     return request
+
+
+def _without_incomplete(earlier: Items) -> list[Mapping[str, Any]]:
+    """The items without the address calls that only asked for the postal code: they changed
+    and decided nothing, so the change may still be made once the customer gives it."""
+    asked = {i.get("call_id") for i in earlier if i.get("output") == _INCOMPLETE_OUTPUT}
+    return [i for i in earlier if i.get("type") != "function_call" or i.get("call_id") not in asked]
 
 
 def _asks_for_the_change(text: str) -> bool:
@@ -96,16 +111,12 @@ def _asks_for_the_change(text: str) -> bool:
     asked_at = address_change_asked_at(text)
     if asked_at is None:
         return False
-    words = _lower_words(text)
+    words = lower_words(text)
     orders = {str(order_id) for order_id in named_order_ids(text)}
     return any(
         _DIGIT.search(word) and word not in orders and _may_be_the_new_one(words, i, asked_at)
         for i, word in enumerate(words)
     )
-
-
-def _lower_words(text: str) -> list[str]:
-    return [word.group().lower() for word in words_of(text)]
 
 
 def _may_be_the_new_one(words: list[str], start: int, asked_at: int) -> bool:
@@ -368,9 +379,6 @@ _ABBREVIATIONS: Final = frozenset(
 
 MAX_PLACES: Final = 5
 
-# Where a field stands in the message: its first word and the word after its last.
-_Run = tuple[int, int]
-
 
 def checked_arguments(answer: str, request: AddressRequest, current: AddressView) -> str | None:
     """change_shipping_address's arguments from the model's split, or None unless the whole
@@ -409,9 +417,9 @@ def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new
     country that `is_new` for the order must be typed too."""
     if not _in_their_places(fields):
         return False
-    words = _lower_words(request.text)
+    words = lower_words(request.text)
     # A real message names its street a few times at most; a bound keeps a crafted one cheap.
-    for line1 in _runs(fields.line1, words)[:MAX_PLACES]:
+    for line1 in typed_runs(fields.line1, words)[:MAX_PLACES]:
         used = _placed(fields, words, line1)
         if used and is_new:
             used = _with_country(used, country, request.text)
@@ -430,10 +438,10 @@ def _in_their_places(fields: _Fields) -> bool:
     """Whether the numbers stand in the fields they belong in: a house number before the street's
     name (or a PO Box) and a postal code, and none in the region. "Main Street" was split from
     "One Main Street", and "212" from "212 Elm Street"."""
-    house, *street = _lower_words(fields.line1) or [""]
+    house, *street = lower_words(fields.line1) or [""]
     numbered = _DIGIT.search(house) and not all(_DIGIT.search(word) for word in street)
     return (
-        bool(numbered or _PO_BOX.match(_plain(fields.line1)))
+        bool(numbered or _PO_BOX.match(plain(fields.line1)))
         and _DIGIT.search(fields.postal_code) is not None
         and _DIGIT.search(fields.region) is None
     )
@@ -446,35 +454,20 @@ def _leads_to_the_new_one(request: AddressRequest, words: list[str], start: int)
     return led_in and asked_at is not None and _may_be_the_new_one(words, start, asked_at)
 
 
-def _runs(field: str, words: list[str]) -> list[_Run]:
-    """Every run of whole words that reads the same as the field: "Apt 12-C" stands in "apt
-    12c", but "IL" does not stand in "will"."""
-    target = _plain(field)
-    runs: list[_Run] = []
-    for start in range(len(words) if target else 0):
-        joined, end = "", start
-        while end < len(words) and len(joined) < len(target):
-            joined += words[end]
-            end += 1
-        if joined == target:
-            runs.append((start, end))
-    return runs
-
-
-def _placed(fields: _Fields, words: list[str], line1: _Run) -> set[int] | None:
+def _placed(fields: _Fields, words: list[str], line1: Run) -> set[int] | None:
     """The words the fields take up when the first line stands at `line1`, each word used once;
     None when a part is missing. The city comes after the first line and the region after the
     city. A second line may also stand right before the first ("Flat 3, 10 High Street")."""
     used = set(range(*line1))
     after = line1[1]
     for field in (fields.city, fields.region):
-        run = next((run for run in _runs(field, words) if run[0] >= after), None)
+        run = next((run for run in typed_runs(field, words) if run[0] >= after), None)
         if run is None:
             return None
         used |= set(range(*run))
         after = run[1]
     for field in [fields.postal_code, *([fields.line2] if fields.line2 else [])]:
-        free = [run for run in _runs(field, words) if used.isdisjoint(range(*run))]
+        free = [run for run in typed_runs(field, words) if used.isdisjoint(range(*run))]
         before = [run for run in free if field == fields.line2 and run[1] == line1[0]]
         found = before or [run for run in free if run[0] >= line1[1]]
         if not found:
@@ -500,7 +493,7 @@ def _nothing_follows(request: AddressRequest, last: int, country: str) -> bool:
     rest = request.text[words_of(request.text)[last].end() :]
     country_words = re.findall(r"\w+", _COUNTRIES.get(country, ""))
     allowed = _COURTESIES | {str(request.order_id), *country_words}
-    return allowed.issuperset(_lower_words(_ADDRESS_END.split(rest)[0]))
+    return allowed.issuperset(lower_words(_ADDRESS_END.split(rest)[0]))
 
 
 def _names_another_country(words: list[str], used: set[int], country: str) -> bool:
@@ -556,11 +549,7 @@ def _names_a_unit(words: list[str], i: int) -> bool:
 
 def _same_address(address: Mapping[str, str | None], current: AddressView) -> bool:
     now = current.model_dump()
-    return all(_plain(value) == _plain(now[name]) for name, value in address.items())
-
-
-def _plain(value: str | None) -> str:
-    return "".join(_lower_words(value or ""))
+    return all(plain(value or "") == plain(now[name] or "") for name, value in address.items())
 
 
 # The reply once the change is made

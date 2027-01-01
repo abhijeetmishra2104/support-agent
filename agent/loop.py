@@ -39,6 +39,11 @@ Those checks read fixed phrases. When they made no refund and the message mentio
 an amount, one extra model call reads what was asked for, and code checks its answer against
 the customer's words before making the refund the same way (agent/refund_reader.py).
 
+The address tool saves a postal code only when it is in the customer's own messages: this
+conversation's, which the loop passes to it, or earlier ones, which the service lets it read.
+Without one its result asks for the code, which is no failure and no policy decision, so it
+opens no ticket before the round limit.
+
 When the reply about to go out says the case was escalated or handed to a person, or will
 be now (claims_handoff, promises_handoff), and no ticket is open, the loop opens one first.
 If that fails, a fixed message replaces the reply, so the customer is never told of a
@@ -272,11 +277,14 @@ def run_turn(
     request whole."""
     question = user_item(user_text)
     recorder.add_items([question])
-    # Read from the customer's own messages only: context items and notes are never scanned.
+    # The customer's own messages only, and all of them, whatever a request later leaves out:
+    # context items and notes are never scanned.
+    customer_texts = (*customer_messages(history), user_text)
     tool_context = dataclasses.replace(
         tool_context,
+        customer_texts=customer_texts,
         over_limit_refund_requested=tool_context.over_limit_refund_requested
-        or _asked_over_limit(history, user_text),
+        or _asked_over_limit(customer_texts),
     )
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
@@ -929,12 +937,11 @@ def _run_call(
     return run_tool(call.name, call.arguments, context)
 
 
-def _asked_over_limit(history: Sequence[dict[str, Any]], user_text: str) -> bool:
+def _asked_over_limit(customer_texts: Sequence[str]) -> bool:
     """Whether any customer message so far, this turn's included, asked for a refund above
     the agent's limit."""
     return any(
-        asks_for_refund_above(text) or may_ask_for_refund_above(text)
-        for text in [*customer_messages(history), user_text]
+        asks_for_refund_above(text) or may_ask_for_refund_above(text) for text in customer_texts
     )
 
 
