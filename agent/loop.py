@@ -565,10 +565,10 @@ def _ask_besides_the_turn(
     clock: Callable[[], float],
     request: ModelRequest,
 ) -> ModelResponse:
-    """A model call besides the turn's own, with the same retries and recorded the same way,
-    so its tokens count toward the turn's cost."""
+    """A model call besides the turn's own, recorded the same way, so its tokens count toward
+    the turn's cost. One attempt only: a reply is already there and must not wait."""
     return complete_with_retries(
-        model, request, recorder.add_model_call, sleep, clock, purpose="turn"
+        model, request, recorder.add_model_call, sleep, clock, purpose="turn", max_attempts=1
     )
 
 

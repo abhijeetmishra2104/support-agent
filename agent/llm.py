@@ -349,16 +349,24 @@ def complete_with_retries(
     clock: Callable[[], float] = time.perf_counter,
     *,
     purpose: str = "turn",
+    max_attempts: int = MAX_ATTEMPTS,
 ) -> ModelResponse:
     """Call the model, retrying transient failures with backoff.
 
     Every attempt, failed or not, is logged with `purpose` (what the call is for, such as
     "turn" or "handoff") and passed to `on_call`. Raises ModelUnavailable
-    after MAX_ATTEMPTS transient failures or on the first permanent one; any other exception
+    after `max_attempts` transient failures or on the first permanent one; any other exception
     is raised as it is, without a retry.
     """
     return _with_retries(
-        model.model, lambda: model.create(request), _ok_record, on_call, sleep, clock, purpose
+        model.model,
+        lambda: model.create(request),
+        _ok_record,
+        on_call,
+        sleep,
+        clock,
+        purpose,
+        max_attempts,
     )
 
 
