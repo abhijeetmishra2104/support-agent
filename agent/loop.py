@@ -31,8 +31,12 @@ A text-only reply that announces an action the turn has not taken ("Let me check
 order", "I will escalate this") is held back once per turn: the model is called again with
 that reply added to the input and a fixed follow-up instruction added to the end of the
 instructions, and asked to take the action or answer without promising it. Neither is saved
-or sent in any later request, except that an empty answer to that call sends and saves the
-held-back reply as the turn's reply (the follow-up instruction is never saved).
+or sent in any later request, except that an empty or broken answer to that call sends and
+saves the held-back reply as the turn's reply (the follow-up instruction is never saved).
+
+A broken reply (a blank first line, or a raw <tool_call> tag) is held back the same way and
+shares that one extra call, but its text is not put in the new request and is never sent or
+saved: if no usable answer follows, the customer is asked to say it again.
 
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
@@ -61,7 +65,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
-from agent.announcements import unkept_announcement
+from agent.announcements import holds_tool_call_tag, is_broken_reply, unkept_announcement
 from agent.context_fit import (
     RetryKind,
     estimate_request_tokens,
@@ -87,7 +91,7 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
-from agent.prompts import memory_block, with_follow_through
+from agent.prompts import memory_block, with_broken_reply, with_follow_through
 from agent.refund_guard import (
     CorrectRefusal,
     GuardAction,
@@ -150,6 +154,10 @@ FAILURE_MESSAGE = (
 )
 TOOL_FAILURE_MESSAGE = (
     "Sorry, I can't do that right now because of a problem on our side. Please try again later."
+)
+# Used when the model's answer and its retry were both unusable. It promises nothing.
+BROKEN_REPLY_MESSAGE: Final = (
+    "Sorry, something went wrong with my answer. Please send your message again."
 )
 
 Outcome = Literal["answered", "tool_limit", "model_failure", "tool_failures"]
@@ -237,25 +245,24 @@ def run_turn(
     fewer_notes = _fewer_notes(context_items, context_notes) if context_tokens else ()
     # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
     called: set[str] = set()
-    followed_up = False
-    # The reply held back for the next request only, whose instructions then also carry the
-    # follow-up.
-    draft: ModelResponse | None = None
+    extra_used = False
+    # The reply held back for the next request only, whose instructions then also say why.
+    withheld: _HeldBack | None = None
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         parts = _request_parts(
             instructions,
             offered,
-            draft,
+            withheld,
             context_items=context_items,
             earlier=history,
             current=current,
             context_tokens=context_tokens,
             fewer_notes=fewer_notes,
         )
-        # Kept for this round only: an empty answer to the extra call falls back to it.
-        held_back, draft = draft, None
+        # Kept for this round only: an unusable answer to the extra call may fall back to it.
+        held_back, withheld = withheld, None
         try:
             response = _complete_turn(model, parts, recorder, sleep, clock)
         except ModelUnavailable:
@@ -265,18 +272,16 @@ def run_turn(
             return
 
         if not response.tool_calls:
-            if response.text.strip() and _needs_follow_up(
-                response, called, followed_up, round_number
-            ):
-                followed_up = True
-                draft = response
+            reason = _extra_call_reason(response, called, extra_used, round_number)
+            if reason is not None:
+                extra_used = True
+                withheld = _HeldBack(reason, response)
                 continue
             yield from _final_events(
                 recorder,
                 tool_context,
                 wants_human,
-                response,
-                held_back,
+                _reply_to_send(response, held_back),
                 # Called only now, so it reads every call of the turn.
                 unattempted_order=lambda: unattempted_refund_order(
                     user_text=user_text, turn_items=current, called=called, context=tool_context
@@ -298,6 +303,7 @@ def run_turn(
             yield _hand_off(recorder, tool_context, "round_limit", LIMIT_MESSAGE, "tool_limit")
             return
 
+        response = _without_tagged_text(response)
         outputs: list[str] = []
         failed_twice = False
         must_escalate: list[ToolCall] = []
@@ -351,6 +357,27 @@ def run_turn(
                 return
 
 
+ExtraCallReason = Literal["broken", "announced"]
+
+
+@dataclass(frozen=True)
+class _HeldBack:
+    """A reply that was not sent, and why the model is asked once more."""
+
+    reason: ExtraCallReason
+    response: ModelResponse
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """The reply a turn ends in unless one of the last checks replaces it. `response` is the
+    model's answer it comes from, or None for a fixed text written by our code."""
+
+    text: str
+    outcome: Outcome
+    response: ModelResponse | None = None
+
+
 @dataclass(frozen=True)
 class _RequestParts:
     """What one request of the turn is built from, before it is fitted to the context."""
@@ -392,7 +419,7 @@ class _RequestParts:
 def _request_parts(
     instructions: str,
     offered: list[dict[str, Any]],
-    draft: ModelResponse | None,
+    held_back: _HeldBack | None,
     *,
     context_items: Sequence[dict[str, Any]],
     earlier: Sequence[dict[str, Any]],
@@ -400,12 +427,15 @@ def _request_parts(
     context_tokens: int,
     fewer_notes: tuple[list[dict[str, Any]], ...] = (),
 ) -> _RequestParts:
-    """The parts of the next request; with a held-back draft, the draft goes after the
-    conversation and the follow-up after the instructions, in this request only. Both count
-    as the current turn, so fitting never leaves them out."""
-    if draft is not None:
+    """The parts of the next request; with a held-back reply, a fixed instruction goes after
+    the instructions, in this request only. An announced draft also goes after the
+    conversation, so the model knows what it announced; a broken reply is left out. Both
+    additions count as the current turn, so fitting never leaves them out."""
+    if held_back is not None and held_back.reason == "broken":
+        instructions = with_broken_reply(instructions)
+    elif held_back is not None:
         instructions = with_follow_through(instructions)
-        current = [*current, *draft.output_items]
+        current = [*current, *held_back.response.output_items]
     return _RequestParts(
         instructions, offered, context_items, earlier, current, context_tokens, fewer_notes
     )
@@ -504,8 +534,7 @@ def _final_events(
     recorder: TurnRecorder,
     context: ToolContext,
     wants_human: bool,
-    response: ModelResponse,
-    held_back: ModelResponse | None,
+    reply: _Reply,
     *,
     unattempted_order: Callable[[], int | None] = lambda: None,
     guard: Callable[[str], GuardAction | None] = lambda _: None,
@@ -528,10 +557,9 @@ def _final_events(
     if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
         yield _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
         return
-    reply_text = response.text if response.text.strip() else (held_back.text if held_back else "")
     # A customer who asked for a person gets no refund made or offered by code, even when
     # opening their ticket failed: the person decides.
-    action = None if wants_human else guard(reply_text)
+    action = None if wants_human else guard(reply.text)
     if isinstance(action, CorrectRefusal):
         yield _canned_reply(recorder, correction_text(action), "answered")
         return
@@ -540,10 +568,7 @@ def _final_events(
         if canned is not None:
             yield canned
             return
-    if not response.text.strip():
-        yield _empty_reply(recorder, held_back)
-        return
-    yield _model_reply(recorder, response)
+    yield _send(recorder, reply)
 
 
 def _make_refund(
@@ -576,36 +601,65 @@ def _make_refund(
     return None
 
 
-def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
-    """Save a text reply the model wrote and return its event."""
-    recorder.add_items(classify_output_items(response.output_items))
-    return ReplyEvent(response.text, "answered")
+def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
+    """Save the reply, as the model's own items when it wrote it, and return its event."""
+    if reply.response is None:
+        return _canned_reply(recorder, reply.text, reply.outcome)
+    recorder.add_items(classify_output_items(reply.response.output_items))
+    return ReplyEvent(reply.text, reply.outcome)
 
 
-def _empty_reply(recorder: TurnRecorder, held_back: ModelResponse | None) -> ReplyEvent:
-    """The reply to an empty answer. After the extra call, the held-back draft is sent as if
-    no check had run: in the first full eval run, 24 conversations got the generic failure
-    message because the extra call came back empty, and a reply that announces an action
-    still tells the customer more than that message does."""
-    if held_back is None:
-        return _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
-    return _model_reply(recorder, held_back)
+def _reply_to_send(response: ModelResponse, held_back: _HeldBack | None) -> _Reply:
+    """The reply for the model's last answer. An empty or broken answer to the extra call
+    falls back to an announced draft, as if no check had run: in the first full eval run, 24
+    conversations got the generic failure message because the extra call came back empty,
+    and a reply that announces an action still tells the customer more than that message
+    does. A broken reply is never a fallback."""
+    empty = not response.text.strip()
+    if not empty and not is_broken_reply(response.text):
+        return _Reply(response.text, "answered", response)
+    if held_back is not None and held_back.reason == "announced":
+        return _Reply(held_back.response.text, "answered", held_back.response)
+    if empty and held_back is None:
+        return _Reply(FAILURE_MESSAGE, "model_failure")
+    return _Reply(BROKEN_REPLY_MESSAGE, "model_failure")
 
 
-def _needs_follow_up(
-    response: ModelResponse, called: set[str], followed_up: bool, round_number: int
-) -> bool:
-    """Whether a text-only reply should be held back for one more call. Once per turn, so a
-    turn costs at most one extra call; never in the last round, which has no round after it
-    for that call.
+def _extra_call_reason(
+    response: ModelResponse, called: set[str], extra_used: bool, round_number: int
+) -> ExtraCallReason | None:
+    """Why a text-only reply should be held back for one more call, or None to go on with
+    it. An empty answer is neither kind. Once per turn for both kinds together, so a turn
+    costs at most one extra call; never in the last round, which has no round after it for
+    that call.
 
     A reply held back in round 9 gets its extra call in round 10, which may only answer in
     text: any tool call there ends the turn in the round_limit handoff, as in any last
     round. That is accepted, because a turn that has used nine tool rounds and still only
     announces an action is better handed to a person."""
-    if followed_up or round_number >= MAX_TOOL_ROUNDS:
-        return False
-    return unkept_announcement(response.text, called)
+    if extra_used or round_number >= MAX_TOOL_ROUNDS or not response.text.strip():
+        return None
+    # Broken first: a broken reply that also announces must not be used as a fallback.
+    if is_broken_reply(response.text):
+        return "broken"
+    return "announced" if unkept_announcement(response.text, called) else None
+
+
+def _without_tagged_text(response: ModelResponse) -> ModelResponse:
+    """The response without text that holds a raw tool call tag, its tool calls kept. Text
+    next to a tool call is saved and shown when the customer reloads the conversation, so a
+    tag in it would reach them that way."""
+    kept = [item for item in response.output_items if not holds_tool_call_tag(_item_text(item))]
+    return dataclasses.replace(response, output_items=kept)
+
+
+def _item_text(item: Mapping[str, Any]) -> str:
+    """The text of an output message item; "" for any other kind, such as a tool call, whose
+    arguments may quote anything."""
+    parts = item.get("content")
+    if item.get("type") != "message" or not isinstance(parts, list):
+        return ""
+    return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping))
 
 
 def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:

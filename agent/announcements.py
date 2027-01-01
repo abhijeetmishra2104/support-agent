@@ -1,4 +1,5 @@
-"""Whether a reply announces an action the agent has not taken.
+"""What the model's reply text says about itself: whether it announces an action the agent
+has not taken, and whether it is broken and must not be sent.
 
 The local model often ends a turn with "Let me check your order" or "I will escalate this"
 without calling the tool that does it. A sentence announces an action when it says, in the
@@ -150,3 +151,20 @@ def unkept_announcement(text: str, tools_called: Collection[str]) -> bool:
         return False
     kept = {TOOL_ACTION_KINDS[name] for name in tools_called if name in TOOL_ACTION_KINDS}
     return bool(announced - kept)
+
+
+# Any spacing and case, and with no need for the closing ">", so a cut-off tag counts too.
+_TOOL_CALL_TAG: Final = re.compile(r"<\s*/?\s*tool_call\b", re.IGNORECASE)
+
+
+def holds_tool_call_tag(text: str) -> bool:
+    """Whether the text holds the markup of a tool call the model server did not read."""
+    return _TOOL_CALL_TAG.search(text) is not None
+
+
+def is_broken_reply(text: str) -> bool:
+    """Whether a text reply must not reach the customer: its first line is blank, which in
+    the recorded runs meant that part of the answer was missing, or it holds a raw tool call
+    tag. Leading spaces alone are harmless."""
+    first_line, line_break, _ = text.partition("\n")
+    return (bool(line_break) and not first_line.strip()) or holds_tool_call_tag(text)
