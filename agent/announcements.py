@@ -253,29 +253,79 @@ _STRETCH_BREAK: Final = re.compile(
 )
 
 
+# A handoff the reply says will happen: "We'll escalate this", "I must escalate your request",
+# "this will be passed to our team", "a person from our team will contact you".
+_COMING_HANDOFF: Final = re.compile(
+    rf"\bwe(?:'ll|\s+will)\s+{_ADVERBS}escalate\b"
+    rf"|\b(?:i|we)\s+(?:need\s+to|must|have\s+to)\s+{_ADVERBS}escalate\s+(?:this|it|your)\b"
+    rf"|\b(?:{_CASE}|this|it)\s+will\s+(?:now\s+)?be\s+(?:now\s+)?"
+    rf"(?:escalated\b|{_HANDED}\s+(?:on\s+|over\s+)?{_TO_A_PERSON})"
+    r"|\b(?:a|an|someone|our)\s+(?:[\w-]+\s+){0,2}?(?:person|human|agent|representative|manager"
+    r"|specialist|colleague|team)\s+(?:(?:from|on|in)\s+(?:our|the)\s+(?:\w+\s+)?team\s+)?will\s+"
+    r"(?:\w+\s+)?(?:contact\s+you|reach\s+out|follow\s+up|get\s+back\s+to\s+you)\b"
+    r"|\bsomeone\s+(?:from\s+our\s+(?:\w+\s+)?team\s+)?will\s+(?:contact\s+you|reach\s+out"
+    r"|follow\s+up|get\s+back\s+to\s+you)\b"
+    r"|\bi(?:'ll|\s+will)\s+have\s+(?:a|someone)\s+[^.,;]{0,40}?\b(?:contact|call|email)\s+you\b"
+    rf"|\bi(?:'ll|\s+will)\s+{_ADVERBS}raise\s+(?:this|it)\s+{_TO_A_PERSON}",
+    re.IGNORECASE,
+)
 # "This must be escalated to a person. I will do that now."
 _WILL_DO_IT: Final = re.compile(
-    r"\bi(?:'ll|\s+will)\s+(?:do|handle|arrange)\s+(?:that|this|it|so)\b", re.IGNORECASE
+    r"\bi(?:'ll|\s+will)\s+(?:do|arrange)\s+(?:that|this|it|so)\b", re.IGNORECASE
 )
 _ESCALATION: Final = re.compile(r"\bescalat(?:e|ed|ing|ion)\b", re.IGNORECASE)
+# Verbs that also move money, parcels and links, so the promise must name who gets it.
+_MOVES_THINGS: Final = re.compile(
+    r"\b(?:pass|hand|forward|transfer|refer)(?:r?ing)?$", re.IGNORECASE
+)
+# After the promise only a wait on the customer makes it conditional: "if you'd like", "once
+# you confirm". "Who will contact you as soon as possible" and "once they review it" do not.
+_WAITS_ON_CUSTOMER: Final = re.compile(
+    r"\b(?:if|unless|please\s+confirm|let\s+me\s+know|(?:once|when|after|until)\s+(?:you|i)"
+    r"|as\s+soon\s+as\s+(?!possible\b|(?:they|we)\b))\b",
+    re.IGNORECASE,
+)
+# The reply still needs something from the customer first.
+_ASKS_FIRST: Final = re.compile(
+    r"\?|\bplease\s+(?:send|share|provide|tell|give|reply)\b"
+    r"|\bi(?:'d|\s+would)?\s+need\s+(?:your|the)\b|\bsay\s+yes\b",
+    re.IGNORECASE,
+)
 
 
 def promises_handoff(text: str) -> bool:
-    """Whether the reply says, with no condition and not as a question, that the agent is
-    about to hand the case to a person: "I will escalate this now"."""
+    """Whether the reply says, with no condition and nothing asked first, that the case is
+    about to go to a person: "I will escalate this now"."""
     normalised = text.replace("\u2019", "'").replace("\u2018", "'")
     before = ""
     for sentence in _SENTENCE_END.split(normalised):
-        sentence = sentence.strip()
-        if not sentence:
-            continue
-        if not sentence.endswith("?") and not _NOT_NOW.search(sentence):
-            if _PATTERNS["escalate"].search(sentence):
-                return True
-            if _WILL_DO_IT.search(sentence) and _ESCALATION.search(before + sentence):
-                return True
+        if _ASKS_FIRST.search(before):
+            return False
+        if not sentence.rstrip().endswith("?") and _sentence_promises(sentence, before):
+            return True
         before = sentence
     return False
+
+
+def _sentence_promises(sentence: str, before: str) -> bool:
+    named = [
+        match
+        for match in _PATTERNS["escalate"].finditer(sentence)
+        if not _MOVES_THINGS.search(match.group())
+        or re.search(_TO_A_PERSON, sentence[match.end() :], re.IGNORECASE)
+    ]
+    said = [*named, *_COMING_HANDOFF.finditer(sentence)]
+    if _ESCALATION.search(before):
+        said += _WILL_DO_IT.finditer(sentence)
+    return any(_promise_stands(sentence, match) for match in said)
+
+
+def _promise_stands(sentence: str, match: re.Match[str]) -> bool:
+    return not (
+        _NOT_NOW.search(sentence, 0, match.start())
+        or _ASKS_FIRST.search(sentence, 0, match.start())
+        or _WAITS_ON_CUSTOMER.search(sentence, match.end())
+    )
 
 
 def claims_handoff(text: str) -> bool:
