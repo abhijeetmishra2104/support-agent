@@ -48,6 +48,7 @@ from agent.customer_requests import (
     named_order_ids,
     reports_fraud_or_safety,
     requested_refund_cents,
+    takes_back_refund,
     wants_a_person,
 )
 from agent.policy.decisions import Allowed
@@ -131,7 +132,7 @@ def refund_guard(
             earlier=earlier,
             context=context,
         )
-    if asks_for_refund_above(user_text):
+    if asks_for_refund_above(user_text) or takes_back_refund(user_text):
         # Above the agent's limit: feature 17's check (agent/unattempted_refunds.py) owns it.
         return None
     amount = requested_refund_cents(user_text)

@@ -523,17 +523,43 @@ _WONDERING: Final = re.compile(
 )
 
 
+# "Actually, never mind", "I'd rather have a replacement", "Wait, let me check the mug first":
+# what a sentence after the request says when it takes the request back. "Please don't send a
+# new mug" takes nothing back, so "don't" counts only alone or about the refund.
+_TAKES_BACK: Final = re.compile(
+    r"\bnever\s*mind\b|\bsecond\s+thoughts?\b|\bchanged\s+my\s+mind\b|\binstead\b"
+    r"|\bi(?:'d|\s+would|'ll|\s+will)?\s+(?:rather|prefer|keep)\b|\bwould\s+be\s+better\b"
+    r"|\b(?:forget|cancel)\s+(?:it|that|this|(?:the|my)\s+(?:refund|request))\b"
+    r"|\b(?:don't|do\s+not)(?=\s*(?:[.,!]|$)|\s+(?:refund|process|issue|make|do|bother)\b"
+    r"|\s+want\s+(?:it|that|(?:a|the|any)\s+refund)\b)"
+    r"|^(?:(?:actually|sorry|oh|no|please)[\s,]+)*(?:wait|hold\s+on|stop)\b(?!\s+for\b)"
+)
+
+
+def takes_back_refund(text: str) -> bool:
+    """Whether a sentence after the last one that asks for a refund takes the request back."""
+    sentences = _sentences(text)
+    asked = [i for i, sentence in enumerate(sentences) if asks_about_refund(sentence)]
+    return bool(asked) and _taken_back(sentences[asked[-1] + 1 :])
+
+
+def _taken_back(later: Iterable[str]) -> bool:
+    return any(_TAKES_BACK.search(sentence) for sentence in later)
+
+
 def requested_refund_cents(text: str) -> int | None:
     """The one amount the message asks to have refunded, in cents; None when it asks for no
     amount or for two different ones. The same wording, negation, put-off and price checks
     as a request above the limit, so "refund the $45", "a $45 refund" and "$45 back" count,
     and "I don't want the $45 refunded" or "my $45 order's shipping fee" do not. A message
     with two different amounts anywhere ("refund $45 and $20") asks for none: the loop acts
-    on this amount, so any doubt is no amount."""
+    on this amount, so any doubt is no amount. Nor does one that then takes it back."""
     if len(amounts_in(text)) != 1:
         return None
     amounts: set[int] = set()
-    for sentence in _sentences(text):
+    sentences = _sentences(text)
+    last_request = 0
+    for i, sentence in enumerate(sentences):
         sentence = _WONDERING.sub(r"\g<greeting>could you", sentence)
         if _HYPOTHETICAL.search(sentence) or (
             sentence.endswith("?") and not _ASKING_QUESTION.match(sentence)
@@ -564,7 +590,10 @@ def requested_refund_cents(text: str) -> int | None:
                 sentence, match, put_off
             ):
                 amounts.add(cents)
-    return next(iter(amounts)) if len(amounts) == 1 else None
+                last_request = i
+    if len(amounts) != 1 or _taken_back(sentences[last_request + 1 :]):
+        return None
+    return next(iter(amounts))
 
 
 def _asks_for_news(sentence: str, position: int) -> bool:
@@ -978,7 +1007,9 @@ _CALLS_OFF: Final = re.compile(
 
 def may_call_off(text: str) -> bool:
     """Whether the message may take back what the customer asked for before."""
-    return any(_CALLS_OFF.search(sentence) for sentence in _sentences(text))
+    return any(
+        _CALLS_OFF.search(sentence) or _TAKES_BACK.search(sentence) for sentence in _sentences(text)
+    )
 
 
 # "Please escalate this, I need the address changed": a person was asked for in words that
