@@ -18,6 +18,7 @@ _NOTES_SECTION_FILE = Path(__file__).with_name("notes_section.md")
 _FOLLOW_THROUGH_FILE = Path(__file__).with_name("follow_through.md")
 _BROKEN_REPLY_FILE = Path(__file__).with_name("broken_reply.md")
 _ADDRESS_FIELDS_FILE = Path(__file__).with_name("address_fields.md")
+_REFUND_REQUEST_FILE = Path(__file__).with_name("refund_request.md")
 # Written by code from the database's state, never from model or customer text.
 ESCALATED_CONTEXT = (
     "This conversation has been escalated: a person is reviewing the case, and refunds and "
@@ -68,6 +69,12 @@ def address_fields_prompt() -> str:
     """The instructions of the call that splits a typed address into fields. Fixed text: the
     customer's message goes in the input."""
     return _template(_ADDRESS_FIELDS_FILE)
+
+
+def refund_request_prompt() -> str:
+    """The instructions of the call that reads whether the customer asks for a refund. Fixed
+    text: the customer's message goes in the input."""
+    return _template(_REFUND_REQUEST_FILE)
 
 
 def build_instructions(
