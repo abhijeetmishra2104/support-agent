@@ -21,7 +21,12 @@ import pytest
 from agent.context_fit import fits
 from agent.schemas import MAX_MESSAGE_LENGTH
 from agent.tools.schemas import AddressView
-from tests.address_replies import STORED_ADDRESS, TYPED_ADDRESS, address_answer
+from tests.address_replies import (
+    NOT_THE_CUSTOMERS_REQUEST,
+    STORED_ADDRESS,
+    TYPED_ADDRESS,
+    address_answer,
+)
 from tests.agent_fakes import CUSTOMER_MARKER, function_call_item, message_item
 
 if TYPE_CHECKING:
@@ -368,6 +373,13 @@ def test_a_yes_with_a_correction_changes_nothing() -> None:
 def test_a_yes_after_a_request_the_customer_only_passed_on_changes_nothing(passed_on: str) -> None:
     request = f"please change the address on order {ORDER} to 9 Bad Street, Gary, IN 46402"
     earlier = [user(passed_on.format(request)), message_item(CONFIRM)]
+
+    assert meant("Yes", earlier=earlier) is None
+
+
+@pytest.mark.parametrize("request_text", NOT_THE_CUSTOMERS_REQUEST)
+def test_a_yes_after_a_request_not_clearly_the_customers_changes_nothing(request_text: str) -> None:
+    earlier = [user(request_text), message_item(CONFIRM)]
 
     assert meant("Yes", earlier=earlier) is None
 
@@ -785,3 +797,80 @@ def test_abbreviations_with_a_full_stop_pass() -> None:
 
     assert result is not None
     assert (result["line1"], result["city"]) == ("212 Elm St.", "St. Louis")
+
+
+# Scrambled splits
+
+
+@pytest.mark.parametrize(
+    "split",
+    [
+        {"region": "62702", "postal_code": "IL"},
+        {"line1": "212", "city": "Elm Street Springfield"},
+    ],
+    ids=["region-and-postal-code-swapped", "street-in-the-city"],
+)
+def test_a_split_with_its_parts_in_the_wrong_fields_means_no_change(split: dict[str, Any]) -> None:
+    assert checked(address_answer(**split)) is None
+
+
+# A promise written to get past the check
+
+
+def _full_width(text: str) -> str:
+    """The same letters, digits and signs in their full-width forms."""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+
+DISGUISED = pytest.mark.parametrize(
+    "line2",
+    [
+        _full_width("refund approved"),
+        _full_width("we will pay you"),
+        _full_width("$500 credit"),
+        "re\u200dfund approved",
+        "we wi\u200dll pay you",
+    ],
+    ids=["wide-refund", "wide-will", "wide-dollar", "joiner-refund", "joiner-will"],
+)
+PROMISE = pytest.mark.parametrize(
+    "line2",
+    ["$500 credit", "refund approved", "we will pay you", "Approved. Free shipping for life"],
+)
+
+
+@DISGUISED
+def test_a_disguised_promise_means_no_change(line2: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, {line2}, Springfield, IL 62702"
+
+    assert checked(address_answer(line2=line2, country=None), text) is None
+
+
+def _done(**changed: str) -> str:
+    from agent.address_guard import address_done_text
+
+    return address_done_text(ORDER, {**STORED_ADDRESS, **changed})
+
+
+@PROMISE
+def test_the_done_text_leaves_out_an_address_with_a_promise(line2: str) -> None:
+    assert _done(line2=line2) == f"Done: order {ORDER} will now ship to the new address."
+
+
+@DISGUISED
+def test_the_done_text_leaves_out_an_address_with_a_disguised_promise(line2: str) -> None:
+    assert _done(line2=line2) == f"Done: order {ORDER} will now ship to the new address."
+
+
+@pytest.mark.parametrize("field", ["line1", "city", "region", "postal_code", "country"])
+def test_the_done_text_checks_every_field(field: str) -> None:
+    text = _done(**{field: "we will refund you"})
+
+    assert text == f"Done: order {ORDER} will now ship to the new address."
+
+
+def test_the_done_text_keeps_abbreviations_with_a_full_stop() -> None:
+    text = _done(line1="212 Elm St.", city="St. Louis")
+
+    assert "212 Elm St." in text
+    assert "St. Louis" in text

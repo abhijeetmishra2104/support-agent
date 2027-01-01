@@ -23,7 +23,17 @@ from agent.llm import ModelResponse
 from agent.loop import ReplyEvent, ToolCallEvent
 from agent.prompts import memory_block
 from agent.tools.store_client import StoreUnavailable
-from tests.address_replies import STORED_ADDRESS, TYPED_ADDRESS, address_reply
+from tests.address_replies import (
+    NOT_THE_CUSTOMERS_REQUEST,
+    OTHER_ADDRESS,
+    OTHER_SPLIT,
+    OWN_ADDRESS,
+    STORED_ADDRESS,
+    TAKEN_BACK,
+    THE_CUSTOMERS_REQUEST,
+    TYPED_ADDRESS,
+    address_reply,
+)
 from tests.agent_fakes import (
     CUSTOMER_MARKER,
     FakeEscalator,
@@ -756,3 +766,93 @@ def test_a_change_the_model_made_is_confirmed_when_the_replies_are_broken(second
     for part in (str(ORDER), "212 Elm Street", "Springfield", "IL", "62702"):
         assert part in reply.text
     assert "again" not in reply.text.lower()
+
+
+# Only a message that reads as the customer's own request counts
+
+
+@pytest.mark.parametrize("text", [*NOT_THE_CUSTOMERS_REQUEST, *TAKEN_BACK])
+def test_a_request_not_clearly_the_customers_changes_nothing(text: str) -> None:
+    split = OTHER_SPLIT if OTHER_ADDRESS in text else {"country": None}
+    h = harness(text_reply(STALL), address_reply(**split))
+
+    h.run(text)
+
+    assert address_writes(h) == []
+    assert h.calls() == 1
+
+
+@pytest.mark.parametrize("text", THE_CUSTOMERS_REQUEST)
+def test_the_customers_own_request_changes_the_order(text: str) -> None:
+    h = harness(text_reply(STALL), address_reply(country=None))
+
+    events = h.run(text)
+
+    assert address_of(h) == STORED_ADDRESS
+    assert last_reply(events).text.startswith(f"Done: order {ORDER} will now ship to ")
+
+
+# Another country anywhere in the message
+
+
+@pytest.mark.parametrize("country", [None, "US"], ids=["left-out", "current-one"])
+@pytest.mark.parametrize(
+    ("text", "split"),
+    [
+        (
+            f"Change order {ORDER} to 10 King Street, Toronto, ON M5H 1A1. It is in Canada.",
+            {"line1": "10 King Street", "city": "Toronto", "region": "ON"}
+            | {"postal_code": "M5H 1A1"},
+        ),
+        (f"Change order {ORDER} to {OWN_ADDRESS}. United Kingdom.", {}),
+        (f"I moved to Mexico. Change order {ORDER} to {OWN_ADDRESS}.", {}),
+    ],
+    ids=["canada-after", "united-kingdom-after", "mexico-before"],
+)
+def test_another_country_named_in_another_sentence_changes_nothing(
+    text: str, split: dict[str, Any], country: str | None
+) -> None:
+    h = harness(text_reply(STALL), address_reply(**split, country=country))
+
+    events = h.run(text)
+
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+def test_the_orders_own_country_in_another_sentence_is_fine() -> None:
+    h = harness(text_reply(STALL), address_reply(country=None))
+
+    h.run(f"Change order {ORDER} to {OWN_ADDRESS}. It is in the United States.")
+
+    assert address_of(h) == STORED_ADDRESS
+
+
+# The confirmation says everything that was done, and nothing else
+
+
+def test_a_refund_made_after_the_models_address_change_confirms_both() -> None:
+    call = tool_request((CHANGE, {"order_id": ORDER, **STORED_ADDRESS}), call_ids=["c1"])
+    h = harness(call, text_reply("I cannot refund this order."))
+
+    text = last_reply(
+        h.run(f"Please send my lamp to {OWN_ADDRESS}. Please refund $45 on order {DELIVERED}.")
+    ).text
+
+    assert len(address_writes(h)) == 1
+    assert [w.body["amount_cents"] for w in h.refund_posts()] == [4500]
+    assert all(part in text for part in ("$45.00", str(DELIVERED)))
+    assert all(part in text for part in (str(ORDER), "212 Elm Street", "62702"))
+
+
+def test_a_promise_the_model_stored_is_not_repeated_in_the_confirmation() -> None:
+    promise = "We will refund $500"
+    arguments = {"order_id": ORDER, **STORED_ADDRESS, "line2": promise}
+    h = harness(
+        tool_request((CHANGE, arguments), call_ids=["c1"]), text_reply(TAGGED), text_reply(TAGGED)
+    )
+
+    events = h.run(f"Change order {ORDER} to 212 Elm Street, {promise}, Springfield, IL 62702, US")
+
+    assert len(address_writes(h)) == 1
+    assert last_reply(events).text == f"Done: order {ORDER} will now ship to the new address."
