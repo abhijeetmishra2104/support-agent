@@ -292,7 +292,67 @@ _COURTESIES: Final = frozenset(
     | {"for", "on", "my", "the", "this", "that", "order"}
     | {"before", "it", "ships", "and", "let", "me", "know"}
 )
-_UNITED_STATES: Final = frozenset({"us", "usa", "u", "s", "a", "united", "states", "of", "america"})
+# What customers call the countries orders go to. Naming another one than the order is sent to
+# means that the split lost it. "New Mexico" is no country, and Georgia and Jordan are left out
+# because they are mostly a state and a name.
+_COUNTRIES: Final[Mapping[str, str]] = {
+    "US": "usa|united states of america|united states|u s a|u s|us|america",
+    "GB": "united kingdom|great britain|uk|u k|britain|england|scotland|wales|northern ireland",
+    "CA": "canada",
+    "MX": "mexico",
+    "IE": "ireland",
+    "FR": "france",
+    "DE": "germany",
+    "ES": "spain",
+    "PT": "portugal",
+    "IT": "italy",
+    "NL": "netherlands|holland",
+    "BE": "belgium",
+    "LU": "luxembourg",
+    "CH": "switzerland",
+    "AT": "austria",
+    "DK": "denmark",
+    "SE": "sweden",
+    "NO": "norway",
+    "FI": "finland",
+    "IS": "iceland",
+    "PL": "poland",
+    "CZ": "czech republic|czechia",
+    "HU": "hungary",
+    "RO": "romania",
+    "GR": "greece",
+    "TR": "turkey",
+    "UA": "ukraine",
+    "RU": "russia",
+    "IL": "israel",
+    "AE": "united arab emirates|uae|dubai",
+    "SA": "saudi arabia",
+    "EG": "egypt",
+    "ZA": "south africa",
+    "NG": "nigeria",
+    "KE": "kenya",
+    "IN": "india",
+    "PK": "pakistan",
+    "BD": "bangladesh",
+    "CN": "china",
+    "HK": "hong kong",
+    "TW": "taiwan",
+    "JP": "japan",
+    "KR": "south korea|korea",
+    "SG": "singapore",
+    "MY": "malaysia",
+    "TH": "thailand",
+    "VN": "vietnam",
+    "PH": "philippines",
+    "ID": "indonesia",
+    "AU": "australia",
+    "NZ": "new zealand",
+    "BR": "brazil",
+    "AR": "argentina",
+    "CL": "chile",
+    "CO": "colombia",
+    "PE": "peru",
+}
 _UNIT_WORDS: Final = frozenset(
     {"apt", "apartment", "unit", "suite", "ste", "floor", "flat", "building", "bldg"}
     | {"room", "rm", "block"}
@@ -300,7 +360,7 @@ _UNIT_WORDS: Final = frozenset(
 # A unit's number or letter: "4", "12C", "C", but not the words "a" and "I".
 _UNIT_NUMBER: Final = re.compile(r"\w*\d\w*|[b-hj-z]")
 _PO_BOX: Final = re.compile(r"(?:po|postoffice|postal)box\d")
-_ADDRESS_END: Final = re.compile(r"[.!?]+(?:\s+|$)")
+_ADDRESS_END: Final = re.compile(r"[.!?]+(?:\s|$)")
 # The fixed reply repeats the fields, so none may say anything: no money, no commitment, and
 # no sentence after another.
 _SPEAKS: Final = re.compile(
@@ -362,6 +422,7 @@ def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new
             used
             and _leads_to_the_new_one(request, words, min(used))
             and _nothing_follows(request, max(used), country)
+            and not _names_another_country(words, used, country)
             and _nothing_lost(request, used)
         ):
             return True
@@ -438,16 +499,20 @@ def _with_country(used: set[int], country: str, text: str) -> set[int] | None:
 
 def _nothing_follows(request: AddressRequest, last: int, country: str) -> bool:
     """Whether only courtesies, the order or the country saved follow the address in its
-    sentence. A sentence of one word counts as part of it: "..., ON M5H 1A1. Canada"."""
+    sentence."""
     rest = request.text[words_of(request.text)[last].end() :]
-    sentence, *others = _ADDRESS_END.split(rest)
-    following = _lower_words(sentence)
-    if others and len(next_words := _lower_words(others[0])) == 1:
-        following += next_words
-    allowed = _COURTESIES | {str(request.order_id)}
-    if country == "US":
-        allowed |= _UNITED_STATES
-    return allowed.issuperset(following)
+    country_words = re.findall(r"\w+", _COUNTRIES.get(country, ""))
+    allowed = _COURTESIES | {str(request.order_id), *country_words}
+    return allowed.issuperset(_lower_words(_ADDRESS_END.split(rest)[0]))
+
+
+def _names_another_country(words: list[str], used: set[int], country: str) -> bool:
+    """Whether the words outside the address name another country than the one saved."""
+    # A used word becomes a bar, so that no name is read across the address. "Us" is usually
+    # the customer, and a typed "US" right after the address is checked there.
+    rest = " ".join("|" if i in used else word for i, word in enumerate(words))
+    names = "|".join(names for code, names in _COUNTRIES.items() if code != country)
+    return any(m.group() != "us" for m in re.finditer(rf"\b(?<!new )(?:{names})\b", rest))
 
 
 def _nothing_lost(request: AddressRequest, used: set[int]) -> bool:
