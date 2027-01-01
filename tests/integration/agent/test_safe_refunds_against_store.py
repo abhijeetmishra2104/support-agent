@@ -18,7 +18,14 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.llm import ModelResponse
-from agent.loop import POLICY_HANDOFF_MESSAGE, ReplyEvent, ToolResultEvent, TurnEvent
+from agent.loop import (
+    HANDED_OFF_MESSAGE,
+    POLICY_HANDOFF_MESSAGE,
+    ReplyEvent,
+    ToolResultEvent,
+    TurnEvent,
+)
+from agent.refund_guard import UNCONFIRMED_MESSAGE
 from agent.service import AgentService
 from agent.tools import run_tool
 from tests.agent_fakes import (
@@ -29,6 +36,7 @@ from tests.agent_fakes import (
     sent_key,
     store_client,
     summary_reply,
+    text_reply,
     tool_context,
     tool_request,
 )
@@ -245,3 +253,56 @@ def test_a_limit_reached_after_the_policys_read_opens_a_real_ticket_and_refunds_
     assert (attempt["decision"], attempt["decision_reason"]) == ("MustEscalate", code)
     assert "6000 cents" in attempt["action"]
     assert service.transcript(conversation_id, customer_id=1).status == "escalated"
+
+
+# Both answers are lost: the refund is in the store, and nobody may say it is not
+
+
+TRY_REFUND = ("create_refund", {"order_id": ORDER, "amount_cents": 6000, "reason": "Broken"})
+
+
+def test_a_customer_is_not_told_that_a_refund_with_no_answer_was_not_made(
+    store: TestClient, agent_sessions: sessionmaker[Session]
+) -> None:
+    transport = LostAnswers(forward_to(store), httpx2.ReadTimeout, httpx2.ReadTimeout)
+
+    _, _, events = turn(
+        transport,
+        agent_sessions,
+        tool_request(TRY_REFUND),
+        text_reply("The refund was not made. Please try again later."),
+    )
+
+    assert events[-1] == ReplyEvent(UNCONFIRMED_MESSAGE, "answered")
+    assert [refund["amount_cents"] for refund in refunds_of(store)] == [6000]
+
+
+def test_the_ticket_after_two_refunds_with_no_answer_says_to_check_the_refunds_first(
+    store: TestClient, agent_sessions: sessionmaker[Session]
+) -> None:
+    # Only refund answers are lost, so the ticket itself reaches the store. The second call
+    # refunds $40.00 more, which the order's $100 limit still allows.
+    second = ("create_refund", {"order_id": ORDER, "amount_cents": 4000, "reason": "Broken"})
+    transport = LostAnswers(forward_to(store), *[httpx2.ReadTimeout] * 4)
+
+    _, _, events = turn(
+        transport,
+        agent_sessions,
+        tool_request(TRY_REFUND, call_ids=["c1"]),
+        tool_request(second, call_ids=["c2"]),
+        summary_reply(
+            customer_goal=f"Get a refund on order {ORDER}.",
+            next_step=f"Check the refunds on order {ORDER}.",
+        ),
+    )
+
+    assert events[-1] == ReplyEvent(HANDED_OFF_MESSAGE, "tool_failures")
+    [summary] = store.get("/tickets").json()
+    ticket = store.get(f"/tickets/{summary['id']}").json()
+    unknown = (
+        "outcome unknown: store_unavailable. It may have gone through: check the order's "
+        "refunds before making another."
+    )
+    assert [attempt["result"] for attempt in ticket["handoff"]["tried"]] == [unknown, unknown]
+    assert "not done" not in json.dumps(ticket["handoff"]) + ticket["summary"]
+    assert len(refunds_of(store)) == 2
