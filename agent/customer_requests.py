@@ -757,7 +757,8 @@ def _stretch_before(sentence: str, position: int) -> str:
 # The "*+" keeps a long run of greetings from being read again in every other way.
 _GREETING: Final = (
     r"(?:(?:(?:hi|hello|hey|dear)(?:\s+\w+(?=\s*(?:[,.!]|$)))?|good\s+(?:morning|afternoon|evening)|yes|ok|okay"
-    r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right)\b"
+    r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right"
+    r"|i\s+see(?=\s*[,.!]))\b"
     r"[\s,.!;\u2014\u2013]*)*+"
 )
 # A bare verb ("change", "send") or a wish without its subject counts only as the sentence's
@@ -804,31 +805,50 @@ _NOT_THIS_ADDRESS: Final = re.compile(
     r"|\b(?:from\s+now\s+on|going\s+forward|next\s+order)\b"
     r"|\b(?:billing|e-?mail|return)\s+address\b"
 )
-# What may come before the request: a greeting, or a plain statement about the customer or
-# their order ("I just moved.", "My order hasn't shipped yet."). The list is of what is
-# allowed, so a pasted or reported request is left to the model however it is introduced.
+# What may come before and after the request: a greeting, a plain statement about the customer
+# or their order ("I just moved.", "My order hasn't shipped yet."), or a short question or
+# wish about the change itself ("Is that possible?"). The list is of what is allowed, so a
+# pasted or reported request is left to the model however it is introduced or commented on.
 _OWN_STATEMENT: Final = re.compile(
-    rf"{_GREETING}(?:$|i(?:'m|\s+am)\b"
+    rf"{_GREETING}(?:i\s+(?:see|noticed|(?:just\s+)?reali[sz]ed|understand)\s+(?:that\s+)?)?(?:$"
+    r"|i(?:'m|\s+am)\s+(?:an?|at|in|away|moving|relocating|staying|living|trying|hoping)\b"
     r"|i(?:'ve|\s+have)?\s+(?:(?:just|already|recently|accidentally|now)\s+)*"
-    r"(?:moved|made|typed|entered|put|gave|used|ordered|placed|bought|meant|forgot|live|need"
-    r"|want(?:ed)?|see|noticed|reali[sz]ed)\b"
-    r"|(?:my|the)\s+(?:(?:new|old|current|shipping|delivery)\s+)*"
+    r"(?:moved|made|typed|entered|put|gave|used|ordered|placed|bought|meant|forgot|live)\b"
+    r"|i\s+(?:need|want(?:ed)?)\s+it\s+(?:to|by|sent)\b|i\s+haven't\s+had\b"
+    r"|(?:(?:my|the)\s+)?(?:(?:new|old|current|shipping|delivery)\s+)*"
     r"(?:order|address|parcel|package|delivery)\b"
-    r"|(?:for\s+(?:my\s+)?)?order\s+#?\d|it\s+has(?:n't|\s+not)\b|it's\s+urgent\b)"
+    r"|the\s+(?:[\w-]+\s+){1,4}?(?:i\s+ordered|is\s+currently)\b"
+    r"|for\s+(?:my\s+)?order\s+#?\d|it\s+has(?:n't|\s+not)\b|(?:it|that)'s\s+(?:urgent|my\s+new)\b"
+    # "It is in the United States": agent/address_guard.py checks which country it names.
+    r"|it(?:'s|\s+is)\s+in\s+(?:the\s+)?(?!(?:an?|my|your|his|her|our)\b)\w+(?:\s+\w+)?[.!]*$)"
 )
-# A statement that brings in other people's words is no plain one.
-_OTHERS_WORDS: Final = re.compile(
-    r"\b(?:got|received|sa(?:id|ys?|ying)|told|ask(?:s|ed|ing)?|wrote|writes|reads|forward\w*"
+# A statement that brings in other people or their words, points at a text, or takes the
+# request back is no plain one.
+_NOT_PLAIN: Final = re.compile(
+    r"\b(?:sa(?:id|ys?|ying)|told|ask(?:s|ed|ing)?|wrote|writes|reads|forward\w*"
     r"|sent\s+(?:me|us|by|from)|e-?mail\w*|messag\w*|text\w*|letter|note|call(?:ed|er)?"
-    r"|requests?|some(?:one|body)|they|he|she)\b|[\">]|:(?!\s*#?\d)"
+    r"|requests?|some(?:one|body)|they|he|she|ex|wants|below"
+    r"|this(?!\s+(?:week\w*|month|\w+day|order|change|update)\b)"
+    r"|don't|do\s+not|cancel|never\s*mind|forget|keep|leave|stay)\b|[\">]|:(?!\s*#?\d)"
 )
-# After the request: taken back, or asked about ("Is this real?", "What is that about?").
-_TAKEN_BACK: Final = re.compile(
-    r"^(?:actually|wait|no)\b(?!\s+(?:rush|hurry|problem|worries))"
-    r"|^(?:please\s+)?(?:don't|do\s+not)\s+(?:change|update|send|ship|do|make)\b"
-    r"|\b(?:never\s*mind|hold\s+off|leave\s+it|forget\s+it|cancel|second\s+thoughts?|(?:only|just)\s+(?:asking|curious))\b"
-    r"|^(?:is|was|what|who|why|did|should)\b.*\b(?:this|that|it|you)\b"
-    r"(?!.*\b(?:possible|ok|okay|fine|correct|right)\?$).*\?$"
+_THE_CHANGE: Final = r"(?:it|(?:this|that|the)(?:\s+(?:change|update|address))?)"
+_ABOUT_THE_CHANGE: Final = re.compile(
+    rf"{_GREETING}(?:no\s+(?:rush|hurry|problem|worries)|(?:so\s+)?much|in\s+advance"
+    rf"|for\s+your\s+help|is\s+{_THE_CHANGE}\s+(?:still\s+)?(?:possible|ok|okay)"
+    r"|has\s+the\s+address\s+been\s+able\s+to\s+be\s+changed"
+    r"|(?:(?:can|could)\s+you\s+(?:please\s+)?|i'd\s+appreciate\s+(?:it\s+if\s+you\s+could\s+)?)?"
+    r"(?:(?:your\s+)?(?:help|assist)(?:\s+me)?\s+with\s+that"
+    rf"|(?:do|update|process)\s+{_THE_CHANGE}(?:\s+for\s+me)?(?:\s+(?:now|immediately))?"
+    rf"|(?:let\s+me\s+know|confirm)(?:(?:\s+(?:that|if|when|once|whether))?\s+{_THE_CHANGE}"
+    r"(?:'s|\s+is|\s+has)(?:\s+been)?(?:\s+still)?"
+    r"\s+(?:done|changed|updated|made|processed|possible|correct|what\s+you\s+got))?))"
+    r"(?:\s+(?:since|after)\s+(?:the|an)\s+order\s+has(?:n't)?\s+shipped(?:\s+yet)?)?"
+    r"(?:,?\s+(?:thanks|thank\s+you|please))?[\s.!?]*"
+)
+# An address may go on over several sentences or lines: "212 Elm St. Apt 4, Springfield, IL
+# 62702", "P. O. Box 12". What the split does not account for in it still means no change.
+_ADDRESS_GOES_ON: Final = re.compile(
+    r"(?!.*\b(?:not|never)\b)(?:(?:[\w']+[\s,.:;#()]+){0,5}?\d|[po]\.$)"
 )
 _LETTERS: Final = re.compile(r"[^\W_]+")
 
@@ -848,15 +868,14 @@ def asks_for_address_change(text: str) -> bool:
 
 def address_change_asked_at(text: str) -> int | None:
     """How many words come before the customer's request to change where an order ships; None
-    when they make none. It counts only when every sentence before it is a greeting or a plain
-    statement of their own, and none after it takes it back."""
+    when they make none. It counts only when every other sentence is allowed beside one."""
     sentences = _sentences(text)
     if any(_NOT_THIS_ADDRESS.search(sentence) for sentence in sentences):
         return None
     for i, sentence in enumerate(sentences):
         position = _address_request(sentence)
         if position is not None:
-            if any(_TAKEN_BACK.search(after) for after in sentences[i + 1 :]):
+            if not all(_may_follow(after) for after in sentences[i + 1 :]):
                 return None
             return len(words_of(" ".join([*sentences[:i], sentence[:position]])))
         if not _is_own_statement(sentence):
@@ -884,11 +903,22 @@ def _address_request(sentence: str) -> int | None:
     return None
 
 
+def _may_follow(sentence: str) -> bool:
+    goes_on = _ADDRESS_GOES_ON.match(sentence) and not sentence.endswith("?")
+    return (
+        _is_own_statement(sentence)
+        or _address_request(sentence) is not None
+        or (bool(goes_on) and _NOT_PLAIN.search(sentence) is None)
+    )
+
+
 def _is_own_statement(text: str) -> bool:
+    if _ABOUT_THE_CHANGE.fullmatch(text) or not words_of(text):
+        return True
     return (
         not text.endswith("?")
         and _OWN_STATEMENT.match(text) is not None
-        and _OTHERS_WORDS.search(text) is None
+        and _NOT_PLAIN.search(text) is None
     )
 
 
