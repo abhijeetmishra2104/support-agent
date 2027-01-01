@@ -1,0 +1,35 @@
+# 25: Ask for a missing postal code instead of making one up
+
+Owner: agent-builder. Security review: required (tools, customer input).
+
+## Problem
+
+When a customer gives part of an address ("42 Elm Street, Springfield"), the model often fills in a postal code of its own and calls `change_shipping_address`, which saves it. In nine recorded tries of the demo's "Change the address" button it did so every time. The order would then ship to an address nobody gave.
+
+## What changes
+
+1. `change_shipping_address` accepts a postal code only when the customer typed it in this conversation, compared without case, spaces or hyphens and as whole words. The one exception: when the call keeps the order's current city and region, the order's current postal code is accepted too ("the house number is 14, not 12").
+2. Otherwise nothing is written. The tool returns the error `address_incomplete`, whose fixed message tells the model that the customer has not given the postal code and to ask for it. It is not a policy decision, so no ticket opens, and it does not count as a failing tool.
+3. The check is in code, on the customer's own messages. They reach the tool through `ToolContext`, set by the loop, never through the model's arguments. Saved notes, tool results and the model's own replies are not the customer's words.
+4. An order that is not the customer's, or that has shipped, gets the same answer as before, whatever the address.
+5. The README no longer says the agent loop is "under 300 lines".
+
+## Acceptance criteria
+
+- [ ] A made-up postal code: `address_incomplete`, and no write.
+- [ ] A postal code typed in this message or an earlier one of the conversation: saved as before, in any case or spacing ("sw1a1aa" for "SW1A 1AA").
+- [ ] A postal code that appears only in the model's reply, a tool result or a saved note: not accepted.
+- [ ] A number that is only part of a longer typed number, or is the order number, is not taken for a postal code.
+- [ ] Same city and region with the order's own postal code: saved. New city with the old postal code: not saved.
+- [ ] Someone else's order and a shipped order answer as they do today.
+- [ ] The error opens no ticket, even when it comes back twice.
+- [ ] Every recorded conversation whose address change was the expected one still gets its change.
+- [ ] Played live, the "Change the address" button ends with a question about the postal code, and the change is saved once the customer gives it.
+
+## Out of scope
+
+Checking that an address exists, or the other fields of an address: no service is called, and only the postal code was seen made up.
+
+## Metrics
+
+None should move by more than run-to-run variation. Checked against recorded conversations at no cost, and live on the demo's own requests.
