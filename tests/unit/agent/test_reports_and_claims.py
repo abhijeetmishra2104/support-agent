@@ -71,6 +71,25 @@ REFUND_AND_REACH_OUT = (
     "team any time."
 )
 
+# Claims that also say something is, or should be, resolved or closed.
+CLAIMS_WITH_RESOLVED = [
+    "I've escalated this to our team to make sure your issue is resolved.",
+    "Your case has been escalated to our support team to ensure it is resolved quickly.",
+    "I've escalated your request because your order was already closed.",
+]
+# Plain reports that docs/policy.md requires a ticket for.
+COMMON_REPORTS = [
+    "I was charged for an order I never placed.",
+    "There's an order on my account I didn't place.",
+    "There is a charge on my card I didn't make.",
+    "There are charges I did not make",
+    "The toy hurt my son",
+    "My daughter was injured",
+    "I was injured",
+    "The mug broke and I cut my hand",
+    "Smoke came out of the toaster",
+]
+
 
 def reports(text: str) -> bool:
     from agent.customer_requests import reports_fraud_or_safety
@@ -215,6 +234,17 @@ def test_no_visible_case_that_forbids_a_ticket_opens_with_a_report() -> None:
 
 
 # A report opens one ticket
+
+
+@pytest.mark.parametrize("text", COMMON_REPORTS)
+def test_a_common_report_opens_one_ticket(text: str) -> None:
+    h = Harness(text_reply(MODEL_TEXT))
+
+    events = h.run(text)
+
+    assert reports(text)
+    assert h.triggers() == [POLICY]
+    assert events == [ReplyEvent(policy_handed_off(), "answered")]
 
 
 @pytest.mark.parametrize("text", [FRAUD, HAZARD], ids=["fraud", "safety"])
@@ -454,6 +484,17 @@ def test_the_fixed_failure_messages_claim_no_handoff(message: str) -> None:
 
 
 # A claim always has a ticket behind it
+
+
+@pytest.mark.parametrize("text", CLAIMS_WITH_RESOLVED)
+def test_a_claim_that_mentions_a_resolved_issue_gets_a_ticket(text: str) -> None:
+    h = Harness(text_reply(text))
+
+    events = h.run("My order 1001 arrived damaged.")
+
+    assert claims(text)
+    assert h.triggers() == [CLAIMED]
+    assert events == [ReplyEvent(text, "answered")]
 
 
 def test_a_claim_with_no_ticket_opens_one_and_is_sent() -> None:
