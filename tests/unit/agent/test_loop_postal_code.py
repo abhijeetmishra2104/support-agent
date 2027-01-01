@@ -28,7 +28,7 @@ from tests.agent_fakes import (
     text_reply,
     tool_request,
 )
-from tests.unit.agent.loop_harness import Harness, last_reply, results
+from tests.unit.agent.loop_harness import Harness, handed_off, last_reply, results
 
 ORDER = 12305
 CHANGE = "change_shipping_address"
@@ -219,31 +219,22 @@ def test_two_refused_codes_in_two_turns_open_no_ticket() -> None:
     assert last_reply(second) == ReplyEvent(QUESTION, "answered")
 
 
-def test_guessing_up_to_the_round_limit_asks_the_customer_and_opens_no_ticket() -> None:
-    from agent.loop import MAX_TOOL_ROUNDS, POSTAL_CODE_QUESTION
+@pytest.mark.parametrize(
+    "asked",
+    ["", " I want to talk to a human.", " Someone used my account without my permission."],
+    ids=["plain", "human", "fraud"],
+)
+def test_guessing_up_to_the_round_limit_hands_off_like_any_turn(asked: str) -> None:
+    from agent.loop import MAX_TOOL_ROUNDS
 
     h = harness(*(change(f"c{i}") for i in range(MAX_TOOL_ROUNDS + 1)))
 
-    events = h.run(ASK)
+    events = h.run(ASK + asked)
 
     assert errors(events) == ["address_incomplete"] * MAX_TOOL_ROUNDS
-    assert h.escalator.requests == []
-    assert h.store.writes == []
-    assert last_reply(events) == ReplyEvent(POSTAL_CODE_QUESTION, "answered")
-
-
-def test_the_round_limit_still_hands_off_when_something_else_came_last() -> None:
-    from agent.loop import MAX_TOOL_ROUNDS
-
-    lookups = [
-        tool_request(("get_order", {"order_id": ORDER}), call_ids=[f"g{i}"])
-        for i in range(MAX_TOOL_ROUNDS)
-    ]
-    h = harness(change(), *lookups)
-
-    h.run(ASK)
-
     assert h.triggers() == ["round_limit"]
+    assert h.store.writes == []
+    assert last_reply(events) == ReplyEvent(handed_off(), "tool_limit")
 
 
 # What the model does not see, and what the loop calls itself
