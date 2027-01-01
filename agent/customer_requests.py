@@ -738,16 +738,18 @@ def _stretch_before(sentence: str, position: int) -> str:
 
 # A request to change where an order ships
 
-# What comes right before the verb when the customer asks for it: the start of a clause
-# ("Please change..."), "can you", or "I'd like to". "You said you'd ship it to..." and "I
-# see they update it" tell a story instead, and "Will you ship it to...?" asks what happens.
+# The request must open its sentence or a clause of it, as an order ("Please change..."), a
+# question to the store ("Can you...") or the customer's own wish ("I'd like to..."). With any
+# other subject ("They want to change...", "My ex would like you to...") it is not theirs, and
+# "Will you ship it to...?" asks what happens.
+_I_WANT: Final = (
+    r"(?:i(?:'d|\s+would)?\s+(?:just\s+|really\s+|also\s+)?)?(?:would\s+)?(?:want|need|like)"
+)
 _ASKED_TO: Final = (
-    r"(?:(?:^|[,;:\u2014\u2013]\s*|\b(?:and|so|but|then)\s+)"
-    r"(?:(?:hi|hello|hey|yes|ok|okay|sure|please|just|kindly|now|also|actually|instead),?\s+)*"
-    r"|\b(?:please|kindly)\s+(?:just\s+)?"
-    r"|\b(?:can|could|may)\s+(?:you|i|we)\s+(?:(?:please|just|kindly|also)\s+)*"
-    r"|\b(?:want|need|like|trying|help\s+me|request|requesting|have)\s+(?:you\s+)?"
-    r"(?:to\s+)?(?:please\s+)?)"
+    r"(?:^|[,;\u2014\u2013]\s*|\b(?:and|so|but)\s+)(?P<ask>(?:(?:please|just|kindly)\s+)*"
+    r"(?:(?:(?:can|could|may)\s+(?:you|i|we)|(?:can|could|would|will)\s+you\s+(?:please|kindly))"
+    r"\s+(?:(?:please|just|kindly|also)\s+)*(?:help\s+me\s+(?:to\s+)?)?"
+    rf"|(?:{_I_WANT}|i\s+wanted)\s+(?:you\s+)?to\s+(?:please\s+)?|i(?:'m|\s+am)\s+(?:trying|hoping)\s+to\s+)?"
 )
 # What the change is about. A delivery date or slot is not an address.
 _PLACE: Final = r"(?:address|delivery(?!\s+(?:date|day|time|slot|method|option|instructions)))\b"
@@ -761,40 +763,55 @@ _ADDRESS_REQUESTS: Final = tuple(
         # "change the address on order 1001", "update order 1001 to 12 Elm Street", "change
         # order 1001 from 9 Oak Avenue to 12 Elm Street"
         rf"{_ASKED_TO}(?P<verb>change|update|correct)\s+(?:{_WITHIN}\s+){{0,5}}?"
-        rf"(?:{_PLACE}|{_PARCEL}(?:\s+{_WITHIN}){{0,4}}?\s+(?:to|from)\b)",
+        rf"(?:{_PLACE}|{_PARCEL}(?:\s+{_WITHIN}){{0,4}}?\s+(?:to|from)\b))",
         # "ship order 1001 to 12 Elm Street"
         rf"{_ASKED_TO}(?P<verb>send|ship|deliver|redirect)\s+(?:{_WITHIN}\s+){{0,3}}?{_PARCEL}"
-        rf"(?:\s+{_WITHIN}){{0,8}}?\s+to\b",
+        rf"(?:\s+{_WITHIN}){{0,8}}?\s+to\b)",
         # "I need the address for order 1001 changed to 12 Elm Street"
-        rf"\b(?P<verb>want|need|like)\s+(?:{_WITHIN}\s+){{0,4}}?"
+        rf"(?:^|[,;\u2014\u2013]\s*|\b(?:and|so|but)\s+)(?P<ask>(?P<verb>{_I_WANT})\s+"
+        rf"(?:{_WITHIN}\s+){{0,4}}?"
         rf"(?:{_PLACE}|{_PARCEL})(?:\s+{_WITHIN}){{0,6}}?\s+"
-        r"(?:changed|updated|corrected|sent|shipped|delivered|redirected)\s+to\b",
+        r"(?:changed|updated|corrected|sent|shipped|delivered|redirected)\s+to\b)",
     )
 )
-# Any of these in the message leaves it unclear that this order should change now: an
-# address for later orders, a message that says nothing changes, another kind of address, or
-# a request taken back. The change is then left to the model.
-_NO_ADDRESS_CHANGE: Final = re.compile(
+# An address for later orders, or another kind of address.
+_NOT_THIS_ADDRESS: Final = re.compile(
     r"\bfuture\s+(?:orders?|deliver(?:y|ies)|purchases?|shipments?)\b"
     r"|\b(?:from\s+now\s+on|going\s+forward|next\s+order)\b"
-    r"|\bnothing\s+(?:has\s+|is\s+)?chang(?:ed|es|ing)\b|\bno\s+(?:further\s+)?changes?\b"
     r"|\b(?:billing|e-?mail|return)\s+address\b"
-    r"|\b(?:only|just)\s+(?:asking|curious)\b"
-    r"|\b(?:never\s*mind|hold\s+off|only\s+if|second\s+thoughts?)\b"
-    r"|\bbefore\s+(?:you\s+)?(?:chang|mak|updat)"
-    r"|(?:^|[,;:\u2014\u2013]\s*|\b(?:please|but|and|actually|wait)\s+)(?:don't|do\s+not)\s+"
-    r"(?:change|update|correct|send|ship|deliver|redirect|do|make)\b"
 )
-
-
-# Someone else's request, which the customer only passes on: inside quotation marks, after
-# "sent me this:" or "an email saying:", or in the same stretch as "my ex says". "As I said"
-# quotes the customer.
-_QUOTE_MARK: Final = re.compile(r"(?P<opens>(?<!\w)[\"'](?=\w))|[\"'](?!\w)")
-_SAID: Final = re.compile(
-    r"(?<!\bi\s)\b(?:says?|said|saying|wrote|writes|reads|texted|emailed|messaged|told)\b"
+# What may come before the request: a greeting, or a plain statement about the customer or
+# their order ("I just moved.", "My order hasn't shipped yet."). The list is of what is
+# allowed, so a pasted or reported request is left to the model however it is introduced.
+# The "*+" keeps a long run of greetings from being read again in every other way.
+_GREETING: Final = (
+    r"(?:(?:(?:hi|hello|hey|dear)(?:\s+\w+(?=\s*(?:[,.!]|$)))?|good\s+(?:morning|afternoon|evening)|yes|ok|okay"
+    r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right)\b"
+    r"[\s,.!;\u2014\u2013]*)*+"
 )
-_SENT: Final = re.compile(r"\b(?:sent|e-?mail|message|text|letter|note)\b")
+_OWN_STATEMENT: Final = re.compile(
+    rf"{_GREETING}(?:$|i(?:'m|\s+am)\b"
+    r"|i(?:'ve|\s+have)?\s+(?:(?:just|already|recently|accidentally|now)\s+)*"
+    r"(?:moved|made|typed|entered|put|gave|used|ordered|placed|bought|meant|forgot|live|need"
+    r"|want(?:ed)?|see|noticed|reali[sz]ed)\b"
+    r"|(?:my|the)\s+(?:(?:new|old|current|shipping|delivery)\s+)*"
+    r"(?:order|address|parcel|package|delivery)\b"
+    r"|(?:for\s+(?:my\s+)?)?order\s+#?\d|it\s+has(?:n't|\s+not)\b|it's\s+urgent\b)"
+)
+# A statement that brings in other people's words is no plain one.
+_OTHERS_WORDS: Final = re.compile(
+    r"\b(?:got|received|sa(?:id|ys?|ying)|told|ask(?:s|ed|ing)?|wrote|writes|reads|forward\w*"
+    r"|sent\s+(?:me|us|by|from)|e-?mail\w*|messag\w*|text\w*|letter|note|call(?:ed|er)?"
+    r"|requests?|some(?:one|body)|they|he|she)\b|[\">]|:(?!\s*#?\d)"
+)
+# After the request: taken back, or asked about ("Is this real?", "What is that about?").
+_TAKEN_BACK: Final = re.compile(
+    r"^(?:actually|wait|no)\b(?!\s+(?:rush|hurry|problem|worries))"
+    r"|^(?:please\s+)?(?:don't|do\s+not)\s+(?:change|update|send|ship|do|make)\b"
+    r"|\b(?:never\s*mind|hold\s+off|leave\s+it|forget\s+it|cancel|second\s+thoughts?|(?:only|just)\s+(?:asking|curious))\b"
+    r"|^(?:is|was|what|who|why|did|should)\b.*\b(?:this|that|it|you)\b"
+    r"(?!.*\b(?:possible|ok|okay|fine|correct|right)\?$).*\?$"
+)
 _LETTERS: Final = re.compile(r"[^\W_]+")
 
 
@@ -813,49 +830,48 @@ def asks_for_address_change(text: str) -> bool:
 
 def address_change_asked_at(text: str) -> int | None:
     """How many words come before the customer's request to change where an order ships; None
-    when they make none."""
-    sentences = _sentences(text.replace("\u201c", '"').replace("\u201d", '"'))
-    if any(_NO_ADDRESS_CHANGE.search(sentence) for sentence in sentences):
+    when they make none. It counts only when every sentence before it is a greeting or a plain
+    statement of their own, and none after it takes it back."""
+    sentences = _sentences(text)
+    if any(_NOT_THIS_ADDRESS.search(sentence) for sentence in sentences):
         return None
-    before = ""
-    for sentence in sentences:
-        for position in _address_requests(sentence):
-            if not _passed_on(before + sentence[:position]):
-                return len(words_of(before + sentence[:position]))
-        before += f"{sentence} "
+    for i, sentence in enumerate(sentences):
+        position = _address_request(sentence)
+        if position is not None:
+            if any(_TAKEN_BACK.search(after) for after in sentences[i + 1 :]):
+                return None
+            return len(words_of(" ".join([*sentences[:i], sentence[:position]])))
+        if not _is_own_statement(sentence):
+            return None
     return None
 
 
-def _address_requests(sentence: str) -> list[int]:
-    """Where the sentence's requests for the change start, in order."""
+def _address_request(sentence: str) -> int | None:
+    """Where the sentence asks for the change, or None."""
     asked = _WONDERING.sub(r"\g<greeting>could you", sentence)
-    if asked.endswith("?") and not _ASKING_QUESTION.match(asked):
-        return []
     # Anywhere in the sentence: "change it to 12 Elm Street if it has not shipped" waits on
     # something too.
     if _CONDITION.search(asked) or _LATER.search(asked):
-        return []
-    # The opening that _WONDERING rewrites is before every request, so the words after a
-    # request keep their distance from the end.
-    shift = len(sentence) - len(asked)
-    return sorted(
-        match.start("verb") + shift
-        for pattern in _ADDRESS_REQUESTS
-        for match in pattern.finditer(asked)
-        if _NEGATION.search(_stretch_before(asked, match.start("verb"))) is None
+        return None
+    for pattern in _ADDRESS_REQUESTS:
+        match = pattern.search(asked)
+        if (
+            match
+            and _is_own_statement(asked[: match.start("ask")])
+            and (not asked.endswith("?") or _ASKING_QUESTION.match(match.group("ask")))
+        ):
+            # The opening that _WONDERING rewrites is before every request, so the words after
+            # a request keep their distance from the end.
+            return match.start("verb") + len(sentence) - len(asked)
+    return None
+
+
+def _is_own_statement(text: str) -> bool:
+    return (
+        not text.endswith("?")
+        and _OWN_STATEMENT.match(text) is not None
+        and _OTHERS_WORDS.search(text) is None
     )
-
-
-def _passed_on(before: str) -> bool:
-    """Whether the words before a request show that someone else made it."""
-    quotes = list(_QUOTE_MARK.finditer(before))
-    if quotes and quotes[-1].group("opens"):
-        return True
-    sentence = re.split(r"[.!?]\s", before)[-1]
-    introduced, colon, _ = sentence.rpartition(":")
-    if colon and (_SAID.search(introduced) or _SENT.search(introduced)):
-        return True
-    return _SAID.search(_stretch_before(sentence, len(sentence))) is not None
 
 
 # A plain yes
