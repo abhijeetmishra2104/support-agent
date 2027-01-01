@@ -5,6 +5,7 @@
     "gpt-6.1-terra": {"input": 1.00, "cached_input": 0.05, "output": 5.00},
     "qwen3:4b": {"input": 0, "cached_input": 0, "output": 0},
     "qwen3:4b-instruct": {"input": 0, "cached_input": 0, "output": 0},
+    "qwen3:30b-instruct": {"input": 0, "cached_input": 0, "output": 0},
     "nomic-embed-text": {"input": 0, "cached_input": 0, "output": 0},
     "text-embedding-3-small": {"input": 0.02, "cached_input": 0.02, "output": 0}
   }
