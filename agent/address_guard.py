@@ -9,9 +9,10 @@ it yet; and the message holds the whole address.
 
 One model call splits the address into fields, because no fixed rule can. Its answer is
 never trusted: every field must be a run of whole words the customer typed, the fields must
-lie next to each other with nothing left over between them, and anything else means no
-change. Nothing is granted here: change_shipping_address runs the ownership check, the
-open-ticket guard and the shipping rule, exactly as for the model's own call.
+stand in order with nothing left over between or right after them, no other unit may be
+named, and anything else means no change. Nothing is granted here: change_shipping_address
+runs the ownership check, the open-ticket guard and the shipping rule, exactly as for the
+model's own call.
 """
 
 import json
@@ -28,6 +29,7 @@ from agent.customer_requests import (
     asks_for_address_change,
     asks_for_human,
     named_order_ids,
+    words_of,
 )
 from agent.llm import ModelRequest, user_item
 from agent.policy.addresses import check_address_change
@@ -62,7 +64,7 @@ class AddressRequest:
 # "Please escalate this, I need the address changed": a person was asked for in words that
 # asks_for_human does not count, so the change is left to them.
 _WANTS_ESCALATION: Final = re.compile(r"\b(?:escalat\w*|human)\b", re.IGNORECASE)
-_DIGITS: Final = re.compile(r"\d+")
+_DIGIT: Final = re.compile(r"\d")
 
 
 def address_request(
@@ -84,12 +86,19 @@ def address_request(
 
 
 def _asks_for_the_change(text: str) -> bool:
-    """Whether the message asks for the change and may hold an address: a number besides the
-    order's. "Send it to my new address" holds none, so no model call is spent on it."""
+    """Whether the message asks for the change and may hold the new address: a number besides
+    the order's, where one may stand. "Send it to my new address" holds none, so no model call
+    is spent on it."""
     if asks_for_human(text) or _WANTS_ESCALATION.search(text):
         return False
-    numbers = {int(digits) for digits in _DIGITS.findall(text) if len(digits) < 10}
-    return bool(numbers - set(named_order_ids(text))) and asks_for_address_change(text)
+    words = _lower_words(text)
+    orders = {str(order_id) for order_id in named_order_ids(text)}
+    holds_number = any(_DIGIT.search(word) and word not in orders for word in words)
+    return holds_number and asks_for_address_change(text)
+
+
+def _lower_words(text: str) -> list[str]:
+    return [word.group().lower() for word in words_of(text)]
 
 
 def _agreed_request(turn_items: Items, earlier: Items) -> AddressRequest | None:
@@ -247,17 +256,32 @@ def extraction_request(text: str) -> ModelRequest:
 # Checking the fields against the customer's words
 
 
-# Letters and digits only, so spacing and punctuation never matter.
-_WORD: Final = re.compile(r"[^\W_]+")
 _COUNTRY_CODE: Final = re.compile(r"[A-Z]{2}")
 # Words that may stand between the parts of an address without being part of it.
 _LABELS: Final = frozenset(
     {"zip", "zipcode", "code", "postal", "postcode", "state", "region", "city", "country"}
     | {"address", "line", "in", "the", "and", "is"}
 )
-_UNIT_WORDS: Final = frozenset({"apt", "apartment", "unit", "suite", "ste", "floor", "flat"})
-# Right before the address, these mean that it is not the new one, or not the only one.
-_NOT_THE_NEW_ONE: Final = frozenset({"from", "not", "or"})
+# The word right before the address must be one of these, or the order number, so that no part
+# of it is lost there: "One Main Street", "Building C, 212 Elm Street". "From", "or" and "not"
+# lead to another address.
+_LEADS: Final = frozenset({"to", "is", "be", "address", "at", "as", "this", "now"})
+# What may follow the address in its sentence. Anything else may be a part the split lost, such
+# as a country in words, or a condition.
+_COURTESIES: Final = frozenset(
+    {"please", "thanks", "thank", "you", "so", "much", "instead", "now", "asap"}
+    | {"for", "on", "my", "the", "this", "that", "order"}
+)
+_UNITED_STATES: Final = frozenset({"us", "usa", "u", "s", "a", "united", "states", "of", "america"})
+_UNIT_WORDS: Final = frozenset(
+    {"apt", "apartment", "unit", "suite", "ste", "floor", "flat", "building", "bldg"}
+    | {"room", "rm", "block"}
+)
+# A unit's number or letter: "4", "12C", "C", but not the words "a" and "I".
+_UNIT_NUMBER: Final = re.compile(r"\w*\d\w*|[b-hj-z]")
+_PO_BOX: Final = re.compile(r"(?:po|postoffice|postal)box\d")
+_ADDRESS_END: Final = re.compile(r"[.!?]+(?:\s+|$)")
+MAX_PLACES: Final = 5
 
 # Where a field stands in the message: its first word and the word after its last.
 _Run = tuple[int, int]
@@ -270,54 +294,48 @@ def checked_arguments(answer: str, request: AddressRequest, current: AddressView
         fields = _Fields.model_validate_json(answer)
     except ValidationError:
         return None
-    if not _stands_in(request, fields, current.country):
+    # A country the customer left out is the order's own.
+    country = fields.country or current.country
+    if not _stands_in(request, fields, country, is_new=country != current.country):
         return None
-    address = {
-        **fields.model_dump(),
-        "line2": fields.line2 or None,
-        # A country the customer left out is the order's own.
-        "country": fields.country or current.country,
-    }
+    address = {**fields.model_dump(), "line2": fields.line2 or None, "country": country}
     if _same_address(address, current):
         return None
     return json.dumps({"order_id": request.order_id, **address})
 
 
-def _stands_in(request: AddressRequest, fields: _Fields, current_country: str) -> bool:
-    """Whether the message holds the fields as one address."""
-    typed = _WORD.findall(request.text)
-    words = [word.lower() for word in typed]
-    line1 = _runs(fields.line1, words)
-    parts = [fields.city, fields.region, fields.postal_code]
-    # The country the order has already needs no proof; a new one must be a code they typed.
-    if fields.country and fields.country != current_country:
-        if not _COUNTRY_CODE.fullmatch(fields.country):
-            return False
-        parts.append(fields.country)
-    line2 = _runs(fields.line2, words) if fields.line2 else []
-    if fields.line2 and not line2:
+def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new: bool) -> bool:
+    """Whether the message holds the fields as the one new address, with nothing lost. A
+    country that `is_new` for the order must be typed too."""
+    first_word = next(iter(_lower_words(fields.line1)), "")
+    if not _DIGIT.search(first_word) and not _PO_BOX.match(_plain(fields.line1)):
+        # "Main Street" split from "One Main Street", or a name.
         return False
-    others = [_runs(part, words) for part in parts]
-    known = {
-        i for runs in [line1, line2, *others] for start, end in runs for i in range(start, end)
-    }
-    known |= {i for i, word in enumerate(words) if i and words[i - 1] == "line" and word.isdigit()}
-    if not fields.line2 and any(w in _UNIT_WORDS and i not in known for i, w in enumerate(words)):
-        # The customer gave a unit and the split lost it.
-        return False
-    for start in line1:
-        span = _span(start, line2, others)
-        if span is not None and _nothing_lost(
-            typed, span, known, request.order_id, current_country
+    words = _lower_words(request.text)
+    # A real message names its street a few times at most; a bound keeps a crafted one cheap.
+    for line1 in _runs(fields.line1, words)[:MAX_PLACES]:
+        used = _placed(fields, words, line1)
+        if used and is_new:
+            used = _with_country(used, country, request.text)
+        if (
+            used
+            and _leads_to_it(request, words, min(used))
+            and _nothing_follows(request, max(used), country)
+            and _nothing_lost(request, used)
         ):
             return True
     return False
 
 
+def _leads_to_it(request: AddressRequest, words: list[str], start: int) -> bool:
+    """Whether the word before the address shows that no part of it is lost there."""
+    return start == 0 or words[start - 1] in _LEADS | {str(request.order_id)}
+
+
 def _runs(field: str, words: list[str]) -> list[_Run]:
     """Every run of whole words that reads the same as the field: "Apt 12-C" stands in "apt
     12c", but "IL" does not stand in "will"."""
-    target = "".join(_WORD.findall(field)).lower()
+    target = _plain(field)
     runs: list[_Run] = []
     for start in range(len(words) if target else 0):
         joined, end = "", start
@@ -329,44 +347,77 @@ def _runs(field: str, words: list[str]) -> list[_Run]:
     return runs
 
 
-def _span(line1: _Run, line2: list[_Run], others: list[list[_Run]]) -> _Run | None:
-    """The stretch of the message from this first line to the last part after it, or None
-    when a part does not follow it. A second line may also stand right before the first
-    ("Flat 3, 10 High Street")."""
-    start, line1_end = line1
-    wanted = list(others)
-    if line2:
-        before = [run for run in line2 if run[1] == start]
-        if before:
-            start = before[0][0]
-        else:
-            wanted.append(line2)
-    ends = [next((end for first, end in runs if first >= line1_end), None) for runs in wanted]
-    known_ends = [end for end in ends if end is not None]
-    return (start, max(known_ends)) if len(known_ends) == len(ends) else None
+def _placed(fields: _Fields, words: list[str], line1: _Run) -> set[int] | None:
+    """The words the fields take up when the first line stands at `line1`, each word used once;
+    None when a part is missing. The city comes after the first line and the region after the
+    city. A second line may also stand right before the first ("Flat 3, 10 High Street")."""
+    used = set(range(*line1))
+    after = line1[1]
+    for field in (fields.city, fields.region):
+        run = next((run for run in _runs(field, words) if run[0] >= after), None)
+        if run is None:
+            return None
+        used |= set(range(*run))
+        after = run[1]
+    for field in [fields.postal_code, *([fields.line2] if fields.line2 else [])]:
+        free = [run for run in _runs(field, words) if used.isdisjoint(range(*run))]
+        before = [run for run in free if field == fields.line2 and run[1] == line1[0]]
+        found = before or [run for run in free if run[0] >= line1[1]]
+        if not found:
+            return None
+        used |= set(range(*found[0]))
+    return used
 
 
-def _nothing_lost(
-    typed: list[str], span: _Run, known: set[int], order_id: int, current_country: str
-) -> bool:
-    """Whether the address is whole: no word between its parts is left over, no number
-    touches either end ("212" before "Elm Street"), and no other country follows it. A lost
-    house number or a mix of two addresses fails here, though each field was typed."""
-    start, end = span
-    if any(i not in known and typed[i].lower() not in _LABELS for i in range(start, end)):
-        return False
-    if start > 0 and start - 1 not in known:
-        before = typed[start - 1]
-        if before.lower() in _NOT_THE_NEW_ONE or (
-            any(c.isdigit() for c in before) and before != str(order_id)
-        ):
+def _with_country(used: set[int], country: str, text: str) -> set[int] | None:
+    """`used` with the new country's code, which must stand after every other part, so the "CA"
+    of "San Francisco, CA 94107" is never Canada; None when it does not. In capitals, or the
+    word "in" would be India."""
+    if not _COUNTRY_CODE.fullmatch(country):
+        return None
+    typed = [word.group() for word in words_of(text)]
+    places = [i for i, word in enumerate(typed) if i > max(used) and word == country]
+    return used | {places[0]} if places else None
+
+
+def _nothing_follows(request: AddressRequest, last: int, country: str) -> bool:
+    """Whether only courtesies, the order or the country saved follow the address in its
+    sentence. A sentence of one word counts as part of it: "..., ON M5H 1A1. Canada"."""
+    rest = request.text[words_of(request.text)[last].end() :]
+    sentence, *others = _ADDRESS_END.split(rest)
+    following = _lower_words(sentence)
+    if others and len(next_words := _lower_words(others[0])) == 1:
+        following += next_words
+    allowed = _COURTESIES | {str(request.order_id)}
+    if country == "US":
+        allowed |= _UNITED_STATES
+    return allowed.issuperset(following)
+
+
+def _nothing_lost(request: AddressRequest, used: set[int]) -> bool:
+    """Whether the words outside the fields hold no part of the address. Only
+    labels may stand between the parts."""
+    words = [word.group() for word in words_of(request.text)]
+    first, last = min(used), max(used)
+    for i, word in enumerate(words):
+        if i in used or word == str(request.order_id):
+            continue
+        if first < i < last:
+            if word.lower() not in _LABELS:
+                return False
+        elif _names_a_unit(words, i):
             return False
-    if end == len(typed):
-        return True
-    after = typed[end]
-    other_country = _COUNTRY_CODE.fullmatch(after) is not None and after != current_country
-    lost = after.lower() == "or" or any(c.isdigit() for c in after) or other_country
-    return end in known or not lost
+    return True
+
+
+def _names_a_unit(words: list[str], i: int) -> bool:
+    """Whether a unit the split lost stands here: "Building C", "room 4". "My new flat" names
+    none."""
+    return (
+        words[i].lower() in _UNIT_WORDS
+        and i + 1 < len(words)
+        and _UNIT_NUMBER.fullmatch(words[i + 1].lower()) is not None
+    )
 
 
 def _same_address(address: Mapping[str, str | None], current: AddressView) -> bool:
@@ -375,7 +426,7 @@ def _same_address(address: Mapping[str, str | None], current: AddressView) -> bo
 
 
 def _plain(value: str | None) -> str:
-    return "".join(_WORD.findall(value or "")).lower()
+    return "".join(_lower_words(value or ""))
 
 
 # The reply once the change is made

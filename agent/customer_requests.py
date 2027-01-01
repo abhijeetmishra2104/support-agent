@@ -758,9 +758,10 @@ _WITHIN: Final = r"(?!(?:and|so|but|back)\b)[^\s,;:]+"
 _ADDRESS_REQUESTS: Final = tuple(
     re.compile(pattern)
     for pattern in (
-        # "change the address on order 1001", "update order 1001 to 12 Elm Street"
+        # "change the address on order 1001", "update order 1001 to 12 Elm Street", "change
+        # order 1001 from 9 Oak Avenue to 12 Elm Street"
         rf"{_ASKED_TO}(?P<verb>change|update|correct)\s+(?:{_WITHIN}\s+){{0,5}}?"
-        rf"(?:{_PLACE}|{_PARCEL}(?:\s+{_WITHIN}){{0,4}}?\s+to\b)",
+        rf"(?:{_PLACE}|{_PARCEL}(?:\s+{_WITHIN}){{0,4}}?\s+(?:to|from)\b)",
         # "ship order 1001 to 12 Elm Street"
         rf"{_ASKED_TO}(?P<verb>send|ship|deliver|redirect)\s+(?:{_WITHIN}\s+){{0,3}}?{_PARCEL}"
         rf"(?:\s+{_WITHIN}){{0,8}}?\s+to\b",
