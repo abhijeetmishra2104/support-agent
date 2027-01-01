@@ -753,11 +753,24 @@ def _stretch_before(sentence: str, position: int) -> str:
 # question to the store ("Can you...") or the customer's own wish ("I'd like to..."). With any
 # other subject ("They want to change...", "My ex would like you to...") it is not theirs, and
 # "Will you ship it to...?" asks what happens.
+#
+# The "*+" keeps a long run of greetings from being read again in every other way.
+_GREETING: Final = (
+    r"(?:(?:(?:hi|hello|hey|dear)(?:\s+\w+(?=\s*(?:[,.!]|$)))?|good\s+(?:morning|afternoon|evening)|yes|ok|okay"
+    r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right)\b"
+    r"[\s,.!;\u2014\u2013]*)*+"
+)
+# A bare verb ("change", "send") or a wish without its subject counts only as the sentence's
+# first words: in "I'm worried my ex will log in and change..." it is somebody else's.
+_STARTS: Final = (
+    rf"(?:^{_GREETING}|(?:[,;\u2014\u2013]\s*|\b(?:and|so|but)\s+)"
+    r"(?=(?:please|kindly|can|could|may|(?:would|will)\s+you|i|we)\b))"
+)
 _I_WANT: Final = (
-    r"(?:i(?:'d|\s+would)?\s+(?:just\s+|really\s+|also\s+)?)?(?:would\s+)?(?:want|need|like)"
+    r"(?:(?:i|we)(?:'d|\s+would)?\s+(?:just\s+|really\s+|also\s+)?)?(?:would\s+)?(?:want|need|like)"
 )
 _ASKED_TO: Final = (
-    r"(?:^|[,;\u2014\u2013]\s*|\b(?:and|so|but)\s+)(?P<ask>(?:(?:please|just|kindly)\s+)*"
+    rf"{_STARTS}(?P<ask>(?:(?:please|just|kindly)\s+)*"
     r"(?:(?:(?:can|could|may)\s+(?:you|i|we)|(?:can|could|would|will)\s+you\s+(?:please|kindly))"
     r"\s+(?:(?:please|just|kindly|also)\s+)*(?:help\s+me\s+(?:to\s+)?)?"
     rf"|(?:{_I_WANT}|i\s+wanted)\s+(?:you\s+)?to\s+(?:please\s+)?|i(?:'m|\s+am)\s+(?:trying|hoping)\s+to\s+)?"
@@ -779,7 +792,7 @@ _ADDRESS_REQUESTS: Final = tuple(
         rf"{_ASKED_TO}(?P<verb>send|ship|deliver|redirect)\s+(?:{_WITHIN}\s+){{0,3}}?{_PARCEL}"
         rf"(?:\s+{_WITHIN}){{0,8}}?\s+to\b)",
         # "I need the address for order 1001 changed to 12 Elm Street"
-        rf"(?:^|[,;\u2014\u2013]\s*|\b(?:and|so|but)\s+)(?P<ask>(?P<verb>{_I_WANT})\s+"
+        rf"{_STARTS}(?P<ask>(?P<verb>{_I_WANT})\s+"
         rf"(?:{_WITHIN}\s+){{0,4}}?"
         rf"(?:{_PLACE}|{_PARCEL})(?:\s+{_WITHIN}){{0,6}}?\s+"
         r"(?:changed|updated|corrected|sent|shipped|delivered|redirected)\s+to\b)",
@@ -794,12 +807,6 @@ _NOT_THIS_ADDRESS: Final = re.compile(
 # What may come before the request: a greeting, or a plain statement about the customer or
 # their order ("I just moved.", "My order hasn't shipped yet."). The list is of what is
 # allowed, so a pasted or reported request is left to the model however it is introduced.
-# The "*+" keeps a long run of greetings from being read again in every other way.
-_GREETING: Final = (
-    r"(?:(?:(?:hi|hello|hey|dear)(?:\s+\w+(?=\s*(?:[,.!]|$)))?|good\s+(?:morning|afternoon|evening)|yes|ok|okay"
-    r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right)\b"
-    r"[\s,.!;\u2014\u2013]*)*+"
-)
 _OWN_STATEMENT: Final = re.compile(
     rf"{_GREETING}(?:$|i(?:'m|\s+am)\b"
     r"|i(?:'ve|\s+have)?\s+(?:(?:just|already|recently|accidentally|now)\s+)*"
