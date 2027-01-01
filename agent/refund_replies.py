@@ -71,7 +71,9 @@ _CONDITION: Final = re.compile(
 )
 # The reply still needs something, offers a choice, or sends the case to a person.
 _SOMETHING_ELSE: Final = re.compile(
-    r"\b(?:replacements?|replace|exchange|store\s+credit|instead|escalat\w*|ticket|human|manager"
+    # "A grey one instead of the navy one" tells what went wrong, and offers nothing.
+    r"\b(?:replacements?|replace|exchange|store\s+credit|instead(?!\s+of\b(?!\s+(?:\S+\s+){0,2}refund))"
+    r"|escalat\w*|ticket|human|manager"
     r"|supervisor|specialist|representative|photos?|pictures?)\b"
     r"|\breturn\s+(?:it|the|your|them)\b|\bsend\s+[^.?!]{0,30}\bback\b"
     r"|\bplease\s+(?:provide|share|specify|clarify|reply|send|tell)\b"
