@@ -61,6 +61,16 @@ RECITED_RULE = (
     "their case is being reviewed."
 )
 
+# Replies about a refund that only mention the support team.
+REFUND_SO_CONTACT = (
+    "I've submitted your refund of $10.00, so feel free to contact our support team with any "
+    "questions."
+)
+REFUND_AND_REACH_OUT = (
+    "I've sent the refund of $10.00 back to your card, and you can reach out to our support "
+    "team any time."
+)
+
 
 def reports(text: str) -> bool:
     from agent.customer_requests import reports_fraud_or_safety
@@ -105,6 +115,7 @@ def store_down() -> FakeEscalator:
         "I got an email claiming to be from your store and it looks like a scam.",
         "SOMEONE IS USING MY ACCOUNT",
         "I can't log in because someone hacked my account.",
+        "I never made that purchase.",
     ],
 )
 def test_a_fraud_report_is_recognised(text: str) -> None:
@@ -115,6 +126,8 @@ def test_a_fraud_report_is_recognised(text: str) -> None:
     "text",
     [
         "The kettle sparks when I plug it in.",
+        "The charger sparks when I plug it in.",
+        "It cut my hand.",
         "It left a scorch mark on the counter.",
         "There is a burning smell when it runs.",
         "The charger caught fire last night.",
@@ -151,6 +164,12 @@ def test_a_safety_report_is_recognised(text: str) -> None:
         "What should I do if my account is ever hacked?",
         "If you don't refund me I will call my lawyer.",
         "I'll report you for fraud.",
+        "Change order 12305 to 212 Elm Street, Sparks, NV 89431",
+        "I have never placed an order before, how long does shipping take?",
+        "I haven't placed another order.",
+        "I didn't make the last payment, can I pay now?",
+        "My daughter was very hurt that her birthday gift came late.",
+        "My son was cut from the team, refund his jersey.",
         "The agent escalates when the customer reports fraud, a safety problem or a legal threat.",
         "",
     ],
@@ -167,6 +186,12 @@ def test_a_safety_report_is_recognised(text: str) -> None:
         "hypothetical",
         "legal-threat",
         "threat-to-report-the-store",
+        "town-called-sparks",
+        "never-ordered-before",
+        "no-other-order",
+        "missed-payment",
+        "hurt-feelings",
+        "cut-from-the-team",
         "pasted-policy-line",
         "empty",
     ],
@@ -296,6 +321,23 @@ def test_no_refund_is_made_on_a_report_even_when_the_ticket_fails() -> None:
     assert h.store.writes == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I have never placed an order before, how long does shipping take?",
+        "My son was cut from the team, refund his jersey.",
+    ],
+    ids=["never-ordered-before", "cut-from-the-team"],
+)
+def test_an_ordinary_message_opens_no_ticket(text: str) -> None:
+    h = Harness(text_reply("Which order is it?"))
+
+    events = h.run(text)
+
+    assert h.escalator.requests == []
+    assert events == [ReplyEvent("Which order is it?", "answered")]
+
+
 # Only the customer's words in this turn are a report
 
 
@@ -338,6 +380,8 @@ def test_a_report_only_in_a_note_or_in_the_models_words_does_not_count() -> None
         "Your case is being reviewed by a human.",
         "Your case is now being reviewed.",
         "Thanks for waiting. Your case has been escalated. Anything else?",
+        "I've passed your case to our support team.",
+        "I've passed your case to our support team, so you can expect a reply.",
     ],
 )
 def test_a_handoff_claim_is_recognised(text: str) -> None:
@@ -365,6 +409,11 @@ def test_a_handoff_claim_is_recognised(text: str) -> None:
         "I've passed your feedback to our team.",
         "Your feedback has been passed to our team.",
         "Your previous case was escalated.",
+        REFUND_SO_CONTACT,
+        REFUND_AND_REACH_OUT,
+        "It was handed to a person at reception.",
+        "Your case was escalated and the ticket is now closed.",
+        "Your case was escalated and the ticket is now resolved.",
         "",
     ],
     ids=[
@@ -386,6 +435,11 @@ def test_a_handoff_claim_is_recognised(text: str) -> None:
         "own-feedback",
         "passive-feedback",
         "previous-case",
+        "refund-so-contact",
+        "refund-and-reach-out",
+        "parcel-at-reception",
+        "ticket-closed",
+        "ticket-resolved",
         "empty",
     ],
 )
@@ -509,8 +563,22 @@ def test_a_claim_replaced_by_a_made_refund_opens_no_ticket() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    [RECITED_RULE, "Your order has been sent.", "I will escalate this if you like."],
-    ids=["recited-rule", "order-sent", "offer"],
+    [
+        RECITED_RULE,
+        "Your order has been sent.",
+        "I will escalate this if you like.",
+        REFUND_SO_CONTACT,
+        REFUND_AND_REACH_OUT,
+        "Your case was escalated and the ticket is now closed.",
+    ],
+    ids=[
+        "recited-rule",
+        "order-sent",
+        "offer",
+        "refund-so-contact",
+        "refund-and-reach-out",
+        "ticket-closed",
+    ],
 )
 def test_a_reply_that_claims_nothing_opens_no_ticket(text: str) -> None:
     h = Harness(text_reply(text), text_reply(text))
