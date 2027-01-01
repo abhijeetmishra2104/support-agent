@@ -32,6 +32,12 @@ Six of the 17 address failures could not be won: in `ord-024` and `ord-029` the 
 
 Feature 22's exclusions stay: questions about an existing refund, conditionals, negations, prices, and two different amounts. Nothing else about feature 22 changes.
 
+**Added after the first run on the larger model.** It agreed to four allowed refunds, then asked "would you like me to proceed?" or said "I'll process this now", and never made them (`ord-011`, `ord-015`, `ord-017`, `ord-019`). In `ord-011` it then told the customer the refund was done. So:
+
+- When the customer asked for a stated amount on one order, and the turn ends in text that offers, announces, asks to confirm or claims that refund without a `create_refund` call, the loop makes it through the same path as a wrongly refused one. A reply that asks for something else is left alone.
+- A "yes" to the agent's question about that refund counts as the request, as in Part 2.
+- A reply never says a refund was made when none was made in the conversation or is on the order. If the loop cannot make it, the customer is told it has not been made.
+
 ### Part 2: make the address change the customer asked for
 
 When a turn ends in text without a `change_shipping_address` call, the loop makes the call itself if all of these hold:
@@ -96,6 +102,7 @@ The costs above are estimates, not caps: the month's $30 of credits is available
 At $0:
 
 - [ ] The three sentences in Part 1 give 2600, 10000 and 2000 cents. Every existing refund-wording test passes unchanged.
+- [ ] A refund the model offers, announces or asks to confirm is made once, if the policy allows it. No reply claims a refund that was not made.
 - [ ] "Change order 12305 to 212 Elm Street, Springfield, IL 62702, US", answered only in text, ends with that address on the order. So does a "yes" to the agent's question about it.
 - [ ] No address changes when the order has shipped, belongs to someone else or is one of two named; when a ticket is open; when the message is a question or is negated; or when an extracted field is not in the customer's words.
 - [ ] A reply with a blank start or a `<tool_call>` tag is retried once and never reaches the customer. A turn still makes at most one extra call of this kind.
