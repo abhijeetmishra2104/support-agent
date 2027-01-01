@@ -69,12 +69,23 @@ def address_args(order_id: Any = OWN_ORDERS["placed"], **overrides: Any) -> dict
     return {"order_id": order_id, **NEW_ADDRESS, **overrides}
 
 
+def typed_by_the_customer(arguments: dict[str, Any]) -> str:
+    """The customer's message that gives the address in `arguments` (feature 25: a postal
+    code is accepted only when the customer typed it)."""
+    return "Please send it to " + ", ".join(str(arguments.get(field)) for field in NEW_ADDRESS)
+
+
 def run(
-    arguments: dict[str, Any] | str, fake: FakeStore | None = None, customer_id: int = 1
+    arguments: dict[str, Any], fake: FakeStore | None = None, customer_id: int = 1
 ) -> tuple[ToolResult, FakeStore]:
     fake = fake if fake is not None else store()
-    encoded = arguments if isinstance(arguments, str) else json.dumps(arguments)
-    context = tool_context(customer_id, fake.transport, now=FAKE_NOW)
+    encoded = json.dumps(arguments)
+    context = tool_context(
+        customer_id,
+        fake.transport,
+        now=FAKE_NOW,
+        customer_texts=[typed_by_the_customer(arguments)],
+    )
     return run_tool("change_shipping_address", encoded, context), fake
 
 
