@@ -1100,6 +1100,34 @@ def words_of(text: str) -> list[re.Match[str]]:
     return list(_LETTERS.finditer(text))
 
 
+def lower_words(text: str) -> list[str]:
+    return [word.group().lower() for word in words_of(text)]
+
+
+def plain(value: str) -> str:
+    """The text's letters and digits alone, in lower case: "SW1A-1AA" is "sw1a1aa"."""
+    return "".join(lower_words(value))
+
+
+# Where a value stands in a message: its first word and the word after its last.
+Run = tuple[int, int]
+
+
+def typed_runs(value: str, words: list[str]) -> list[Run]:
+    """Every run of whole words that reads the same as the value: "Apt 12-C" stands in "apt
+    12c", but "IL" does not stand in "will"."""
+    target = plain(value)
+    runs: list[Run] = []
+    for start in range(len(words) if target else 0):
+        joined, end = "", start
+        while end < len(words) and len(joined) < len(target):
+            joined += words[end]
+            end += 1
+        if joined == target:
+            runs.append((start, end))
+    return runs
+
+
 def asks_for_address_change(text: str) -> bool:
     """Whether the message asks, now and without a condition, to change where an order
     ships. Whether it holds the new address, and for which order, is checked elsewhere
