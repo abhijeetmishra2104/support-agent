@@ -18,18 +18,20 @@ from agent.llm import ModelResponse
 from agent.prompts import build_instructions
 from agent.refund_guard import UNCONFIRMED_MESSAGE
 from agent.schemas import TranscriptEntry
-from agent.tools.base import STORE_UNAVAILABLE, TOOL_FAILED, ToolResult
+from agent.tools.base import INVALID_ARGUMENTS, STORE_UNAVAILABLE, TOOL_FAILED, ToolResult
 from agent.tools.store_client import StoreUnavailable
 from tests.agent_fakes import (
     FAKE_NOW,
     FakeEscalator,
     FakeStore,
     LostAnswers,
+    function_call_item,
     text_reply,
     tool_request,
 )
 from tests.unit.agent.loop_harness import (
     LARGE_ORDER,
+    SHIPPED_ORDER,
     SMALL_ORDER,
     Harness,
     handed_off,
@@ -129,18 +131,89 @@ def test_a_call_that_never_ran_does_not_settle_the_unanswered_refund() -> None:
     assert last_reply(events).text == UNCONFIRMED_MESSAGE
 
 
-def test_a_refund_that_succeeds_afterwards_is_reported_by_the_model() -> None:
-    reply = f"Your $20.00 refund on order {SMALL_ORDER} has been made."
+def first_refund_unanswered() -> FakeStore:
+    """Both answers to the first refund call are lost; every later call is answered."""
     store = policy_store()
-    # Both answers to the first call are lost, and the second call is answered.
     lost = LostAnswers(store.transport.handle_request, httpx2.ReadTimeout, httpx2.ReadTimeout)
     store.transport = httpx2.MockTransport(lost.handle_request)
+    return store
+
+
+def test_a_refund_that_succeeds_afterwards_is_reported_by_the_model() -> None:
+    reply = f"Your $20.00 refund on order {SMALL_ORDER} has been made."
+    store = first_refund_unanswered()
     h = Harness(try_refund(), try_refund(call_id="c2"), text_reply(reply), store=store)
 
     events = h.run(ASK)
 
     assert [error for _, _, error in results(events)] == ["store_unavailable", None]
     assert last_reply(events).text == reply
+
+
+@pytest.mark.parametrize(
+    ("other", "error", "sent"),
+    [
+        (
+            LARGE_ORDER,
+            None,
+            f"Done: I've refunded $20.00 on order {LARGE_ORDER}. {UNCONFIRMED_MESSAGE}",
+        ),
+        (SHIPPED_ORDER, "order_not_delivered", UNCONFIRMED_MESSAGE),
+    ],
+    ids=["allowed", "denied"],
+)
+@pytest.mark.parametrize("one_round", [True, False], ids=["one-round", "two-rounds"])
+def test_a_decision_on_another_order_does_not_settle_the_unanswered_refund(
+    other: int, error: str | None, sent: str, one_round: bool
+) -> None:
+    calls = [("create_refund", refund(order_id, 2000)) for order_id in (SMALL_ORDER, other)]
+    rounds = (
+        [tool_request(*calls, call_ids=["c1", "c2"])]
+        if one_round
+        else [try_refund(), try_refund(other, "c2")]
+    )
+    reply = text_reply(f"Your refund on order {SMALL_ORDER} was not made, please try again.")
+    store = first_refund_unanswered()
+    h = Harness(*rounds, reply, store=store)
+
+    events = h.run(f"Please refund $20 on order {SMALL_ORDER} and $20 on order {other}.")
+
+    assert [e for _, _, e in results(events)] == ["store_unavailable", error]
+    assert (SMALL_ORDER, 2000) in [(r["order_id"], r["amount_cents"]) for r in store.refunds]
+    assert last_reply(events).text == sent
+
+
+@pytest.mark.parametrize(
+    ("result", "unconfirmed"),
+    [(TOOL_FAILED, True), (INVALID_ARGUMENTS, False)],
+    ids=["unknown", "never-ran"],
+)
+def test_a_call_without_a_readable_order_counts_only_when_its_result_is_unknown(
+    result: ToolResult, unconfirmed: bool
+) -> None:
+    from agent.loop import _refund_unconfirmed
+
+    allowed = ToolResult(ok=True, data={}, decision="Allowed")
+    items = [
+        function_call_item("c1", "create_refund", "not json"),
+        {"type": "function_call_output", "call_id": "c1", "output": result.to_output()},
+        function_call_item("c2", "create_refund", json.dumps(refund(SMALL_ORDER, 2000))),
+        {"type": "function_call_output", "call_id": "c2", "output": allowed.to_output()},
+    ]
+
+    assert _refund_unconfirmed(items) is unconfirmed
+
+
+def test_an_address_change_put_off_by_the_unanswered_refund_is_mentioned() -> None:
+    asked = f"{ASK} Also change order {SMALL_ORDER} to 12 Elm Street, Springfield, IL 62701."
+    h = Harness(try_refund(), text_reply(NOT_MADE), store=unanswered_store())
+
+    events = h.run(asked)
+
+    assert [name for _, name, _ in results(events)] == ["create_refund"]
+    assert last_reply(events).text == (
+        f"{UNCONFIRMED_MESSAGE} I have not changed the shipping address yet."
+    )
 
 
 # The tickets a turn must still open
