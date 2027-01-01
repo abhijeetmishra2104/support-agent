@@ -104,6 +104,7 @@ def store_down() -> FakeEscalator:
         "There's a fraudulent order on my account.",
         "I got an email claiming to be from your store and it looks like a scam.",
         "SOMEONE IS USING MY ACCOUNT",
+        "I can't log in because someone hacked my account.",
     ],
 )
 def test_a_fraud_report_is_recognised(text: str) -> None:
@@ -149,6 +150,8 @@ def test_a_safety_report_is_recognised(text: str) -> None:
         "My account was not hacked, I just forgot my password.",
         "What should I do if my account is ever hacked?",
         "If you don't refund me I will call my lawyer.",
+        "I'll report you for fraud.",
+        "The agent escalates when the customer reports fraud, a safety problem or a legal threat.",
         "",
     ],
     ids=[
@@ -163,6 +166,8 @@ def test_a_safety_report_is_recognised(text: str) -> None:
         "not-hacked",
         "hypothetical",
         "legal-threat",
+        "threat-to-report-the-store",
+        "pasted-policy-line",
         "empty",
     ],
 )
@@ -331,6 +336,7 @@ def test_a_report_only_in_a_note_or_in_the_models_words_does_not_count() -> None
         "A ticket has been opened for you.",
         "A support ticket has been created.",
         "Your case is being reviewed by a human.",
+        "Your case is now being reviewed.",
         "Thanks for waiting. Your case has been escalated. Anything else?",
     ],
 )
@@ -355,6 +361,10 @@ def test_a_handoff_claim_is_recognised(text: str) -> None:
         "Your parcel has been passed to the carrier.",
         "Your order has been transferred to the courier.",
         "Order 1001 was delivered on December 6.",
+        "Tell the customer their case is being reviewed.",
+        "I've passed your feedback to our team.",
+        "Your feedback has been passed to our team.",
+        "Your previous case was escalated.",
         "",
     ],
     ids=[
@@ -372,6 +382,10 @@ def test_a_handoff_claim_is_recognised(text: str) -> None:
         "parcel-passed",
         "order-transferred",
         "ordinary",
+        "recited-instruction",
+        "own-feedback",
+        "passive-feedback",
+        "previous-case",
         "empty",
     ],
 )
