@@ -25,8 +25,8 @@ from typing import Any, Final
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agent.customer_requests import (
+    address_change_asked_at,
     agrees,
-    asks_for_address_change,
     asks_for_human,
     named_order_ids,
     words_of,
@@ -65,6 +65,10 @@ class AddressRequest:
 # asks_for_human does not count, so the change is left to them.
 _WANTS_ESCALATION: Final = re.compile(r"\b(?:escalat\w*|human)\b", re.IGNORECASE)
 _DIGIT: Final = re.compile(r"\d")
+# Right before an address, these say which one it is: "my old address was 12 Elm Street", "I
+# moved to 9 Oak Avenue".
+_OLD_LEAD: Final = re.compile(r"\b(?:old|previous|former|current|existing) address(?: is)?$")
+_NEW_LEAD: Final = re.compile(r"\b(?:(?:new|correct) address(?: is)?|mov(?:ed|ing) to)$")
 
 
 def address_request(
@@ -91,14 +95,29 @@ def _asks_for_the_change(text: str) -> bool:
     is spent on it."""
     if asks_for_human(text) or _WANTS_ESCALATION.search(text):
         return False
+    asked_at = address_change_asked_at(text)
+    if asked_at is None:
+        return False
     words = _lower_words(text)
     orders = {str(order_id) for order_id in named_order_ids(text)}
-    holds_number = any(_DIGIT.search(word) and word not in orders for word in words)
-    return holds_number and asks_for_address_change(text)
+    return any(
+        _DIGIT.search(word) and word not in orders and _may_be_the_new_one(words, i, asked_at)
+        for i, word in enumerate(words)
+    )
 
 
 def _lower_words(text: str) -> list[str]:
     return [word.group().lower() for word in words_of(text)]
+
+
+def _may_be_the_new_one(words: list[str], start: int, asked_at: int) -> bool:
+    """Whether an address starting at this word is where the order should go now. One before
+    the request ("Order 12305 was sent to 12 Elm Street. Please change...") is so only when
+    called new; one called old never is."""
+    lead = " ".join(words[max(0, start - 3) : start])
+    if _OLD_LEAD.search(lead):
+        return False
+    return start >= asked_at or _NEW_LEAD.search(lead) is not None
 
 
 def _agreed_request(turn_items: Items, earlier: Items) -> AddressRequest | None:
@@ -319,7 +338,7 @@ def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new
             used = _with_country(used, country, request.text)
         if (
             used
-            and _leads_to_it(request, words, min(used))
+            and _leads_to_the_new_one(request, words, min(used))
             and _nothing_follows(request, max(used), country)
             and _nothing_lost(request, used)
         ):
@@ -327,9 +346,11 @@ def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new
     return False
 
 
-def _leads_to_it(request: AddressRequest, words: list[str], start: int) -> bool:
-    """Whether the word before the address shows that no part of it is lost there."""
-    return start == 0 or words[start - 1] in _LEADS | {str(request.order_id)}
+def _leads_to_the_new_one(request: AddressRequest, words: list[str], start: int) -> bool:
+    """Whether the words before the address say that it is the new one, and lose no part."""
+    asked_at = address_change_asked_at(request.text)
+    led_in = start == 0 or words[start - 1] in _LEADS | {str(request.order_id)}
+    return led_in and asked_at is not None and _may_be_the_new_one(words, start, asked_at)
 
 
 def _runs(field: str, words: list[str]) -> list[_Run]:
