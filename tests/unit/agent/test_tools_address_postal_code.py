@@ -9,11 +9,13 @@ The orders below ship to Springfield, IL 62701 before any change.
 """
 
 import json
+import time
 from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
+from agent.postal_codes import typed_postal_code
 from agent.tools import run_tool
 from agent.tools.base import ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
 from tests.agent_fakes import (
@@ -253,6 +255,37 @@ def test_an_order_number_with_no_sign_of_a_postal_code_is_not_one(texts: tuple[s
     assert_incomplete(result, fake)
 
 
+def test_a_number_tied_to_the_order_is_not_a_postal_code_next_to_the_new_city() -> None:
+    arguments = address(city="Schenectady", region="NY", postal_code=str(PLACED))
+
+    result, fake = change(arguments, f"Change order {PLACED} Schenectady, 42 Elm Street")
+
+    assert_incomplete(result, fake)
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        (f"Order {PLACED}, 62704", "62704"),
+        (f"New address for order {PLACED}, 10115 Berlin, Hauptstrasse 5", "10115"),
+    ],
+)
+def test_a_postal_code_right_after_the_order_number_is_saved(text: str, code: str) -> None:
+    result, fake = change(address(city="Berlin", region="Berlin", postal_code=code), text)
+
+    assert result.ok is True
+    assert saved_codes(fake) == [code]
+
+
+@pytest.mark.parametrize("word", ["unknown", "same", "Springfield", "IL"])
+def test_a_typed_word_without_a_digit_is_not_a_postal_code(word: str) -> None:
+    result, fake = change(
+        address(postal_code=word), f"{ASK}, IL. The ZIP is unknown, or the same as before"
+    )
+
+    assert_incomplete(result, fake)
+
+
 # ZIP+4
 
 
@@ -452,3 +485,30 @@ def test_a_store_that_is_down_is_reported_before_the_postal_code() -> None:
     result = run_tool("change_shipping_address", json.dumps(address()), context)
 
     assert result == STORE_UNAVAILABLE
+
+
+# Crafted messages
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "city", "order_id"),
+    [
+        ("Springfield order " + "1," * 2000, "1", "Springfield", PLACED),
+        ("Springfield order " + "1," * 2000, "1", "Springfield", 1),
+        ("Springfield " + "1-" * 1990, "1", "Springfield", PLACED),
+        ("a " * 2000, "1", "a" * 99 + "b", PLACED),
+        ("a " * 1990 + "b 1-1", "1", "a" * 99 + "b", PLACED),
+    ],
+    ids=["order-list", "order-number", "joined", "near-miss-city", "city-at-the-end"],
+)
+def test_many_crafted_messages_are_read_quickly(
+    text: str, code: str, city: str, order_id: int
+) -> None:
+    started = time.process_time()
+
+    typed_postal_code(
+        code, [text[:4000]] * 200, order_id=order_id, city=city, region=city, with_city=True
+    )
+
+    # Well under a second each on a laptop; quadratic matching took up to nine.
+    assert time.process_time() - started < 5
