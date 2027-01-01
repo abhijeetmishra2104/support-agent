@@ -505,3 +505,17 @@ def test_a_refund_from_an_earlier_turn_is_not_confirmed_again() -> None:
     events = h.next_turn(QUESTION, text_reply(TAGGED), text_reply(TAGGED))
 
     assert last_reply(events).text == broken_message()
+
+
+@pytest.mark.parametrize("second", [TAGGED, ""], ids=["broken", "empty"])
+def test_a_refund_is_confirmed_when_an_announced_draft_is_followed_by_no_usable_reply(
+    second: str,
+) -> None:
+    h = Harness(refund_call(), text_reply("Let me check your order."), text_reply(second))
+
+    reply = last_reply(h.run(REFUND_ASK))
+
+    assert h.calls() == 3
+    assert len(h.refund_posts()) == 1
+    assert "$20.00" in reply.text
+    assert str(SMALL_ORDER) in reply.text
