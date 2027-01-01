@@ -127,18 +127,18 @@ def order_meant(
     finds any, or nothing anywhere, is None."""
     named = named_order_ids(user_text)
     if named:
-        return _only(named)
+        return only_one(named)
     this_turn = looked_up_orders(turn_items)
     if this_turn:
-        return _only(this_turn)
+        return only_one(this_turn)
     if _ORDER_WORD.search(user_text) or _called(turn_items, "list_orders"):
         return None
-    previous = _previous_turn(earlier)
-    if not asks_about_refund(_previous_message(earlier)):
+    previous = previous_turn(earlier)
+    if not asks_about_refund(previous_message(earlier)):
         return None
-    if amount is not None and not _names_amount(_replies(previous), amount):
+    if amount is not None and not _names_amount(reply_text_of(previous), amount):
         return None
-    return _only(looked_up_orders(previous))
+    return only_one(looked_up_orders(previous))
 
 
 def _refund_to_make(
@@ -148,7 +148,7 @@ def _refund_to_make(
     the order earlier in this conversation, or any money already refunded on it (perhaps in
     another conversation, or by a person). Then the customer may be talking about that
     refund, so the model answers."""
-    if _refund_tried_before(earlier, order_id):
+    if tried_before(earlier, "create_refund", order_id):
         return None
     try:
         order = context.store.get_order(order_id, owner_id=context.customer_id)
@@ -217,7 +217,7 @@ def refund_arguments(action: MakeRefund) -> str:
     )
 
 
-def _only(ids: Sequence[int]) -> int | None:
+def only_one(ids: Sequence[int]) -> int | None:
     return ids[0] if len(ids) == 1 else None
 
 
@@ -225,15 +225,16 @@ def _called(items: Sequence[Mapping[str, Any]], name: str) -> bool:
     return any(item.get("type") == "function_call" and item.get("name") == name for item in items)
 
 
-def _previous_turn(earlier: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
+def previous_turn(earlier: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
     """The items of the last earlier turn: everything after its customer message."""
     starts = [i for i, item in enumerate(earlier) if item.get("role") == "user"]
     return earlier[starts[-1] + 1 :] if starts else []
 
 
-def _refund_tried_before(earlier: Sequence[Mapping[str, Any]], order_id: int) -> bool:
+def tried_before(earlier: Sequence[Mapping[str, Any]], tool_name: str, order_id: int) -> bool:
+    """Whether a saved call of the tool was, or may have been, about the order."""
     for item in earlier:
-        if item.get("type") != "function_call" or item.get("name") != "create_refund":
+        if item.get("type") != "function_call" or item.get("name") != tool_name:
             continue
         try:
             arguments = json.loads(str(item.get("arguments")))
@@ -254,7 +255,7 @@ def _past_refund(refund: RefundView) -> PastRefund:
     )
 
 
-def _previous_message(earlier: Sequence[Mapping[str, Any]]) -> str:
+def previous_message(earlier: Sequence[Mapping[str, Any]]) -> str:
     """The customer's message that opened the previous turn, or ""."""
     for item in reversed(earlier):
         if item.get("role") == "user":
@@ -263,7 +264,7 @@ def _previous_message(earlier: Sequence[Mapping[str, Any]]) -> str:
     return ""
 
 
-def _replies(items: Sequence[Mapping[str, Any]]) -> str:
+def reply_text_of(items: Sequence[Mapping[str, Any]]) -> str:
     """The text of the assistant replies among `items`: plain ones written by our code, and
     the model's message items."""
     texts: list[str] = []
