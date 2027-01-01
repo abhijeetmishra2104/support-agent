@@ -39,9 +39,10 @@ Those checks read fixed phrases. When they made no refund and the message mentio
 an amount, one extra model call reads what was asked for, and code checks its answer against
 the customer's words before making the refund the same way (agent/refund_reader.py).
 
-When the reply about to go out says the case was escalated or handed to a person
-(claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
-message replaces the reply, so the customer is never told of a handoff that did not happen.
+When the reply about to go out says the case was escalated or handed to a person, or will
+be now (claims_handoff, promises_handoff), and no ticket is open, the loop opens one first.
+If that fails, a fixed message replaces the reply, so the customer is never told of a
+handoff that did not happen.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
@@ -97,6 +98,7 @@ from agent.announcements import (
     claims_handoff,
     holds_tool_call_tag,
     is_broken_reply,
+    promises_handoff,
     unkept_announcement,
 )
 from agent.context_fit import (
@@ -772,10 +774,10 @@ def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
 
 
 def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
-    """Send the reply; one that says a person has the case gets the ticket that makes it
-    true, or is replaced when none can be opened. Only the fixed reason "other" reaches the
-    ticket, none of the model's words. One that says a refund was made when none was is
-    replaced first, whatever else it says."""
+    """Send the reply; one that says a person has the case, or is about to get it, gets the
+    ticket that makes it true, or is replaced when none can be opened. Only the fixed reason
+    "other" reaches the ticket, none of the model's words. One that says a refund was made
+    when none was is replaced first, whatever else it says."""
     correction = claim_correction(
         user_text=end.user_text,
         reply_text=reply.text,
@@ -786,7 +788,9 @@ def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
     )
     if correction is not None:
         return _reply_with_done(end, correction)
-    if claims_handoff(reply.text):
+    # A fallback draft goes out as if no check had run, so its promise starts nothing.
+    promised = promises_handoff(reply.text) and not reply.fallback
+    if promised or claims_handoff(reply.text):
         status = _escalate_unless_open(end.context, "model_requested", reason="other")
         if status == "failed":
             return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")

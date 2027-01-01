@@ -253,6 +253,31 @@ _STRETCH_BREAK: Final = re.compile(
 )
 
 
+# "This must be escalated to a person. I will do that now."
+_WILL_DO_IT: Final = re.compile(
+    r"\bi(?:'ll|\s+will)\s+(?:do|handle|arrange)\s+(?:that|this|it|so)\b", re.IGNORECASE
+)
+_ESCALATION: Final = re.compile(r"\bescalat(?:e|ed|ing|ion)\b", re.IGNORECASE)
+
+
+def promises_handoff(text: str) -> bool:
+    """Whether the reply says, with no condition and not as a question, that the agent is
+    about to hand the case to a person: "I will escalate this now"."""
+    normalised = text.replace("\u2019", "'").replace("\u2018", "'")
+    before = ""
+    for sentence in _SENTENCE_END.split(normalised):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        if not sentence.endswith("?") and not _NOT_NOW.search(sentence):
+            if _PATTERNS["escalate"].search(sentence):
+                return True
+            if _WILL_DO_IT.search(sentence) and _ESCALATION.search(before + sentence):
+                return True
+        before = sentence
+    return False
+
+
 def claims_handoff(text: str) -> bool:
     """Whether the reply says the case was already handed to a person: escalated, passed
     on, under review, or a ticket opened. An offer, a plan ("I will escalate this"), a
