@@ -578,7 +578,7 @@ def _taken_back_within(sentence: str) -> bool:
 
 
 def _taken_back(later: Iterable[str]) -> bool:
-    return any(_TAKES_BACK.search(sentence) for sentence in later)
+    return any(_TAKES_BACK.search(_STANDS.sub(" ", sentence)) for sentence in later)
 
 
 _FAMILY: Final = (
@@ -734,7 +734,7 @@ _ABOUT_THE_REFUND: Final = re.compile(
 )
 # "My $26.00 refund never arrived"
 _IS_LATE: Final = re.compile(
-    r"(?<=\bmy\s)refund\s+(?:never|hasn't|has\s+not|still|didn't|did\s+not|is\s+late)\b"
+    r"(?<=\bmy\s)refund\s+(?:(?:on|for|from)\s+(?:my\s+)?order\s+#?\d+\s+)?(?:never|hasn't|has\s+not|still|didn't|did\s+not|is\s+late)\b"
 )
 # "Where is my $45 refund?", "Did my $45 refund go through?", "How do refunds work?"
 _ONLY_ASKS: Final = re.compile(
@@ -783,10 +783,11 @@ def _may_ask_for_refund(sentence: str) -> bool:
     )
 
 
-# "Which was $34.00", "order 1001 was $300", "it cost $34.00", "I paid $34.00": what something
-# cost. "All I wanted was $250.00" is a request.
+# "Which was $34.00", "order 1001 was $300", "it cost $34.00", "I paid $34.00", "I was charged
+# $34.00": what something cost. "All I wanted was $250.00" is a request.
 _PRICE_LEAD: Final = re.compile(
-    r"\b(?:(?:which|it|they|that)\s+(?:is|comes\s+to)|(?<!\bwanted\s)(?:was|were)|costs?|paid|price\s+(?:is|was|of)"
+    r"\b(?:(?:which|it|they|that)\s+(?:is|comes\s+to)|(?<!\bwanted\s)(?:was|were)|costs?|paid|spent"
+    r"|charged(?:\s+me)?|price\s+(?:is|was|of)"
     r"|(?:bought|ordered)\s+(?:it|them)\s+for)\s+(?:only\s+|about\s+)?$"
 )
 
