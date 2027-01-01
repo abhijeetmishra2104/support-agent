@@ -37,6 +37,7 @@ from tests.agent_fakes import (
     message_item,
     order_body,
     refund_body,
+    sent_key,
     text_reply,
     tool_request,
 )
@@ -977,6 +978,22 @@ def test_an_agreed_refund_that_needs_a_person_opens_a_ticket(reply: str) -> None
     assert last_reply(events).text == policy_handed_off()
 
 
+@pytest.mark.parametrize("code", ["refund_above_agent_limit", "agent_refund_limit_reached"])
+def test_an_agreed_refund_the_store_finds_over_a_limit_opens_a_ticket(code: str) -> None:
+    # The policy allowed it; another conversation's refund reached the store first.
+    store = recorded_store()
+    store.refund_conflict = code
+    h = chat(*answers(OFFER_MUGS), store=store)
+
+    events = h.run(ASK_MUGS)
+
+    assert [(name, error) for _, name, error in results(events)] == [("create_refund", code)]
+    assert made(h) == []
+    assert h.triggers() == ["policy_requires_escalation"]
+    assert h.escalator.requests[0].order_id == MUGS
+    assert last_reply(events).text == policy_handed_off()
+
+
 # A reply that says a refund was made
 
 
@@ -1153,8 +1170,10 @@ def test_a_refund_that_timed_out_is_reported_as_unconfirmed(reply: str) -> None:
 
     events = h.run(ASK_MUGS)
 
-    # It may have gone through, so the reply claims neither outcome, and it is not repeated.
-    assert len(h.refund_posts()) == 1
+    # It may have gone through, so the reply claims neither outcome. Both requests carry one
+    # key: the store client sent one refund twice, and the loop did not make a second.
+    first, second = (sent_key(post.body) for post in h.refund_posts())
+    assert first == second
     text = last_reply(events).text
     assert re.search(r"(?:not|n't|unable to) confirm", text), text
     assert "No refund has been made" not in text

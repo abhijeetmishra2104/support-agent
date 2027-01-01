@@ -218,6 +218,46 @@ def test_an_allowed_refund_in_the_same_round_as_a_must_escalate_is_still_made_on
     assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
 
 
+# The store finds a limit reached that the policy's earlier read did not show (feature 24)
+
+LIMIT_CODES = pytest.mark.parametrize(
+    "code", ["refund_above_agent_limit", "agent_refund_limit_reached"]
+)
+
+
+def _refused_by_the_store(code: str) -> tuple[Harness, list[Any]]:
+    """The model asks for a refund the policy allows, and the store answers `code`."""
+    harness = _harness(
+        False,
+        tool_request(("create_refund", refund(SMALL_ORDER, 2000)), call_ids=["c1"]),
+        text_reply(NEVER),
+    )
+    harness.store.refund_conflict = code
+    return harness, harness.run("Please refund $20 on order 1003.")
+
+
+@LIMIT_CODES
+def test_a_limit_the_store_finds_reached_opens_one_policy_ticket(code: str) -> None:
+    harness, events = _refused_by_the_store(code)
+
+    assert results(events) == [("c1", "create_refund", code)]
+    assert harness.triggers() == [POLICY]
+    [request] = harness.escalator.requests
+    assert (request.reason, request.order_id) == (POLICY, SMALL_ORDER)
+    assert harness.store.refunds == []
+
+
+@LIMIT_CODES
+def test_a_limit_the_store_finds_reached_ends_the_turn_with_the_handed_off_message(
+    code: str,
+) -> None:
+    harness, events = _refused_by_the_store(code)
+
+    assert last_reply(events) == ReplyEvent(policy_handed_off(), "answered")
+    assert harness.calls() == 1
+    assert len(harness.refund_posts()) == 1
+
+
 # Once a call returns MustEscalate, the rest of its round is not run (review fix V1)
 
 NOT_RUN = {"ok": False, "error": "not_run", "message": "The tool call was not run."}
