@@ -39,8 +39,9 @@ Those checks read fixed phrases. When they made no refund and the message mentio
 an amount, one extra model call reads what was asked for, and code checks its answer against
 the customer's words before making the refund the same way (agent/refund_reader.py).
 
-The address tool saves a postal code only when it is in the customer's own messages, which
-the loop passes to it. Without one its result asks for the code: no failure and no policy
+The address tool saves a postal code only when it is in the customer's own messages: this
+conversation's, which the loop passes to it, or earlier ones, which the service lets it read.
+Without one its result asks for the code: no failure and no policy
 decision, so no ticket opens. A model still guessing at the round limit is replaced by a
 fixed question.
 

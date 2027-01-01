@@ -4,7 +4,10 @@ The handler validates the new address as the store would, reads the order, asks 
 address policy, and writes only on Allowed, and only a postal code the customer gave.
 """
 
+import functools
+import logging
 import unicodedata
+from collections.abc import Sequence
 from typing import Annotated, Any
 
 from pydantic import (
@@ -35,6 +38,8 @@ from agent.tools.base import (
 )
 from agent.tools.schemas import AddressView
 from agent.tools.store_client import StoreConflict, StoreNotFound, StoreUnavailable
+
+logger = logging.getLogger(__name__)
 
 # The store refusing a change the policy allowed (the order shipped in between), in our
 # own words: the store's message is never passed on.
@@ -144,21 +149,35 @@ def change_shipping_address(arguments: dict[str, Any], context: ToolContext) -> 
 
 
 def _postal_code_given(args: AddressArgs, current: AddressView, context: ToolContext) -> bool:
-    """Whether the postal code is the customer's: typed in this conversation, or the order's
-    own when the city and region stay the same ("the house number is 14, not 12")."""
+    """Whether the postal code is the customer's: the order's own when the city and region stay
+    the same ("the house number is 14, not 12"), or typed in this conversation, or in an
+    earlier one of theirs next to the same city ("send it to my new address"). Earlier
+    messages are read last, so most changes cost no query."""
     if (
         _same_text(args.city, current.city)
         and _same_text(args.region, current.region)
         and plain(args.postal_code) == plain(current.postal_code)
     ):
         return True
-    return typed_postal_code(
+    typed = functools.partial(
+        typed_postal_code,
         args.postal_code,
-        context.customer_texts,
         order_id=args.order_id,
         city=args.city,
         region=args.region,
     )
+    return typed(context.customer_texts) or typed(_earlier_texts(context), with_city=True)
+
+
+def _earlier_texts(context: ToolContext) -> Sequence[str]:
+    """The customer's earlier messages, or none when they cannot be read: the agent then asks,
+    which is better than a failed tool."""
+    try:
+        return context.earlier_customer_texts()
+    except Exception as error:
+        # The class only: a database error may name its host.
+        logger.warning("Reading earlier messages failed (%s)", type(error).__name__)
+        return ()
 
 
 def _same_text(first: str, second: str) -> bool:

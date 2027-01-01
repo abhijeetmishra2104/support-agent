@@ -2,8 +2,9 @@
 
 Given "42 Elm Street, Springfield", a model often fills in a postal code of its own. The
 address tool (agent/tools/addresses.py) saves one only when it stands in the customer's
-words, compared as whole words without case, spaces or hyphens. A number that only names
-the order, or is part of a longer number, is not a postal code.
+words, in this conversation or an earlier one of their own, compared as whole words without
+case, spaces or hyphens. A number that only names the order, or is part of a longer number,
+is not a postal code.
 
 When in doubt the answer is no: the agent then asks, while a wrong yes ships a parcel to an
 address nobody gave.
@@ -71,15 +72,24 @@ def _read(text: str, city: str, region: str) -> _Message:
 
 
 def typed_postal_code(
-    code: str, customer_texts: Sequence[str], *, order_id: int, city: str, region: str
+    code: str,
+    customer_texts: Sequence[str],
+    *,
+    order_id: int,
+    city: str,
+    region: str,
+    with_city: bool = False,
 ) -> bool:
     """Whether one of the customer's messages (oldest first) holds `code` as a postal code.
-    `city` and `region` are those of the new address. Each message is read on its own, so no
-    code is put together from two."""
+    `city` and `region` are those of the new address; `with_city` asks for that city in the
+    same message, so an old message's code is never paired with another city. Each message is
+    read on its own, so no code is put together from two."""
     is_order_number = plain(code) == str(order_id)
     order_named = False
     for text in customer_texts:
         message = _read(text, city, region)
+        if with_city and not message.cities:
+            continue
         runs = [
             run
             for run in typed_runs(code, message.words)
