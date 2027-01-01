@@ -3,8 +3,9 @@
 The agent never touches the store's database: everything goes through the store's API.
 Failures come back as three exceptions only, so handlers decide what the model is told
 without seeing transport details: StoreNotFound (the store answered 404 for the thing
-asked about), StoreConflict (a write broke one of the store's own rules, known by its code)
-and StoreUnavailable (anything else that went wrong).
+asked about), StoreConflict (the store refused a write under one of its rules or one of the
+agent's refund limits, known by its code) and StoreUnavailable (anything else that went
+wrong).
 
 The write methods are the only way to reach the store's write routes, and each takes the
 policy's Allowed decision, so a write cannot be made without a policy check having passed.
@@ -88,9 +89,17 @@ AGENT_APPROVER: Final = "agent"
 # (an unknown route, say, because BACKEND_URL points at the wrong service) is not "not found".
 _NOT_FOUND_CODES = frozenset({"customer_not_found", "order_not_found", "ticket_not_found"})
 # The 409 codes each write route is known to answer. Any other code is treated as the store
-# being unusable rather than passed on, because we cannot say what it means.
+# being unusable rather than passed on, because we cannot say what it means. A refund's
+# idempotency_key_reused is left out on purpose: each call makes its own key, so it can only
+# mean a bug, and nobody may read it as a rule about the customer's refund.
 _REFUND_CONFLICTS = frozenset(
-    {"order_cancelled", "order_fully_refunded", "refund_exceeds_remaining"}
+    {
+        "order_cancelled",
+        "order_fully_refunded",
+        "refund_exceeds_remaining",
+        "refund_above_agent_limit",
+        "agent_refund_limit_reached",
+    }
 )
 _ADDRESS_CONFLICTS = frozenset({"order_cancelled", "address_change_after_shipping"})
 _TICKET_CONFLICTS = frozenset({"order_customer_mismatch"})
@@ -127,7 +136,7 @@ class _WrongCredentials(Exception):  # noqa: N818
 
 
 class StoreConflict(Exception):  # noqa: N818
-    """The store refused a write under one of its rules.
+    """The store refused a write under one of its rules, or a refund over the agent's limits.
 
     Carries only the store's code, from a fixed list. The store's message is dropped: it is
     text the model would read, and the handlers word the result themselves.

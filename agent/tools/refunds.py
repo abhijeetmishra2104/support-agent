@@ -3,15 +3,25 @@
 The handler validates the arguments, reads the order and the customer's past refunds, asks
 the policy, and writes only on Allowed. Denied and MustEscalate go back to the model as
 they are; the store is never asked.
+
+The store checks its own rules and the agent's limits again under its lock, because another
+conversation's refund may have been saved since our read. What it refuses then is a decision
+too: Denied for the store's rules, MustEscalate for the agent's limits.
 """
 
 import dataclasses
+from collections.abc import Mapping
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
 
-from agent.policy.decisions import Allowed, Denied, OrderNotFound
-from agent.policy.facts import PastRefund
+from agent.policy.decisions import Allowed, Denied, MustEscalate, OrderNotFound
+from agent.policy.facts import PastRefund, format_usd
+from agent.policy.limits import (
+    AGENT_REFUND_LIMIT_CENTS,
+    AGENT_REFUNDS_WINDOW_DAYS,
+    MAX_AGENT_REFUNDS_IN_WINDOW,
+)
 from agent.policy.refunds import check_refund
 from agent.tools.base import (
     INVALID_AMOUNT,
@@ -36,16 +46,39 @@ from agent.tools.store_client import (
 )
 
 # The store's reasons for refusing a refund the policy allowed (its data changed between
-# our read and the write), in our own words: the store's message is never passed on.
-_STORE_REFUSALS = {
-    "order_cancelled": "The store's records show the order is cancelled, so no refund was made.",
-    "order_fully_refunded": (
-        "The store's records show the order is already fully refunded, so no refund was made."
-    ),
-    "refund_exceeds_remaining": (
-        "The store's records show the amount is more than is left to refund on the order, "
-        "so no refund was made."
-    ),
+# our read and the write), in our own words: the store's message is never passed on. A limit
+# of the agent's is MustEscalate, as in the policy: a person may still approve the refund.
+_STORE_REFUSALS: Mapping[str, Denied | MustEscalate] = {
+    refusal.code: refusal
+    for refusal in (
+        Denied(
+            code="order_cancelled",
+            reason="The store's records show the order is cancelled, so no refund was made.",
+        ),
+        Denied(
+            code="order_fully_refunded",
+            reason="The store's records show the order is already fully refunded, so no refund "
+            "was made.",
+        ),
+        Denied(
+            code="refund_exceeds_remaining",
+            reason="The store's records show the amount is more than is left to refund on the "
+            "order, so no refund was made.",
+        ),
+        MustEscalate(
+            code="refund_above_agent_limit",
+            reason="The store's records show this refund would take the agent-approved refunds "
+            f"on the order above the {format_usd(AGENT_REFUND_LIMIT_CENTS)} the agent may "
+            "approve per order on its own, so no refund was made. It needs a human's approval.",
+        ),
+        MustEscalate(
+            code="agent_refund_limit_reached",
+            reason="The store's records show the customer already has "
+            f"{MAX_AGENT_REFUNDS_IN_WINDOW} agent-approved refunds in the last "
+            f"{AGENT_REFUNDS_WINDOW_DAYS} days, the most the agent may approve in that time, "
+            "so no refund was made. A further refund needs a human's approval.",
+        ),
+    )
 }
 
 
@@ -130,9 +163,9 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
     except StoreConflict as conflict:
         # The keys are exactly the codes the client lets through as StoreConflict (a test
         # checks this), so every conflict has its wording and none needs a fallback.
-        reason = _STORE_REFUSALS[conflict.code]
-        return decision_result(Denied(code=conflict.code, reason=reason))
+        return decision_result(_STORE_REFUSALS[conflict.code])
     except StoreUnavailable:
+        # Nobody knows whether the refund was made, even after the client's one retry.
         # Still a failure to the model, but the amount the policy allowed is kept, so the
         # handoff summary written after repeated failures can name it.
         return dataclasses.replace(STORE_UNAVAILABLE, policy_allowed_cents=args.amount_cents)
