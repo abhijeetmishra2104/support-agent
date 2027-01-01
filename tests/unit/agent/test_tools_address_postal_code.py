@@ -9,6 +9,7 @@ The orders below ship to Springfield, IL 62701 before any change.
 """
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -300,6 +301,119 @@ def test_the_orders_postal_code_is_not_kept_for_another_place(moved: dict[str, A
     result, fake = change(address(postal_code=CURRENT, **moved), "Send it to 42 Elm Street")
 
     assert_incomplete(result, fake)
+
+
+# A postal code the customer typed in an earlier conversation
+
+MOVED = f"I'm moving to 42 Elm Street, Springfield, IL {MADE_UP} next month."
+TO_MY_NEW_ADDRESS = f"Please send order {PLACED} to my new address"
+
+
+class Earlier:
+    """The reader the service binds, counting its calls."""
+
+    def __init__(self, *texts: str, error: Exception | None = None) -> None:
+        self.texts = texts
+        self.error = error
+        self.calls = 0
+
+    def __call__(self) -> Sequence[str]:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.texts
+
+
+def change_after(
+    earlier: Earlier, arguments: dict[str, Any], *customer_texts: str
+) -> tuple[ToolResult, FakeStore]:
+    fake = store()
+    context = tool_context(
+        1,
+        fake.transport,
+        now=FAKE_NOW,
+        customer_texts=customer_texts,
+        earlier_customer_texts=earlier,
+    )
+    return run_tool("change_shipping_address", json.dumps(arguments), context), fake
+
+
+def test_a_code_typed_in_an_earlier_conversation_is_saved() -> None:
+    result, fake = change_after(Earlier("Hello", MOVED, "Thanks"), address(), TO_MY_NEW_ADDRESS)
+
+    assert (result.ok, result.decision) == (True, "Allowed")
+    assert saved_codes(fake) == [MADE_UP]
+
+
+def test_a_code_nobody_typed_earlier_is_refused() -> None:
+    result, fake = change_after(
+        Earlier("I'm moving to 42 Elm Street, Springfield"), address(), TO_MY_NEW_ADDRESS
+    )
+
+    assert_incomplete(result, fake)
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [(MOVED,), ("I'm moving to Boston", f"My ZIP is {MADE_UP}")],
+    ids=["another-city", "city-in-another-message"],
+)
+def test_an_earlier_code_needs_the_new_city_in_the_same_message(earlier: tuple[str, ...]) -> None:
+    result, fake = change_after(
+        Earlier(*earlier), address(city="Boston", region="MA"), "Send it to 42 Elm Street, Boston"
+    )
+
+    assert_incomplete(result, fake)
+
+
+@pytest.mark.parametrize(
+    ("earlier", "saved"),
+    [
+        ((f"Change order {PLACED} to Schenectady",), False),
+        ((f"Does {PLACED} ship to Schenectady?",), False),
+        ((f"Change order {PLACED} to Schenectady", str(PLACED)), False),
+        ((f"I'm moving to 42 Elm Street, Schenectady, NY {PLACED}",), True),
+    ],
+    ids=["tied", "bare", "answer", "postal-code"],
+)
+def test_the_order_number_rule_holds_for_earlier_messages(
+    earlier: tuple[str, ...], saved: bool
+) -> None:
+    arguments = address(city="Schenectady", region="NY", postal_code=str(PLACED))
+
+    result, fake = change_after(Earlier(*earlier), arguments, TO_MY_NEW_ADDRESS)
+
+    assert result.ok is saved
+    assert saved_codes(fake) == ([str(PLACED)] if saved else [])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        (address(), f"{ASK}, IL {MADE_UP}"),
+        (address(postal_code=CURRENT), "The house number is 42, not 1"),
+        (address(order_id=SHIPPED), ASK),
+        (address(order_id=SOMEONE_ELSES), ASK),
+    ],
+    ids=["typed-now", "kept", "shipped", "someone-elses"],
+)
+def test_earlier_messages_are_read_only_when_they_can_decide(
+    arguments: dict[str, Any], text: str
+) -> None:
+    earlier = Earlier(MOVED)
+
+    change_after(earlier, arguments, text)
+
+    assert earlier.calls == 0
+
+
+def test_earlier_messages_that_cannot_be_read_count_as_none() -> None:
+    earlier = Earlier(error=RuntimeError("database down"))
+
+    result, fake = change_after(earlier, address(), TO_MY_NEW_ADDRESS)
+
+    assert_incomplete(result, fake)
+    assert earlier.calls == 1
 
 
 # Ownership, the shipping rule and the store come first, so their answers do not change

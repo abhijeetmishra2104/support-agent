@@ -1223,11 +1223,13 @@ def tool_context(
     escalator: FakeEscalator | None = None,
     memory: MemoryAccess | None = None,
     customer_texts: Sequence[str] = (),
+    earlier_customer_texts: Callable[[], Sequence[str]] | None = None,
 ) -> ToolContext:
     """A context for `customer_id`. Pass `now` to fix the clock the write tools read,
     `escalator` to control the conversation's escalated state (not escalated by default),
-    `memory` to give the memory tools a customer's notes (none by default), and
-    `customer_texts` for what the customer typed in the conversation (nothing by default)."""
+    `memory` to give the memory tools a customer's notes (none by default),
+    `customer_texts` for what the customer typed in the conversation (nothing by default), and
+    `earlier_customer_texts` to read what they typed in earlier ones (nothing by default)."""
     from agent.tools.base import ToolContext
 
     store = store_client(transport)
@@ -1236,6 +1238,8 @@ def tool_context(
     extra: dict[str, Any] = {} if memory is None else {"memory": memory}
     if customer_texts:
         extra["customer_texts"] = tuple(customer_texts)
+    if earlier_customer_texts is not None:
+        extra["earlier_customer_texts"] = earlier_customer_texts
     if now is None:
         return ToolContext(customer_id=customer_id, store=store, escalator=chosen, **extra)
     moment = now

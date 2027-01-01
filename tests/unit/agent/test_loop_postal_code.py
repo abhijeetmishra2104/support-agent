@@ -1,9 +1,10 @@
 """The loop tells the address tool what the customer typed (feature 25).
 
 A postal code counts only when it is in the customer's own messages of this conversation,
-this turn's or an earlier one's. The model's replies, tool results, saved notes and past
-conversations are not the customer's words. A refused code is a question to ask, not a
-failing tool and not a policy decision, so it never opens a ticket.
+this turn's or an earlier one's, or in the messages stored from an earlier conversation
+(test_tools_address_postal_code.py). The model's replies, tool results, saved notes and a
+transcript replayed to the model are not the customer's words. A refused code is a question
+to ask, not a failing tool and not a policy decision, so it never opens a ticket.
 
 The order ships to Springfield, IL 62701 before any change.
 """
@@ -185,7 +186,7 @@ def test_a_code_only_in_a_saved_note_is_refused() -> None:
     assert h.store.writes == []
 
 
-def test_a_code_only_in_a_past_conversation_is_refused() -> None:
+def test_a_code_only_in_a_replayed_transcript_is_refused() -> None:
     h = harness(change(), text_reply(QUESTION))
 
     events = h.run(ASK, context_items=[customer_item(f"My ZIP is {CODE}.")])
