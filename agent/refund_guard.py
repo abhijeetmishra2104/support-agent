@@ -20,6 +20,8 @@ or says it is done, and never calls create_refund. So the loop also makes the re
 
 A claim that a refund was made, when none was, never goes out (claim_correction).
 
+When it makes no refund, agent/refund_reader.py may still read the request with one model call.
+
 None of this touches a full refund or one above the agent's limit, which feature 17's check
 escalates. Any other reply goes out as before.
 
@@ -148,7 +150,7 @@ def refund_guard(
     if order_id is None:
         return None
     if amount is not None:
-        action = _refund_to_make(order_id, amount, earlier, context)
+        action = refund_to_make(order_id, amount, earlier, context)
         # A reply may refuse one thing and still claim the refund.
         claimed = claims_refund_now(reply_text)
         return dataclasses.replace(action, agreed=claimed) if action else None
@@ -181,7 +183,7 @@ def agreed_refund(
         # The class only: the message may name the database's host.
         logger.warning("Checking an agreed refund failed (%s)", type(error).__name__)
         return None
-    action = _refund_to_make(order_id, amount, earlier, context)
+    action = refund_to_make(order_id, amount, earlier, context)
     return dataclasses.replace(action, agreed=True) if action else None
 
 
@@ -192,9 +194,13 @@ def _amount_asked(asked: str, reply: str) -> int | None:
     amount = requested_refund_cents(asked)
     if amount is None or not refund_amount_is_a_price(asked):
         return amount
-    agreed = names_refund_of(reply, amount)
+    return amount if price_is_the_refund(asked, reply, amount) else None
+
+
+def price_is_the_refund(asked: str, reply: str, amount: int) -> bool:
+    """Whether the reply settles that the item's price the customer gave is what to refund."""
     refused = refuses_refund(reply) and amounts_in(reply) == {amount} and prices_one_thing(asked)
-    return amount if agreed or refused else None
+    return refused or names_refund_of(reply, amount)
 
 
 def _asked_before(
@@ -344,7 +350,7 @@ def order_meant(
     return only_one(looked_up_orders(previous))
 
 
-def _refund_to_make(
+def refund_to_make(
     order_id: int, amount: int, earlier: Sequence[Mapping[str, Any]], context: ToolContext
 ) -> MakeRefund | None:
     """The refund to make, or None when one may already have been made: a refund tried on

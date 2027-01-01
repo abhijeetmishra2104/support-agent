@@ -98,8 +98,14 @@ def agrees_to_refund(reply: str, amount_cents: int) -> bool:
     offers = [s for s in sentences if _OFFER.search(s)]
     if any(_CONDITION.search(_CONSENT.sub("", sentence)) for sentence in offers):
         return False
+    return offers_refund(reply)
+
+
+def offers_refund(reply: str) -> bool:
+    """Whether the reply offers, announces, asks to confirm or claims a refund, whatever else
+    it says."""
     return (
-        any("refund" in sentence for sentence in offers)
+        any("refund" in s and _OFFER.search(s) for s in _sentences(reply))
         or asks_to_confirm_refund(reply)
         or claims_refund_now(reply)
     )
@@ -141,6 +147,12 @@ def names_another_amount(reply: str, amount_cents: int) -> bool:
 def names_refund_of(reply: str, amount_cents: int) -> bool:
     """Whether the reply names the amount as the refund: "a refund of $26.00"."""
     return any(amounts_in(m.group()) == {amount_cents} for m in _REFUND_OF.finditer(reply.lower()))
+
+
+def names_another_refund(reply: str, amount_cents: int) -> bool:
+    """Whether the reply names another amount as the refund. Prices and limits do not count."""
+    text = _NOT_THE_REFUND.sub(" ", reply.lower())
+    return any(amounts_in(m.group()) != {amount_cents} for m in _REFUND_OF.finditer(text))
 
 
 _REFUND_OF: Final = re.compile(
