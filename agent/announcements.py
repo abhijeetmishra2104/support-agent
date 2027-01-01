@@ -260,7 +260,9 @@ _COMING_HANDOFF: Final = re.compile(
     rf"|\b(?:i|we)\s+(?:need\s+to|must|have\s+to)\s+{_ADVERBS}escalate\s+(?:this|it|your)\b"
     rf"|\b(?:{_CASE}|this|it)\s+will\s+(?:now\s+)?be\s+(?:now\s+)?"
     rf"(?:escalated\b|{_HANDED}\s+(?:on\s+|over\s+)?{_TO_A_PERSON})"
-    r"|\b(?:a|an|someone|our)\s+(?:[\w-]+\s+){0,2}?(?:person|human|agent|representative|manager"
+    # Not "our delivery team will contact you", nor "no one from our team will".
+    r"|\b(?<!one from )(?:a|an|someone|our)\s+"
+    r"(?:(?!(?:delivery|shipping|warehouse|courier|carrier)\b)[\w-]+\s+){0,2}?(?:person|human|agent|representative|manager"
     r"|specialist|colleague|team)\s+(?:(?:from|on|in)\s+(?:our|the)\s+(?:\w+\s+)?team\s+)?will\s+"
     r"(?:\w+\s+)?(?:contact\s+you|reach\s+out|follow\s+up|get\s+back\s+to\s+you)\b"
     r"|\bsomeone\s+(?:from\s+our\s+(?:\w+\s+)?team\s+)?will\s+(?:contact\s+you|reach\s+out"
