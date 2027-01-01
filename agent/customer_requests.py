@@ -568,20 +568,25 @@ def asks_about_refund(text: str) -> bool:
 # Words the customer's account goes by, and what an order or charge is called.
 _ACCOUNT: Final = r"(?:account|card|identity|bank\s+details|card\s+details|password)"
 _CHARGE: Final = r"(?:orders?|charges?|purchases?|payments?|transactions?)"
-# "I didn't place the order until Monday" tells when, not that someone else placed it.
-_NOT_A_DENIAL: Final = r"(?!(?:\s+#?\d+)?\s+(?:until|till|yet|twice|correctly|properly)\b)"
+# "I didn't make this payment yet" and "I didn't place this order on purpose" tell when or
+# why, not that someone else did it.
+_NOT_A_DENIAL: Final = (
+    r"(?!(?:\s+#?\d+)?\s+(?:until|till|yet|twice|correctly|properly|on\s+purpose)\b)"
+)
 _FRAUD_REPORTS: Final = tuple(
     re.compile(pattern)
     for pattern in (
-        # "I did not place this order", "I never authorised the charge". Not "I never ordered
-        # this", which is usually a wrong item, nor "an order", which may just not exist yet.
+        # "I did not place this order", "I never made that purchase", "I never placed order
+        # 1003", "I never authorised the charge". A placed or made one must be pointed at:
+        # "I have never placed an order before" and "I didn't make the last payment" deny
+        # nothing. Nor does "I never ordered this", which is usually a wrong item.
         r"\bi\s+(?:did\s+not|didn't|never|have\s+not|haven't|have\s+never)\s+"
-        r"(?:placed?|made?|make|authori[sz]ed?)\s+(?:(?:either|any)\s+of\s+)?"
-        r"(?:(?:this|that|these|those|the|any)\s+)?"
-        rf"(?:\w+\s+)?{_CHARGE}\b{_NOT_A_DENIAL}",
+        r"(?:(?:placed?|made?|make)\s+(?:(?:either|any)\s+of\s+)?"
+        rf"(?:(?:this|that|these|those)\s+(?:\w+\s+)?{_CHARGE}|orders?\s+(?:number\s+)?#?\d+)"
+        rf"|authori[sz]ed?\s+(?:\w+\s+){{0,3}}?{_CHARGE})\b{_NOT_A_DENIAL}",
         # "order 1001 for a monitor that I did not place"
-        r"\bthat\s+i\s+(?:did\s+not|didn't|never)\s+(?:placed?|authori[sz]ed?)\b"
-        r"(?!\s+(?:until|till|yet)\b)",
+        rf"\b{_CHARGE}\b.{{0,80}}?\bthat\s+i\s+(?:did\s+not|didn't|never)\s+"
+        r"(?:placed?|authori[sz]ed?)\b(?!\s+(?:until|till|yet)\b)",
         # "someone is using my account", "a stranger has taken over my account"
         r"\b(?:some(?:one|body)(?:\s+else)?|a\s+(?:stranger|hacker|scammer|thief)|hackers?)\s+"
         r"(?:(?:is|has|have|had|may|might|must|could|be|been)\s+){0,3}"
@@ -614,25 +619,48 @@ _FAMILY: Final = (
     r"(?:son|daughter|child|children|kids?|baby|toddler|wife|husband|partner|mother|mum|mom"
     r"|father|dad|brother|sister|friend)"
 )
+# "The kettle", "it", "my new charger": what sparks or smokes must be a thing, not a person
+# ("my son is smoking") or a place ("my order to Sparks", "my city is Sparks").
+_NOT_A_THING: Final = r"(?!(?:in|to|at|near|from|of|is|was)\b)"
+_THING: Final = (
+    rf"\b(?:it|(?:the|this|my|your)\s+(?!{_FAMILY}\b)"
+    rf"(?:{_NOT_A_THING}[\w-]+\s+){{0,2}}?{_NOT_A_THING}[\w-]+)"
+)
+# What hurt them, right after the injury: "by the kettle", "when it tipped". "Cut from the
+# team", "hurt that it came late" and "burned by your store" name no product.
+_CAUSE: Final = (
+    r"(?:by|on|when|while|using)\s+(?:using\s+)?(?:the|this|your|it)\b"
+    r"(?!\s+(?:store|shop|company|service|last|late|delay|reply|response|team|coach)\b)"
+)
 _SAFETY_REPORTS: Final = tuple(
     re.compile(pattern)
     for pattern in (
-        r"\bspark(?:s|ed|ing)\b(?!\s+(?:joy|(?:my\s+)?interest)\b)",
+        # "it sparked", "the charger sparks", "I saw sparks", but not the town of Sparks
+        r"\bspark(?:ed|ing)\b(?!\s+(?:(?:an?|my|our|his|her|their)\s+)?(?:\w+\s+)?"
+        r"(?:joy|interest|ideas?|debate|curiosity|conversations?|memories|argument)\b)",
+        rf"{_THING}\s+sparks\b(?!\s+(?:joy|nv|nevada|\d|(?:my\s+)?interest)\b)",
+        r"\b(?:saw|seeing|see|throws?|threw|throwing|shoots|shot|shooting|emits?|gives\s+off"
+        r"|gave\s+off|makes|made|making|with)\s+(?:\w+\s+)?sparks\b(?!\s*,)"
+        r"|\bsparks\s+(?:came|come|coming|fly|flew|flying|shot|shooting)\b",
         r"\bscorch(?:ed)?\s+marks?\b",
         r"\bburning\s+smell\b|\bsmell\s+of\s+burning\b|\bsmell(?:s|ed)?\s+(?:like\s+)?burning\b",
         r"\bcaught\s+(?:on\s+)?fire\b|\bburst\s+into\s+flames\b",
-        # The product smokes, not a person.
-        r"(?<!\bi\s)(?<!\bhe\s)(?<!\bshe\s)(?<!\bwe\s)(?<!\bthey\s)"
-        r"\b(?:started|began|is|was|were|kept)\s+smoking\b(?!\s+hot\b)",
-        r"\belectric(?:al)?\s+shocks?\b|\belectrocuted\b",
+        rf"{_THING}\s+(?:has\s+)?(?:started|began|is|was|were|keeps|kept)\s+smoking\b"
+        r"(?!\s+hot\b)",
+        r"\belectric(?:al)?\s+shocks?\b(?!\s+collars?\b)|\belectrocuted\b",
         r"\bexploded\b",
-        # "the mug burned my hand", "the blade cut my son". "It cut my budget" hurt no one.
-        r"\b(?:burn(?:ed|t)|scalded|cut|injured|hurt)\s+(?:my|his|her|our|their)\s+(?:\w+\s+)?"
-        rf"(?:{_BODY_PART}|{_FAMILY})\b",
+        # "the mug burned my hand", "the blade cut my son", "I cut my finger on the lid". Not
+        # "it cut my budget", "I cut my finger", or "the boots hurt my feet", which is the fit.
+        r"(?<!\bi\s)\b(?:burn(?:ed|t)|scalded|cut|injured)\s+(?:my|his|her|our|their)\s+"
+        rf"(?:\w+\s+)?(?:{_BODY_PART}|{_FAMILY})\b",
+        r"\bi\s+(?:burn(?:ed|t)|scalded|cut|injured|hurt)\s+my\s+"
+        rf"(?:\w+\s+)?{_BODY_PART}\s+{_CAUSE}",
         r"\b(?:burn(?:ed|t)|scalded|injured)\s+(?:me|us|myself|himself|herself)\b",
-        rf"\b{_FAMILY}\s+(?:was|were|is|got|has\s+been)\s+(?:\w+\s+)?"
-        r"(?:burn(?:ed|t)|scalded|cut|injured|hurt)\b",
-        r"\bi\s+(?:was|got)\s+(?:badly\s+)?(?:burn(?:ed|t)|scalded|injured)\b(?!\s+before\b)",
+        # "my daughter was injured by the chair", "I got burned when it tipped", "I was
+        # scalded." Hurt alone is often a feeling, so it needs a thing that did it.
+        rf"\b(?:i|{_FAMILY})\s+(?:was|were|is|got|has\s+been)\s+(?:\w+\s+)?"
+        rf"(?:(?:burn(?:ed|t)|scalded|cut|injured|hurt(?!\s+when\b))\s+{_CAUSE}"
+        r"|(?:burn(?:ed|t)|scalded)[.!]*$)",
         r"\b(?:choking|fire|safety|electrical)\s+hazards?\b",
         r"\b(?:unsafe|dangerous|hazardous)\s+(?:product|item|toy|appliance|device)s?\b",
         r"\bsafety\s+(?:issue|problem|concern)s?\b",
