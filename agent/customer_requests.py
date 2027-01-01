@@ -756,6 +756,20 @@ def may_ask_for_refund(text: str) -> bool:
     )
 
 
+def refund_sentences(text: str) -> list[str]:
+    """The message's sentences that may ask for a refund, lower-cased."""
+    return [sentence for sentence in _sentences(text) if _may_ask_for_refund(sentence)]
+
+
+def may_ask_for_refund_above(text: str, limit_cents: int = AGENT_REFUND_LIMIT_CENTS) -> bool:
+    """Whether a message that may ask for a refund names more than the limit, not only as a
+    price: "Any chance of $250.00 back?". A request taken back counts too, because "never
+    mind, $100.00 then" goes on with it."""
+    return bool(refund_sentences(text)) and any(
+        cents > limit_cents for cents in _amounts_not_prices(text)
+    )
+
+
 def _may_ask_for_refund(sentence: str) -> bool:
     if _ONLY_ASKS.match(sentence):
         return False
@@ -769,18 +783,38 @@ def _may_ask_for_refund(sentence: str) -> bool:
     )
 
 
-# "Which was $34.00", "it cost $34.00", "I paid $34.00": what something cost.
+# "Which was $34.00", "order 1001 was $300", "it cost $34.00", "I paid $34.00": what something
+# cost. "All I wanted was $250.00" is a request.
 _PRICE_LEAD: Final = re.compile(
-    r"\b(?:(?:which|it|they|that)\s+(?:is|was|were|comes\s+to)|costs?|paid|price\s+(?:is|was|of)"
+    r"\b(?:(?:which|it|they|that)\s+(?:is|comes\s+to)|(?<!\bwanted\s)(?:was|were)|costs?|paid|price\s+(?:is|was|of)"
     r"|(?:bought|ordered)\s+(?:it|them)\s+for)\s+(?:only\s+|about\s+)?$"
+)
+
+
+# "My $26.00 candle": a word right after the amount is the thing it prices, unless it is one
+# of these. An unknown word counts as a thing, so the agent's reply must then settle it.
+_PRICED_NEXT: Final = re.compile(
+    r"\s+(?!(?:refund\w*|back|full|partial|reimburs\w*|credit\w*|compensat\w*|return\w*|amount|total"
+    r"|for|on|of|to|from|in|into|at|by|with|as|if|or|and|but|so|because|since|until|before|after"
+    r"|when|while|which|that|this|it|i|i'd|i'm|you|we|is|was|would|will|could|can|should|may|might"
+    r"|seems|sounds|does|do|not|please|now|today|right|asap|immediately|instead|only|exactly|just"
+    r"|thanks|thank|usd|dollars|cash)\b)[a-z]"
 )
 
 
 def is_only_a_price(text: str, cents: int) -> bool:
     """Whether the message names the amount only as what something cost."""
+    return cents not in _amounts_not_prices(text)
+
+
+def _amounts_not_prices(text: str) -> set[int]:
     lowered = text.lower()
-    named = [m for m in _ANY_AMOUNT.finditer(lowered) if _amount_cents(m.group()) == cents]
-    return all(_PRICE_LEAD.search(lowered[max(0, m.start() - 40) : m.start()]) for m in named)
+    return {
+        _amount_cents(m.group())
+        for m in _ANY_AMOUNT.finditer(lowered)
+        if not _PRICED_NEXT.match(lowered, m.end())
+        and not _PRICE_LEAD.search(lowered[max(0, m.start() - 40) : m.start()])
+    }
 
 
 # A report of fraud, or of a product that hurt someone or could

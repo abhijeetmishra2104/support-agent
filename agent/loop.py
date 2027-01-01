@@ -111,6 +111,7 @@ from agent.customer_requests import (
     asks_for_human,
     asks_for_refund_above,
     customer_messages,
+    may_ask_for_refund_above,
     reports_fraud_or_safety,
 )
 from agent.llm import (
@@ -927,7 +928,10 @@ def _run_call(
 def _asked_over_limit(history: Sequence[dict[str, Any]], user_text: str) -> bool:
     """Whether any customer message so far, this turn's included, asked for a refund above
     the agent's limit."""
-    return any(asks_for_refund_above(text) for text in [*customer_messages(history), user_text])
+    return any(
+        asks_for_refund_above(text) or may_ask_for_refund_above(text)
+        for text in [*customer_messages(history), user_text]
+    )
 
 
 def _call_order_id(call: ToolCall) -> int | None:
