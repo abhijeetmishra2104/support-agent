@@ -270,6 +270,23 @@ def test_a_change_is_made_after_a_broken_reply() -> None:
     assert last_reply(events).text.startswith("Done: ")
 
 
+@pytest.mark.parametrize(
+    "unusable",
+    [[text_reply(TAGGED), text_reply(TAGGED)], [text_reply("")]],
+    ids=["two-broken", "empty"],
+)
+def test_a_change_is_made_when_the_model_gave_no_usable_reply(
+    unusable: list[ModelResponse],
+) -> None:
+    h = harness(*unusable, address_reply())
+
+    reply = last_reply(h.run(ASK))
+
+    assert address_of(h) == STORED_ADDRESS
+    assert reply.outcome == "answered"
+    assert reply.text.startswith(f"Done: order {ORDER} will now ship to ")
+
+
 # Nothing changes, and the model's reply goes out as before
 
 
@@ -289,6 +306,10 @@ def test_a_change_is_made_after_a_broken_reply() -> None:
         f"If it is late, change order {ORDER} to {TYPED_ADDRESS}",
         f"Next time, ship order {ORDER} to {TYPED_ADDRESS}",
         f"Please change my address to {TYPED_ADDRESS} for future orders. Order {ORDER} is fine.",
+        f"Please change the billing address on order {ORDER} to {TYPED_ADDRESS}",
+        f"{ASK}. Actually, hold off.",
+        f"{ASK}. Please escalate this.",
+        f"Please change the address on order {ORDER} to my new one",
     ],
     ids=[
         "shipped",
@@ -304,6 +325,10 @@ def test_a_change_is_made_after_a_broken_reply() -> None:
         "conditional",
         "put-off",
         "future-orders",
+        "billing-address",
+        "hold-off",
+        "please-escalate",
+        "no-number-but-the-orders",
     ],
 )
 def test_no_address_changes_and_no_split_is_asked_for(text: str) -> None:
@@ -317,6 +342,17 @@ def test_no_address_changes_and_no_split_is_asked_for(text: str) -> None:
     assert address_writes(h) == []
     assert events == [ReplyEvent(reply, "answered")]
     assert h.calls() == 1
+
+
+def test_a_message_with_no_number_asks_for_no_split() -> None:
+    reply = "What is the new address?"
+    h = harness(look_up(), text_reply(reply), address_reply())
+
+    events = h.run("Please send my order to my new address.")
+
+    assert address_writes(h) == []
+    assert last_reply(events) == ReplyEvent(reply, "answered")
+    assert h.calls() == 2
 
 
 def test_no_address_changes_while_a_ticket_is_open() -> None:
@@ -356,6 +392,19 @@ def test_a_unit_the_split_lost_changes_nothing() -> None:
     h.run(f"Change order {ORDER} to 212 Elm Street, Apt 4, Springfield, IL 62702, US")
 
     assert address_writes(h) == []
+
+
+def test_a_country_typed_in_words_is_never_replaced_by_the_orders_current_one() -> None:
+    split = address_reply(
+        line1="10 King Street", city="Toronto", region="ON", postal_code="M5H 1A1", country=None
+    )
+    h = harness(text_reply(STALL), split)
+    assert address_of(h)["country"] == "US"
+
+    h.run(f"Change order {ORDER} to 10 King Street, Toronto, ON M5H 1A1, Canada")
+
+    # Changing nothing is right, and so is saving "CA". The same street in the US is not.
+    assert [w.body for w in address_writes(h) if w.body["country"] == "US"] == []
 
 
 def test_an_address_only_in_a_saved_note_is_never_used() -> None:
