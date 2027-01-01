@@ -7,9 +7,11 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from tests.address_replies import STORED_ADDRESS, TYPED_ADDRESS, address_reply
 from tests.agent_fakes import (
     FakeStore,
     ScriptedModel,
+    order_body,
     summary_reply,
     text_reply,
     tool_request,
@@ -134,3 +136,71 @@ def test_a_claimed_handoff_is_not_sent_when_the_store_is_down(
     assert body["reply"] == TOOL_FAILURE_MESSAGE
     assert fake_store.tickets == []
     assert CLAIM not in str(_transcript(agent_client, conversation_id)["messages"])
+
+
+# Address changes
+
+PLACED_ORDER = 12305
+ASK = f"Change order {PLACED_ORDER} to {TYPED_ADDRESS}"
+STALL = f"Shall I change the address on order {PLACED_ORDER} to {TYPED_ADDRESS}?"
+
+
+def _place_an_order(store: FakeStore) -> None:
+    store.orders[PLACED_ORDER] = order_body(
+        PLACED_ORDER, 1, product="Desk lamp", total_cents=4500, status="placed"
+    )
+
+
+def _address_writes(store: FakeStore) -> list[Any]:
+    return [w for w in store.writes if w.path.endswith("/shipping-address")]
+
+
+def test_a_yes_in_the_next_message_changes_the_address_and_shows_the_call(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    _place_an_order(fake_store)
+    conversation_id = _start(agent_client)
+    # The split fails in the first turn, so the customer sees the question and answers it.
+    scripted_model.extend([text_reply(STALL), text_reply("not json")])
+    assert _turn(agent_client, conversation_id, ASK)["reply"] == STALL
+    scripted_model.extend([text_reply("Once confirmed, it ships there."), address_reply()])
+
+    body = _turn(agent_client, conversation_id, "Yes")
+
+    assert fake_store.orders[PLACED_ORDER]["shipping_address"] == STORED_ADDRESS
+    assert body["reply"].startswith(f"Done: order {PLACED_ORDER} will now ship to ")
+    assert [(c["name"], c["error"]) for c in body["tool_calls"]] == [
+        ("change_shipping_address", None)
+    ]
+    kinds = [m["kind"] for m in _transcript(agent_client, conversation_id)["messages"]]
+    assert kinds[-4:] == ["user", "tool_call", "tool_result", "assistant"]
+
+
+def test_no_address_changes_after_the_conversation_was_escalated(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    _place_an_order(fake_store)
+    conversation_id = _start(agent_client)
+    scripted_model.extend([text_reply("I can help."), summary_reply()])
+    _turn(agent_client, conversation_id, "I want to talk to a person.")
+    scripted_model.extend([text_reply(STALL), address_reply()])
+
+    body = _turn(agent_client, conversation_id, ASK)
+
+    assert _address_writes(fake_store) == []
+    assert body["reply"] == STALL
+    assert len(fake_store.tickets) == 1
+
+
+def test_another_customer_cannot_change_the_address(
+    agent_client: TestClient, scripted_model: ScriptedModel, fake_store: FakeStore
+) -> None:
+    _place_an_order(fake_store)
+    conversation_id = _start(agent_client, customer_id=2)
+    reply = "I can't find that order on your account."
+    scripted_model.extend([text_reply(reply), address_reply()])
+
+    body = _turn(agent_client, conversation_id, ASK)
+
+    assert _address_writes(fake_store) == []
+    assert body["reply"] == reply
