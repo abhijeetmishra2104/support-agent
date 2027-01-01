@@ -47,32 +47,32 @@ Both are known limits in `docs/walkthrough/03-policy-and-write-tools.md`.
 
 On real Postgres:
 
-- [ ] Two concurrent $100 agent refunds on a delivered $250 order: one succeeds, the other gets `refund_above_agent_limit`.
-- [ ] A customer with one recent agent refund and two concurrent agent refunds on different orders: one succeeds, the other gets `agent_refund_limit_reached`.
-- [ ] If the first transaction rolls back, the waiting refund succeeds.
-- [ ] Refunds for different customers do not block each other.
-- [ ] Human refunds are not blocked by the agent limits and do not count towards them.
-- [ ] The store and the policy agree on both sides of the 30-day boundary and of the $100 limit, and on a refund dated in the future.
-- [ ] An agent refund with a missing limit or a missing key is rejected, and nothing is inserted.
-- [ ] Repeating a full refund with the same key returns the original refund, not `order_fully_refunded`, and leaves one row.
-- [ ] Two simultaneous requests with the same key create one refund, and both get it back.
-- [ ] The same key with a different order, amount, reason or approver is rejected with `idempotency_key_reused`.
-- [ ] The same key at the same moment for two customers' orders: one refund, one 409, no 500.
-- [ ] A refund at the same moment as a ticket for the same customer and order, and as a fixture load, ends without a deadlock.
-- [ ] The migration upgrades a store that holds refunds, whose keys stay NULL, and downgrades cleanly.
+- [x] Two concurrent $100 agent refunds on a delivered $250 order: one succeeds, the other gets `refund_above_agent_limit`.
+- [x] A customer with one recent agent refund and two concurrent agent refunds on different orders: one succeeds, the other gets `agent_refund_limit_reached`.
+- [x] If the first transaction rolls back, the waiting refund succeeds.
+- [x] Refunds for different customers do not block each other.
+- [x] Human refunds are not blocked by the agent limits and do not count towards them.
+- [x] The store and the policy agree on both sides of the 30-day boundary and of the $100 limit, and on a refund dated in the future.
+- [x] An agent refund with a missing limit or a missing key is rejected, and nothing is inserted.
+- [x] Repeating a full refund with the same key returns the original refund, not `order_fully_refunded`, and leaves one row.
+- [x] Two simultaneous requests with the same key create one refund, and both get it back.
+- [x] The same key with a different order, amount, reason or approver is rejected with `idempotency_key_reused`.
+- [x] The same key at the same moment for two customers' orders: one refund, one 409, no 500.
+- [x] A refund at the same moment as a ticket for the same customer and order, and as a fixture load, ends without a deadlock.
+- [x] The migration upgrades a store that holds refunds, whose keys stay NULL, and downgrades cleanly.
 
 In the agent:
 
-- [ ] The limits sent are the constants of `agent/policy/limits.py`, and the backend holds no copy.
-- [ ] The refund commits but the response is lost: the retry returns success, and there is one refund.
-- [ ] The retry carries the same key; two executions of the tool carry different keys; a key in the model's arguments is ignored.
-- [ ] Two failures give the same unknown result as before; no other write is retried.
-- [ ] Each limit code from the store leads to `MustEscalate` and an opened ticket.
+- [x] The limits sent are the constants of `agent/policy/limits.py`, and the backend holds no copy.
+- [x] The refund commits but the response is lost: the retry returns success, and there is one refund.
+- [x] The retry carries the same key; two executions of the tool carry different keys; a key in the model's arguments is ignored.
+- [x] Two failures give the same unknown result as before; no other write is retried.
+- [x] Each limit code from the store leads to `MustEscalate` and an opened ticket.
 
 Everywhere:
 
-- [ ] Existing tests keep what they assert, apart from request bodies and exact-field lists that gain the new fields, and these four, which said that a refund is never sent twice: three in `test_store_client_retry.py` stop covering refunds and still cover every other write, and one in `test_refund_guard.py` expects exactly two requests with the same key. New tests pin the refund to one retry and one row.
-- [ ] Tests, lint and type checks pass, and the smoke subset shows no regression.
+- [x] Existing tests keep what they assert, apart from request bodies and exact-field lists that gain the new fields, and these four, which said that a refund is never sent twice: three in `test_store_client_retry.py` stop covering refunds and still cover every other write, and one in `test_refund_guard.py` expects exactly two requests with the same key. New tests pin the refund to one retry and one row.
+- [x] Tests, lint and type checks pass, and the smoke subset shows no regression.
 
 ## Out of scope
 

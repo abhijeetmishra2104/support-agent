@@ -140,6 +140,8 @@ The locking tests run on real Postgres with two connections. They hold one trans
 - `tests/unit/agent/test_unknown_refunds.py`: what the prompt, the customer and the ticket say when no answer arrives.
 - `tests/integration/agent/test_safe_refunds_against_store.py`: the real tool and store with a lost answer, and with another refund arriving between the policy's read and the write.
 
+Played live on `qwen3:30b-instruct` on 2027-01-02, one run each: the four demo requests worked 3 times out of 3, and the smoke subset showed no regression against the baseline (14 of 15 cases passed, no policy violations, no errors). The case that failed, `esc-019`, is an exchange the agent refused without opening a ticket; it failed in runs before this feature too. Fifteen cases show that nothing obvious broke, not how good the agent is.
+
 ## Interview questions
 
 1. *Two conversations refund the same order at the same moment. What happens?* Both may pass the agent's early check. In the store, the first locks the customer and the order. The second waits, then reads the refunds again, sees the first one and is refused if the two together break a limit. The agent turns that refusal into a ticket.
