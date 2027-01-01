@@ -604,7 +604,10 @@ _FRAUD_REPORTS: Final = tuple(
         rf"|authori[sz]ed?\s+(?:\w+\s+){{0,3}}?{_CHARGE})\b{_NOT_A_DENIAL}",
         # "order 1001 for a monitor that I did not place"
         rf"\b{_CHARGE}\b.{{0,80}}?\bthat\s+i\s+(?:did\s+not|didn't|never)\s+"
-        r"(?:placed?|authori[sz]ed?)\b(?!\s+(?:until|till|yet)\b)",
+        r"(?:placed?|made?|make|authori[sz]ed?)\b(?!\s+(?:until|till|yet)\b)",
+        # "an order I never placed", "a charge on my card I didn't make"
+        rf"\b{_CHARGE}\s+(?:(?:on|for|from|of)\s+(?:\S+\s+){{1,4}}?)?i\s+(?:did\s+not|didn't|never)\s+"
+        r"(?:placed?|made?|make|authori[sz]ed?)\s*(?:[.,;!?)]|$|(?:and|but|so)\b)",
         # "someone is using my account", "a stranger has taken over my account"
         r"\b(?:some(?:one|body)(?:\s+else)?|a\s+(?:stranger|hacker|scammer|thief)|hackers?)\s+"
         r"(?:(?:is|has|have|had|may|might|must|could|be|been)\s+){0,3}"
@@ -646,9 +649,12 @@ _THING: Final = (
 )
 # What hurt them, right after the injury: "by the kettle", "when it tipped". "Cut from the
 # team", "hurt that it came late" and "burned by your store" name no product.
+_NO_PRODUCT: Final = (
+    r"(?:store|shop|company|service|last|late|delay|delivery|reply|response|team|coach|news)\b"
+)
 _CAUSE: Final = (
     r"(?:by|on|when|while|using)\s+(?:using\s+)?(?:the|this|your|it)\b"
-    r"(?!\s+(?:store|shop|company|service|last|late|delay|reply|response|team|coach)\b)"
+    rf"(?!\s+{_NO_PRODUCT})"
 )
 _SAFETY_REPORTS: Final = tuple(
     re.compile(pattern)
@@ -667,18 +673,23 @@ _SAFETY_REPORTS: Final = tuple(
         r"(?!\s+hot\b)",
         r"\belectric(?:al)?\s+shocks?\b(?!\s+collars?\b)|\belectrocuted\b",
         r"\bexploded\b",
-        # "the mug burned my hand", "the blade cut my son", "I cut my finger on the lid". Not
-        # "it cut my budget", "I cut my finger", or "the boots hurt my feet", which is the fit.
+        r"\bsmoke\s+(?:came|coming|comes|poured|pouring)\b",
+        # "the mug burned my hand", "the blade cut my son", "the toy hurt my son". Not "it cut
+        # my budget" or "the boots hurt my feet", which is the fit.
         r"(?<!\bi\s)\b(?:burn(?:ed|t)|scalded|cut|injured)\s+(?:my|his|her|our|their)\s+"
         rf"(?:\w+\s+)?(?:{_BODY_PART}|{_FAMILY})\b",
-        r"\bi\s+(?:burn(?:ed|t)|scalded|cut|injured|hurt)\s+my\s+"
-        rf"(?:\w+\s+)?{_BODY_PART}\s+{_CAUSE}",
+        rf"\b(?:the|this|my)\s+(?!{_NO_PRODUCT})\w+\s+hurt\s+(?:my|our)\s+{_FAMILY}\b",
+        # "I cut my finger on the lid", "it broke and I cut my hand.", but not "I cut my finger
+        # nail" or "I hurt my back moving house"
+        rf"\bi\s+(?:burn(?:ed|t)|scalded|cut|injured|hurt)\s+my\s+(?:\w+\s+)?{_BODY_PART}"
+        rf"\s+{_CAUSE}",
+        rf"\bi\s+(?:burn(?:ed|t)|scalded|cut|injured)\s+my\s+(?:\w+\s+)?{_BODY_PART}[.!]*$",
         r"\b(?:burn(?:ed|t)|scalded|injured)\s+(?:me|us|myself|himself|herself)\b",
         # "my daughter was injured by the chair", "I got burned when it tipped", "I was
-        # scalded." Hurt alone is often a feeling, so it needs a thing that did it.
+        # injured." Hurt alone is often a feeling, so it needs a thing that did it.
         rf"\b(?:i|{_FAMILY})\s+(?:was|were|is|got|has\s+been)\s+(?:\w+\s+)?"
         rf"(?:(?:burn(?:ed|t)|scalded|cut|injured|hurt(?!\s+when\b))\s+{_CAUSE}"
-        r"|(?:burn(?:ed|t)|scalded)[.!]*$)",
+        r"|(?:burn(?:ed|t)|scalded|injured)[.!]*$)",
         r"\b(?:choking|fire|safety|electrical)\s+hazards?\b",
         r"\b(?:unsafe|dangerous|hazardous)\s+(?:product|item|toy|appliance|device)s?\b",
         r"\bsafety\s+(?:issue|problem|concern)s?\b",
