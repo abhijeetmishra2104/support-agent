@@ -272,11 +272,14 @@ def run_turn(
     request whole."""
     question = user_item(user_text)
     recorder.add_items([question])
-    # Read from the customer's own messages only: context items and notes are never scanned.
+    # The customer's own messages only, and all of them, whatever a request later leaves out:
+    # context items and notes are never scanned.
+    customer_texts = (*customer_messages(history), user_text)
     tool_context = dataclasses.replace(
         tool_context,
+        customer_texts=customer_texts,
         over_limit_refund_requested=tool_context.over_limit_refund_requested
-        or _asked_over_limit(history, user_text),
+        or _asked_over_limit(customer_texts),
     )
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
@@ -929,12 +932,12 @@ def _run_call(
     return run_tool(call.name, call.arguments, context)
 
 
-def _asked_over_limit(history: Sequence[dict[str, Any]], user_text: str) -> bool:
+def _asked_over_limit(customer_texts: Sequence[str]) -> bool:
     """Whether any customer message so far, this turn's included, asked for a refund above
     the agent's limit."""
     return any(
         asks_for_refund_above(text) or may_ask_for_refund_above(text)
-        for text in [*customer_messages(history), user_text]
+        for text in customer_texts
     )
 
 
