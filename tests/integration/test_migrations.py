@@ -316,3 +316,88 @@ def test_downgrading_0002_keeps_tickets_and_drops_their_notes(
         assert remaining == [1]
     finally:
         command.upgrade(alembic_config, "head")
+
+
+# Migration 0004 (feature 24): refunds.idempotency_key
+
+KEY_CONSTRAINT = "uq_refunds_idempotency_key"
+
+
+def _insert_refund(connection: Connection, refund_id: int) -> None:
+    connection.execute(
+        text(
+            "INSERT INTO refunds (id, order_id, amount_cents, reason, approved_by) "
+            "VALUES (:id, 1001, 100, 'test', 'agent')"
+        ),
+        {"id": refund_id},
+    )
+
+
+def _set_key(connection: Connection, refund_id: int, key: str) -> None:
+    connection.execute(
+        text("UPDATE refunds SET idempotency_key = :key WHERE id = :id"),
+        {"key": key, "id": refund_id},
+    )
+
+
+def test_refunds_have_a_nullable_idempotency_key_column(migrated_engine: Engine) -> None:
+    columns = {c["name"]: c for c in inspect(migrated_engine).get_columns("refunds")}
+
+    assert "idempotency_key" in columns
+    assert columns["idempotency_key"]["nullable"] is True
+    assert str(columns["idempotency_key"]["type"]) == "VARCHAR(64)"
+
+
+def test_idempotency_key_has_one_named_unique_constraint(migrated_engine: Engine) -> None:
+    constraints = inspect(migrated_engine).get_unique_constraints("refunds")
+
+    assert [(c["name"], c["column_names"]) for c in constraints] == [
+        (KEY_CONSTRAINT, ["idempotency_key"])
+    ]
+
+
+def test_database_rejects_a_second_refund_with_the_same_key(migrated_engine: Engine) -> None:
+    with pytest.raises(IntegrityError, match=KEY_CONSTRAINT), migrated_engine.begin() as connection:
+        _insert_customer_and_order(connection)
+        for refund_id in (1, 2):
+            _insert_refund(connection, refund_id)
+            _set_key(connection, refund_id, "same-key-for-both")
+
+
+def test_upgrading_to_0004_keeps_existing_refunds_with_a_null_key(
+    migrated_engine: Engine, alembic_config: Config
+) -> None:
+    try:
+        command.downgrade(alembic_config, "0003")
+        with migrated_engine.begin() as connection:
+            _insert_customer_and_order(connection)
+            _insert_refund(connection, 1)
+            _insert_refund(connection, 2)
+    finally:
+        # Later tests share this database, so the schema must be back whatever happened.
+        command.upgrade(alembic_config, "head")
+
+    with migrated_engine.connect() as connection:
+        rows = connection.execute(
+            text("SELECT id, amount_cents, idempotency_key FROM refunds ORDER BY id")
+        ).all()
+    assert [tuple(r) for r in rows] == [(1, 100, None), (2, 100, None)]
+
+
+def test_downgrading_0004_keeps_refunds_and_drops_their_keys(
+    migrated_engine: Engine, alembic_config: Config
+) -> None:
+    with migrated_engine.begin() as connection:
+        _insert_customer_and_order(connection)
+        _insert_refund(connection, 1)
+        _set_key(connection, 1, "a-key-that-is-lost")
+    try:
+        command.downgrade(alembic_config, "0003")
+        assert _current_revision(migrated_engine) == "0003"
+        assert "idempotency_key" not in _column_names(migrated_engine, "refunds")
+        assert inspect(migrated_engine).get_unique_constraints("refunds") == []
+        with migrated_engine.connect() as connection:
+            remaining = connection.execute(text("SELECT id FROM refunds")).scalars().all()
+        assert remaining == [1]
+    finally:
+        command.upgrade(alembic_config, "head")
