@@ -547,6 +547,35 @@ def _taken_back(later: Iterable[str]) -> bool:
     return any(_TAKES_BACK.search(sentence) for sentence in later)
 
 
+# The wording in _REFUND_REQUESTS that reads the amount from the item's price: "a refund for the
+# one candle, which is $26.00".
+_PRICE_FORM: Final = 5
+
+
+# "A refund for one candle, which is $26.00" can only price the candle. With "on my teapot" or
+# "of the mugs" in between, the price may be the teapot's or the whole set's.
+_PRICED_THING: Final = re.compile(
+    r"\brefund\s+for\s+(?:(?!(?:on|of|in|from|for|with|to)\b)[\w'-]+\s+){0,4}?[\w'-]+,\s+which\b"
+)
+
+
+def prices_one_thing(text: str) -> bool:
+    """Whether the price in the request can only be that of the thing to refund."""
+    return any(_PRICED_THING.search(sentence) for sentence in _sentences(text))
+
+
+def refund_amount_is_a_price(text: str) -> bool:
+    """Whether the amount asked for may be only the price of the thing bought: "a refund for
+    the missing lid on my teapot, which was $34.00" names the teapot's. The amount then
+    counts only once the agent's reply names it as the refund."""
+    return not any(
+        pattern.search(sentence)
+        for sentence in _sentences(text)
+        for index, pattern in enumerate(_REFUND_REQUESTS)
+        if index != _PRICE_FORM
+    )
+
+
 def requested_refund_cents(text: str) -> int | None:
     """The one amount the message asks to have refunded, in cents; None when it asks for no
     amount or for two different ones. The same wording, negation, put-off and price checks

@@ -136,6 +136,17 @@ def names_another_amount(reply: str, amount_cents: int) -> bool:
     return bool(amounts_in(_NOT_THE_REFUND.sub(" ", reply.lower())) - {amount_cents})
 
 
+def names_refund_of(reply: str, amount_cents: int) -> bool:
+    """Whether the reply names the amount as the refund: "a refund of $26.00"."""
+    return any(amounts_in(m.group()) == {amount_cents} for m in _REFUND_OF.finditer(reply.lower()))
+
+
+_REFUND_OF: Final = re.compile(
+    rf"\brefund\s+(?:(?:of|for|you|the)\s+){{0,2}}{_AMOUNT}"
+    rf"|{_AMOUNT}\s+(?:(?:full|partial)\s+)?refund\b"
+)
+
+
 # Saying that a refund was made
 
 

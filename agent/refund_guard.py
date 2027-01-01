@@ -46,6 +46,8 @@ from agent.customer_requests import (
     asks_for_refund_above,
     may_call_off,
     named_order_ids,
+    prices_one_thing,
+    refund_amount_is_a_price,
     reports_fraud_or_safety,
     requested_refund_cents,
     takes_back_refund,
@@ -60,6 +62,7 @@ from agent.refund_replies import (
     asks_for_something_else,
     asks_to_confirm_refund,
     names_another_amount,
+    names_refund_of,
     refund_claims,
 )
 from agent.tools.base import ToolContext, order_facts
@@ -135,7 +138,7 @@ def refund_guard(
     if asks_for_refund_above(user_text) or takes_back_refund(user_text):
         # Above the agent's limit: feature 17's check (agent/unattempted_refunds.py) owns it.
         return None
-    amount = requested_refund_cents(user_text)
+    amount = _amount_asked(user_text, reply_text)
     if amount is None and not asks_about_refund(user_text):
         return None
     order_id = order_meant(user_text, turn_items, earlier, amount=amount)
@@ -161,7 +164,7 @@ def agreed_refund(
     The amount is always the customer's."""
     if asks_for_refund_above(user_text) or wants_a_person(user_text):
         return None
-    amount = requested_refund_cents(user_text)
+    amount = _amount_asked(user_text, reply_text)
     if amount is not None and agrees_to_refund(reply_text, amount):
         order_id = order_meant(user_text, turn_items, earlier, amount=amount)
     else:
@@ -179,6 +182,18 @@ def agreed_refund(
     return dataclasses.replace(action, agreed=True) if action else None
 
 
+def _amount_asked(asked: str, reply: str) -> int | None:
+    """The amount the customer's message asks for. One that may be only the item's price
+    counts when the reply names it as the refund. A refusal seldom does, so there it is enough
+    that it names no other amount and the price can only be that of the thing to refund."""
+    amount = requested_refund_cents(asked)
+    if amount is None or not refund_amount_is_a_price(asked):
+        return amount
+    agreed = names_refund_of(reply, amount)
+    refused = refuses_refund(reply) and amounts_in(reply) == {amount} and prices_one_thing(asked)
+    return amount if agreed or refused else None
+
+
 def _asked_before(
     user_text: str,
     reply_text: str,
@@ -190,7 +205,9 @@ def _asked_before(
     the model now claims it and nothing in the message may call it off."""
     nothing = (None, None)
     asked = previous_message(earlier)
-    amount = requested_refund_cents(asked)
+    previous = previous_turn(earlier)
+    offer = last_reply(previous)
+    amount = _amount_asked(asked, offer)
     if (
         amount is None
         or asks_for_refund_above(asked)
@@ -198,8 +215,6 @@ def _asked_before(
         or reports_fraud_or_safety(asked)
     ):
         return nothing
-    previous = previous_turn(earlier)
-    offer = last_reply(previous)
     if not agrees_to_refund(offer, amount):
         return nothing
     said_yes = agrees_to_amount(user_text, amount) and asks_to_confirm_refund(offer)
