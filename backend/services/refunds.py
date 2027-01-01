@@ -6,15 +6,21 @@ many refunds per customer in a window) come with each agent refund and are check
 under the locks, because the agent's own check reads the refunds before any lock is held.
 The store keeps no copy of those numbers, and a human refund is not bound by them. Whether
 the order was delivered, and how long ago, is checked only by the agent's policy layer.
+
+A request can carry a key, and one key makes at most one refund: sending the same request
+again returns the refund it already made.
 """
 
 from datetime import UTC, datetime, time, timedelta
 
+import psycopg
 from sqlalchemy import DateTime, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.errors import Conflict
 from backend.models import Order, Refund
+from backend.models.refund import IDEMPOTENCY_KEY_CONSTRAINT
 from backend.schemas.refunds import AgentLimits, RefundCreate
 from backend.services.money import format_usd
 from backend.services.orders import lock_customer_of_order, lock_order
@@ -27,6 +33,10 @@ def create_refund(session: Session, order_id: int, data: RefundCreate) -> Refund
     # held, so it includes any refund that was waited for.
     customer_id = lock_customer_of_order(session, order_id)
     order = lock_order(session, order_id)
+    # Before any rule: a repeated full refund must return the refund, not "fully refunded".
+    original = _refund_already_made(session, order_id, data)
+    if original is not None:
+        return original
     _check_refund_allowed(order, refunded_so_far(session, order_id), data.amount_cents)
     now = store_now(session)
     if data.agent_limits is not None:
@@ -40,10 +50,59 @@ def create_refund(session: Session, order_id: int, data: RefundCreate) -> Refund
         # Not the column's default: now() is when the transaction began, before any wait
         # for a lock, so it could be the day before the one the limits were judged on.
         created_at=now,
+        idempotency_key=data.idempotency_key,
     )
-    session.add(refund)
-    session.flush()
+    _insert(session, refund)
     return refund
+
+
+def _refund_already_made(session: Session, order_id: int, data: RefundCreate) -> Refund | None:
+    """The refund this same request made earlier, or None when its key is new or absent."""
+    if data.idempotency_key is None:
+        return None
+    query = select(Refund).where(Refund.idempotency_key == data.idempotency_key)
+    refund = session.scalars(query).one_or_none()
+    if refund is None:
+        return None
+    made = (refund.order_id, refund.amount_cents, refund.reason, refund.approved_by)
+    if made != (order_id, data.amount_cents, data.reason, data.approved_by):
+        raise _key_reused()
+    return refund
+
+
+def _insert(session: Session, refund: Refund) -> None:
+    """Insert the refund, refusing it if its key was taken since the lookup.
+
+    Requests for one order take turns, so only a request for another order can take the key
+    in between. The savepoint undoes the failed insert alone: the transaction stays the
+    caller's to end.
+    """
+    try:
+        with session.begin_nested():
+            session.add(refund)
+    except IntegrityError as error:
+        if _is_reused_key(error):
+            raise _key_reused() from None
+        raise
+
+
+def _is_reused_key(error: IntegrityError) -> bool:
+    # Any other broken constraint is a bug in the store and must not pass for this refusal.
+    original = error.orig
+    return (
+        isinstance(original, psycopg.errors.UniqueViolation)
+        and original.diag.constraint_name == IDEMPOTENCY_KEY_CONSTRAINT
+    )
+
+
+def _key_reused() -> Conflict:
+    # Names neither the key nor the other refund, which can be another customer's.
+    return Conflict(
+        "idempotency_key_reused",
+        "This idempotency key was already used for a different refund request, so no refund "
+        "was made. A key may only be sent again with exactly the same order, amount, reason "
+        "and approver; a new refund needs a new key.",
+    )
 
 
 def store_now(session: Session) -> datetime:
