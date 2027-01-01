@@ -25,6 +25,11 @@ Each handoff the loop opens replies with its trigger's fixed message (handoff_me
 policy handoff says the request needs a person, a customer's request says they have been
 passed to one, and a failure says the agent could not finish. None holds customer text.
 
+When the turn ends in text without a change_shipping_address call although the customer
+asked for that change, or said yes to the agent's question about it, the loop makes the call
+itself (agent/address_guard.py). One extra model call splits the address into fields, code
+checks them against the customer's words, and the call goes through run_tool like any other.
+
 When the reply about to go out says the case was escalated or handed to a person
 (claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
 message replaces the reply, so the customer is never told of a handoff that did not happen.
@@ -60,6 +65,7 @@ built from the recalled notes; any other context item is never left out.
 """
 
 import dataclasses
+import functools
 import json
 import logging
 import time
@@ -70,6 +76,13 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
+from agent.address_guard import (
+    address_done_text,
+    address_request,
+    changeable_address,
+    checked_arguments,
+    extraction_request,
+)
 from agent.announcements import (
     claims_handoff,
     holds_tool_call_tag,
@@ -290,7 +303,9 @@ def run_turn(
                 extra_used = True
                 withheld = _HeldBack(reason, response)
                 continue
-            end = _TurnEnd(user_text, history, current, called, tool_context, recorder)
+            # One plain request outside the conversation, so there is nothing to fit.
+            ask = functools.partial(_ask_once, model, recorder, sleep, clock)
+            end = _TurnEnd(user_text, history, current, called, tool_context, recorder, ask)
             yield from _final_events(end, _reply_to_send(response, held_back))
             return
 
@@ -377,7 +392,8 @@ class _Reply:
 
 @dataclass(frozen=True)
 class _TurnEnd:
-    """What the checks on a turn that ended in text read, and where they save."""
+    """What the checks on a turn that ended in text read, where they save, and how they ask
+    the model (raises ModelUnavailable)."""
 
     user_text: str
     earlier: Sequence[dict[str, Any]]
@@ -386,6 +402,7 @@ class _TurnEnd:
     called: set[str]
     context: ToolContext
     recorder: TurnRecorder
+    ask: Callable[[ModelRequest], ModelResponse]
 
 
 @dataclass(frozen=True)
@@ -540,9 +557,24 @@ def _complete_turn(
             request = smaller
 
 
+def _ask_once(
+    model: ModelClient,
+    recorder: TurnRecorder,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    request: ModelRequest,
+) -> ModelResponse:
+    """A model call besides the turn's own, with the same retries and recorded the same way,
+    so its tokens count toward the turn's cost."""
+    return complete_with_retries(
+        model, request, recorder.add_model_call, sleep, clock, purpose="turn"
+    )
+
+
 def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
     """The turn's last events when the model answered in text: a ticket for what only a
-    person may handle, else the refund the customer asked for, else the reply. Checked on
+    person may handle, else the refund or the address change the customer asked for, else the
+    reply. Checked on
     the final reply only, after any held-back one, so the ticket shows everything the turn
     did. If a ticket is already open or opening one fails, the model's own reply goes out,
     unless it claims a handoff that did not happen."""
@@ -553,7 +585,7 @@ def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
             return
     # A case for a person gets nothing made or offered by code, even when opening its ticket
     # failed: the person decides.
-    replacement = None if due else (yield from _finish_refund(end, reply.text))
+    replacement = None if due else (yield from _finish_request(end, reply.text))
     yield replacement if replacement is not None else _send_honestly(end, reply)
 
 
@@ -576,10 +608,14 @@ def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
     return due
 
 
-def _finish_refund(end: _TurnEnd, reply_text: str) -> Generator[TurnEvent, None, ReplyEvent | None]:
-    """What the refund guard (agent/refund_guard.py) does about a reply that turns a refund
-    down: a refund the customer asked for is made through create_refund, and a refusal the
-    policy would not make is corrected. None when the reply should go out as it is."""
+def _finish_request(
+    end: _TurnEnd, reply_text: str
+) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """Finish what the customer asked for and the model only talked about, and return the
+    reply that replaces the model's; None when that one should go out. The refund guard
+    (agent/refund_guard.py) goes first: a refund is made, or a refusal the policy would not
+    make is corrected. When it acts, an address change waits for the next turn, so a turn
+    never makes two changes its one reply does not both confirm."""
     action = refund_guard(
         user_text=end.user_text,
         reply_text=reply_text,
@@ -591,38 +627,63 @@ def _finish_refund(end: _TurnEnd, reply_text: str) -> Generator[TurnEvent, None,
     if isinstance(action, CorrectRefusal):
         return _canned_reply(end.recorder, correction_text(action), "answered")
     if isinstance(action, MakeRefund):
-        return (yield from _make_refund(end.recorder, end.context, action))
-    return None
+        return (yield from _make_refund(end, action))
+    return (yield from _change_address(end))
 
 
 def _make_refund(
-    recorder: TurnRecorder, context: ToolContext, action: MakeRefund
+    end: _TurnEnd, action: MakeRefund
 ) -> Generator[TurnEvent, None, ReplyEvent | None]:
-    """Call create_refund for the refund the customer asked for, saved and shown like the
-    model's own call, and return the reply that replaces the model's; None when the model's
-    reply should go out as before (the call failed, or a person already has the case)."""
-    call_id = f"refund_guard_{uuid.uuid4().hex}"
-    arguments = refund_arguments(action)
-    call = function_call_item(call_id, "create_refund", arguments)
-    yield ToolCallEvent(call_id, "create_refund", arguments)
-    result = run_tool(
-        "create_refund", arguments, dataclasses.replace(context, pending=(call.item,))
-    )
-    recorder.add_items([call, tool_output_item(call_id, result.to_output())])
-    yield ToolResultEvent(call_id, "create_refund", result.ok, result.error)
+    """Call create_refund for the refund the customer asked for and return the reply that
+    replaces the model's; None when the model's reply should go out as before (the call
+    failed, or a person already has the case)."""
+    result = yield from _own_call(end, "create_refund", refund_arguments(action))
     if result.decision == "Allowed":
-        return _canned_reply(
-            recorder, refund_done_text(action.order_id, action.amount_cents), "answered"
-        )
+        text = refund_done_text(action.order_id, action.amount_cents)
+        return _canned_reply(end.recorder, text, "answered")
     if result.decision == "MustEscalate":
-        status = _escalate_unless_open(context, "policy_requires_escalation", action.order_id)
+        trigger: EscalationTrigger = "policy_requires_escalation"
+        status = _escalate_unless_open(end.context, trigger, action.order_id)
         if status == "escalated":
-            return _canned_reply(
-                recorder, handoff_message("policy_requires_escalation"), "answered"
-            )
+            return _canned_reply(end.recorder, handoff_message(trigger), "answered")
         if status == "failed":
-            return _canned_reply(recorder, TOOL_FAILURE_MESSAGE, "answered")
+            return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
     return None
+
+
+def _change_address(end: _TurnEnd) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """Call change_shipping_address for the change the customer asked for and return the
+    reply that confirms it; None when nothing was changed."""
+    request = address_request(
+        user_text=end.user_text, turn_items=end.current, earlier=end.earlier, called=end.called
+    )
+    current = changeable_address(request.order_id, end.context) if request else None
+    if request is None or current is None:
+        return None
+    try:
+        answer = end.ask(extraction_request(request.text))
+    except ModelUnavailable:
+        # The model's reply is already there, so this is no reason for a handoff.
+        return None
+    arguments = checked_arguments(answer.text, request, current)
+    if arguments is None:
+        return None
+    result = yield from _own_call(end, "change_shipping_address", arguments)
+    if result.decision != "Allowed":
+        return None
+    text = address_done_text(request.order_id, result.data["shipping_address"])
+    return _canned_reply(end.recorder, text, "answered")
+
+
+def _own_call(end: _TurnEnd, name: str, arguments: str) -> Generator[TurnEvent, None, ToolResult]:
+    """Run a tool call the loop makes itself, saved and shown like the model's own."""
+    call_id = f"loop_{uuid.uuid4().hex}"
+    call = function_call_item(call_id, name, arguments)
+    yield ToolCallEvent(call_id, name, arguments)
+    result = run_tool(name, arguments, dataclasses.replace(end.context, pending=(call.item,)))
+    end.recorder.add_items([call, tool_output_item(call_id, result.to_output())])
+    yield ToolResultEvent(call_id, name, result.ok, result.error)
+    return result
 
 
 def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
