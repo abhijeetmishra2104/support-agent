@@ -62,6 +62,7 @@ from agent.tools.base import (
     OrderId,
     SafeText,
 )
+from agent.tools.refunds import CREATE_REFUND, outcome_unknown
 from agent.tools.store_client import (
     StoreClient,
     StoreConflict,
@@ -361,6 +362,11 @@ _CODE = re.compile(r"[a-z_]{1,60}")
 _TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 # Tools whose successful result is the order itself, so its `id` is the order id.
 _ORDER_RESULTS = frozenset({"get_order", "change_shipping_address"})
+# In place of "not done": a person who reads that would make the refund a second time.
+_OUTCOME_UNKNOWN = (
+    "outcome unknown: {code}. It may have gone through: check the order's refunds before "
+    "making another."
+)
 
 
 @dataclass(frozen=True)
@@ -455,9 +461,10 @@ def _attempt(label: str, step: ToolStep) -> Attempt:
             decision_reason=None,
         )
     code = _error(payload)
+    unknown = step.tool_name == CREATE_REFUND.name and outcome_unknown(payload)
     return Attempt(
         action=label,
-        result=f"not done: {code}",
+        result=_OUTCOME_UNKNOWN.format(code=code) if unknown else f"not done: {code}",
         decision=decision,
         decision_reason=code if decision is not None else None,
     )

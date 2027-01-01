@@ -27,7 +27,9 @@ from agent.tools.base import (
     INVALID_AMOUNT,
     INVALID_ARGUMENTS,
     ORDER_NOT_FOUND,
+    POLICY_ALLOWED_KEY,
     STORE_UNAVAILABLE,
+    TOOL_FAILED,
     OrderId,
     SafeText,
     Tool,
@@ -170,6 +172,13 @@ def _write(args: RefundArgs, allowed: Allowed, context: ToolContext) -> ToolResu
         # handoff summary written after repeated failures can name it.
         return dataclasses.replace(STORE_UNAVAILABLE, policy_allowed_cents=args.amount_cents)
     return ToolResult(ok=True, data=compact_refund(refund), decision="Allowed")
+
+
+def outcome_unknown(payload: Mapping[str, Any]) -> bool:
+    """Whether a create_refund result, as saved, leaves open if the refund was made: the
+    store never answered the write, or the tool broke at an unknown point. A failed read
+    carries no allowed amount, so there it is certain that nothing was sent."""
+    return POLICY_ALLOWED_KEY in payload or payload.get("error") == TOOL_FAILED.error
 
 
 CREATE_REFUND = Tool(
