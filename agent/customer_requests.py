@@ -526,6 +526,9 @@ _WONDERING: Final = re.compile(
 )
 
 
+_REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse)")
+_REFUND_MENTION: Final = re.compile(rf"{_REFUND_WORD.pattern}|{_AMOUNT}\s+back\b")
+
 # "Actually, never mind", "I'd rather have a replacement", "Wait, let me check the mug first":
 # what a sentence after the request says when it takes the request back. "Please don't send a
 # new mug" takes nothing back, so "don't" counts only alone or about the refund.
@@ -539,15 +542,61 @@ _TAKES_BACK: Final = re.compile(
 )
 
 
+# Parts of one sentence: "a refund, actually never mind", "a refund but never mind".
+_NEXT_PART: Final = re.compile(
+    rf"{_CLAUSE_BREAK.pattern}|\s-+\s|[()]|\.{{2,}}|\bbut\b|\b(?=(?:actually|no)\b)"
+)
+# Words of _TAKES_BACK that leave the request standing when they share its sentence: "instead of
+# a replacement", "I'd rather not wait", "I'd prefer a refund", "I'll keep the notebook".
+_STANDS: Final = re.compile(
+    r"\binstead\s+of\b(?!\s+(?:\S+\s+){0,2}refund)|\brather\s+not\b"
+    rf"|\b(?:rather|prefer)\b(?=\s+(?:\S+\s+){{0,4}}?(?:{_REFUND_WORD.pattern}|\$))"
+    r"|\bkeep\b(?!\s+(?:it|them|this|that)\b)"
+)
+# Right after the refund these still ask for it: "a $26.00 refund instead, please".
+_STILL_WANTED: Final = re.compile(r"\binstead\b(?!\s+of\b)|\bwould\s+be\s+better\b")
+
+
 def takes_back_refund(text: str) -> bool:
-    """Whether a sentence after the last one that asks for a refund takes the request back."""
+    """Whether the words after a request for a refund take it back, in its own sentence or in
+    a later one."""
     sentences = _sentences(text)
     asked = [i for i, sentence in enumerate(sentences) if asks_about_refund(sentence)]
-    return bool(asked) and _taken_back(sentences[asked[-1] + 1 :])
+    return bool(asked) and (
+        any(_taken_back_within(sentences[i]) for i in asked)
+        or _taken_back(sentences[asked[-1] + 1 :])
+    )
+
+
+def _taken_back_within(sentence: str) -> bool:
+    """Whether the sentence that mentions a refund goes on to take the request back."""
+    mention = _REFUND_MENTION.search(sentence)
+    if mention is None:
+        return False
+    own, *parts = _NEXT_PART.split(_STANDS.sub(" ", sentence[mention.end() :]))
+    return _taken_back(part.strip() for part in [_STILL_WANTED.sub(" ", own), *parts])
 
 
 def _taken_back(later: Iterable[str]) -> bool:
     return any(_TAKES_BACK.search(sentence) for sentence in later)
+
+
+_FAMILY: Final = (
+    r"(?:son|daughter|child|children|kids?|baby|toddler|wife|husband|partner|mother|mum|mom"
+    r"|father|dad|brother|sister|friend)"
+)
+# "Someone sent me this: ...", "I got this email.", "My ex asked you for $25.00 back"
+_OTHERS_WORDS: Final = re.compile(
+    rf"\b(?:some(?:one|body)|he|she|my\s+(?:ex|{_FAMILY}))\s+(?:has\s+|just\s+)?"
+    r"(?:sent|forwarded|wrote|writes|asked|asks|wanted|wants|told|says|said)\b"
+    r"|\b(?:got|received|forwarding)\s+(?:this|an?|the)\s+(?:e-?mail|message|text|letter|note)\b"
+)
+
+
+def reports_others_words(text: str) -> bool:
+    """Whether the message passes on what somebody else wrote or wants, so a request in it may
+    not be the customer's own."""
+    return any(_OTHERS_WORDS.search(sentence) for sentence in _sentences(text))
 
 
 # The wording in _REFUND_REQUESTS that reads the amount from the item's price: "a refund for the
@@ -585,7 +634,8 @@ def requested_refund_cents(text: str) -> int | None:
     as a request above the limit, so "refund the $45", "a $45 refund" and "$45 back" count,
     and "I don't want the $45 refunded" or "my $45 order's shipping fee" do not. A message
     with two different amounts anywhere ("refund $45 and $20") asks for none: the loop acts
-    on this amount, so any doubt is no amount. Nor does one that then takes it back."""
+    on this amount, so any doubt is no amount. Nor does one that then takes it back, or that
+    passes on somebody else's words."""
     if len(amounts_in(text)) != 1:
         return None
     amounts: set[int] = set()
@@ -625,6 +675,8 @@ def requested_refund_cents(text: str) -> int | None:
                 last_request = i
     if len(amounts) != 1 or _taken_back(sentences[last_request + 1 :]):
         return None
+    if _taken_back_within(sentences[last_request]) or reports_others_words(text):
+        return None
     return next(iter(amounts))
 
 
@@ -633,9 +685,6 @@ def _asks_for_news(sentence: str, position: int) -> bool:
     clause = _clause_before(sentence, position)
     news = [m.end() for m in _NEWS.finditer(clause)]
     return bool(news) and _ASKS_TO_GET.search(clause, news[-1]) is None
-
-
-_REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse)")
 
 
 def asks_about_refund(text: str) -> bool:
@@ -672,7 +721,6 @@ def asks_how_refunds_work(text: str) -> bool:
 # Whether the message may ask for a refund in words the lists above miss, so that a model
 # call to read it is worth making (agent/refund_reader.py)
 
-_REFUND_MENTION: Final = re.compile(rf"{_REFUND_WORD.pattern}|{_AMOUNT}\s+back\b")
 # "About my $20.00 refund", "to understand the $25.00 refund": read just before the mention.
 _PLAIN_AMOUNT: Final = _AMOUNT.replace("?P<amount>", "?:")
 _ABOUT_THE_REFUND: Final = re.compile(
@@ -692,7 +740,12 @@ def may_ask_for_refund(text: str) -> bool:
     only ask about, or take back."""
     sentences = _sentences(text)
     asked = [i for i, sentence in enumerate(sentences) if _may_ask_for_refund(sentence)]
-    return bool(asked and amounts_in(text)) and not _taken_back(sentences[asked[-1] + 1 :])
+    if not asked or not amounts_in(text):
+        return False
+    return not (
+        any(_taken_back_within(sentences[i]) for i in asked)
+        or _taken_back(sentences[asked[-1] + 1 :])
+    )
 
 
 def _may_ask_for_refund(sentence: str) -> bool:
@@ -774,10 +827,6 @@ _FRAUD_WORD: Final = re.compile(r"\b(?:scam\w*|phish\w*|fraud\w*|fake|suspicious
 _BODY_PART: Final = (
     r"(?:hands?|fingers?|thumb|arms?|wrist|legs?|knee|foot|feet|toes?|face|eyes?|skin|head|neck"
     r"|back|mouth|lips?|tongue)"
-)
-_FAMILY: Final = (
-    r"(?:son|daughter|child|children|kids?|baby|toddler|wife|husband|partner|mother|mum|mom"
-    r"|father|dad|brother|sister|friend)"
 )
 # "The kettle", "it", "my new charger": what sparks or smokes must be a thing, not a person
 # ("my son is smoking") or a place ("my order to Sparks", "my city is Sparks").

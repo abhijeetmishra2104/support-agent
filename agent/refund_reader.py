@@ -25,6 +25,7 @@ from agent.customer_requests import (
     may_ask_for_refund,
     named_order_ids,
     reports_fraud_or_safety,
+    reports_others_words,
     wants_a_person,
 )
 from agent.llm import ModelRequest, user_item
@@ -60,6 +61,7 @@ def refundable_orders(
         asks_for_refund_above(user_text)
         or wants_a_person(user_text)
         or reports_fraud_or_safety(user_text)
+        or reports_others_words(user_text)
     ):
         return []
     orders = named_order_ids(user_text)
