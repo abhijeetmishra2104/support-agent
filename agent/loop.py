@@ -32,7 +32,8 @@ checks them against the customer's words, and the call goes through run_tool lik
 
 When the model agreed to the refund the customer asked for, or said it was made, without
 calling create_refund, the loop makes it the same way (agent/refund_guard.py). If the turn
-already looked the order up, it does so in place of the extra call described below.
+already looked the order up, it does so in place of the extra call described below. A reply
+that says a refund was made when none was is replaced by a fixed message.
 
 When the reply about to go out says the case was escalated or handed to a person
 (claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
@@ -130,6 +131,7 @@ from agent.refund_guard import (
     CorrectRefusal,
     MakeRefund,
     agreed_refund,
+    claim_correction,
     correction_text,
     not_made_text,
     refund_arguments,
@@ -737,7 +739,17 @@ def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
 def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
     """Send the reply; one that says a person has the case gets the ticket that makes it
     true, or is replaced when none can be opened. Only the fixed reason "other" reaches the
-    ticket, none of the model's words."""
+    ticket, none of the model's words. One that says a refund was made when none was is
+    replaced first, whatever else it says."""
+    correction = claim_correction(
+        user_text=end.user_text,
+        reply_text=reply.text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        context=end.context,
+    )
+    if correction is not None:
+        return _reply_with_done(end, correction)
     if claims_handoff(reply.text):
         status = _escalate_unless_open(end.context, "model_requested", reason="other")
         if status == "failed":

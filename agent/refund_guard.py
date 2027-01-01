@@ -18,6 +18,8 @@ or says it is done, and never calls create_refund. So the loop also makes the re
 - The message says yes to the agent's question about the refund asked for just before, or
   the reply claims that refund (MakeRefund with `agreed`).
 
+A claim that a refund was made, when none was, never goes out (claim_correction).
+
 None of this touches a full refund or one above the agent's limit, which feature 17's check
 escalates. Any other reply goes out as before.
 
@@ -97,6 +99,10 @@ _REFUSAL: Final = re.compile(
     r"|not qualify|doesn't qualify|does not qualify|(?:has|have) (?:expired|passed)"
     r"|exceeds?|outside)\b"
 )
+# In a saved tool result, which our own code wrote as JSON.
+_MONEY_REFUNDED: Final = re.compile(r'"refunded_cents":\s*[1-9]')
+# A create_refund that failed like this may have reached the store before it did.
+_UNKNOWN_OUTCOME: Final = ("store_unavailable", "tool_failed")
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s+|\n+")
 # Any mention of an order without its number ("my other order", "the order"), after which
 # the previous turn's order is no longer certainly the one meant.
@@ -205,6 +211,67 @@ def _asked_before(
     order_id = only_one(named_order_ids(asked) or looked_up_orders([*previous, *turn_items]))
     others = {*named_order_ids(offer), *named_order_ids(user_text)} - {order_id}
     return nothing if others else (amount, order_id)
+
+
+def claim_correction(
+    *,
+    user_text: str,
+    reply_text: str,
+    turn_items: Sequence[Mapping[str, Any]],
+    earlier: Sequence[Mapping[str, Any]],
+    context: ToolContext,
+) -> str | None:
+    """The fixed reply in place of one that says a refund was made when none was, or None
+    when the reply may go out. It may when a refund was made in this conversation, a tool
+    result shows one, or the store has one on an order the claim is about."""
+    claims = refund_claims(reply_text)
+    if not claims:
+        return None
+    items = [*earlier, *turn_items]
+    shown, unknown = _refund_evidence(items)
+    about = named_order_ids(f"{user_text} {reply_text}") or looked_up_orders(items)
+    try:
+        if all(only_approved for _, only_approved in claims) and (
+            # A colleague may have approved it in the ticket, and after a failed attempt the
+            # policy's own answer was that it is allowed.
+            unknown or context.escalator.is_escalated()
+        ):
+            return None
+        refunded = {
+            order.id
+            for order in context.store.list_orders(context.customer_id)
+            if order.refunded_cents
+        }
+    except Exception as error:
+        logger.warning("Checking a claimed refund failed (%s)", type(error).__name__)
+        # A refund this conversation made or showed needs no store to be true.
+        return None if shown else UNCONFIRMED_MESSAGE
+    for sentence, _ in claims:
+        named = named_order_ids(sentence)
+        true = bool(refunded & set(named)) if named else shown or bool(refunded & set(about))
+        if not true:
+            return UNCONFIRMED_MESSAGE if unknown else not_made_text(only_one(named))
+    return None
+
+
+def _refund_evidence(items: Sequence[Mapping[str, Any]]) -> tuple[bool, bool]:
+    """Whether a tool result shows a refund (one made, or an order with money refunded), and
+    whether a create_refund failed so that nobody knows if it went through."""
+    names = {
+        item.get("call_id"): item.get("name")
+        for item in items
+        if item.get("type") == "function_call"
+    }
+    shown = unknown = False
+    for item in items:
+        if item.get("type") != "function_call_output":
+            continue
+        output = str(item.get("output"))
+        shown = shown or _MONEY_REFUNDED.search(output) is not None
+        if names.get(item.get("call_id")) == "create_refund":
+            shown = shown or '"decision":"Allowed"' in output
+            unknown = unknown or any(f'"error":"{code}"' in output for code in _UNKNOWN_OUTCOME)
+    return shown, unknown
 
 
 def refuses_refund(text: str) -> bool:
