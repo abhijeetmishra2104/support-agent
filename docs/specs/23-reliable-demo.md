@@ -30,14 +30,14 @@ Six of the 17 address failures could not be won: in `ord-024` and `ord-029` the 
 - "I'm requesting a full refund of $100.00. Can you confirm this is being processed?"
 - "I was wondering if you could offer a partial refund of $20.00 for the scratch?"
 
-Feature 22's exclusions stay: questions about an existing refund, conditionals, negations, prices, and two different amounts. Nothing else about feature 22 changes.
+Feature 22's exclusions stay: questions about an existing refund, conditionals, negations, prices, and two different amounts. One more exclusion now applies to feature 22 as well: a request taken back in the same sentence, or passed on from somebody else, makes no refund.
 
 **Added after the first run on the larger model.** It agreed to four allowed refunds, then asked "would you like me to proceed?" or said "I'll process this now", and never made them (`ord-011`, `ord-015`, `ord-017`, `ord-019`). In `ord-011` it then told the customer the refund was done. So:
 
 - When the customer asked for a stated amount on one order, and the turn ends in text that offers, announces, asks to confirm or claims that refund without a `create_refund` call, the loop makes it through the same path as a wrongly refused one. A reply that asks for something else is left alone.
 - A "yes" to the agent's question about that refund counts as the request, as in Part 2.
 - The refund asked for in the message just before is also made without a "yes" when the agent had agreed to it then, now claims it is done, and nothing in this turn's message may call it off or only asks how refunds work.
-- A reply never says a refund was made when none was made in the conversation or is on the order. If the loop cannot make it, the customer is told it has not been made.
+- A reply never says a refund was made when none was made in the conversation or is on the order. If the loop tries and cannot make it, the customer is told it has not been made. A reply that only promises the refund can still go out when the loop has a reason not to try.
 
 **Added after the second run.** Phrase lists still missed new wordings ("I'd like a refund for the one that broke—$26.00"), so five chats went wrong. Now, when the message mentions a refund and an amount, the turn ends in text and the checks above made no refund, the loop asks the model one narrow question with a strict JSON schema: is the customer asking for this refund now, on which order, for what amount. Code accepts the answer only if the amount and the order are in the customer's own words (or it is the one order this turn looked up). Take-backs, questions about an existing refund, an order that already has a refund, a person request, a fraud report and an open ticket still stop it. The refund then goes through `run_tool`, so the policy decides, and one that needs a person opens a ticket.
 
@@ -56,7 +56,7 @@ The call goes through the normal `run_tool` path, so ownership, the open-ticket 
 
 ### Part 3: never send a broken reply
 
-A reply is broken when it is text with no tool call and it starts with a blank line, or contains a raw tool tag: `<tool_call`, `<tool_response` or `<function=`. Closing tags (`</tool_call>`), tags with bars (`<|tool_call|>`), any case or spacing, and tags cut off before the `>` count too. It is held back and the model is asked once more, sharing feature 14's limit of one extra call per turn. Parts 1, 2 and 4 then run on the result. If the second reply is broken too, the customer gets a fixed message asking them to say it again. A tag never reaches the customer.
+A reply is broken when it is text with no tool call and it starts with a blank line, or contains a raw tool tag: `<tool_call`, `<tool_response` or `<function=`. Closing tags (`</tool_call>`), tags with bars (`<|tool_call|>`), any case or spacing, and tags cut off before the `>` count too. It is held back and the model is asked once more, sharing feature 14's limit of one extra call per turn. Parts 1, 2 and 4 then run on the result. If the second reply is broken too, the customer gets the confirmation of a change already made in the turn, or else the earlier reply if that one was readable, or else a fixed message asking them to say it again. A tag never reaches the customer.
 
 The likely cause is a tool call the model server could not read. That is not proven, so the fix does not depend on it.
 
