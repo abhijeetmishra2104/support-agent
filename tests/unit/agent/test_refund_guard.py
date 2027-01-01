@@ -36,6 +36,7 @@ from tests.agent_fakes import (
     memory_note,
     message_item,
     order_body,
+    refund_answer,
     refund_body,
     sent_key,
     text_reply,
@@ -988,6 +989,36 @@ def test_an_agreed_refund_the_store_finds_over_a_limit_opens_a_ticket(code: str)
     events = h.run(ASK_MUGS)
 
     assert [(name, error) for _, name, error in results(events)] == [("create_refund", code)]
+    assert made(h) == []
+    assert h.triggers() == ["policy_requires_escalation"]
+    assert h.escalator.requests[0].order_id == MUGS
+    assert last_reply(events).text == policy_handed_off()
+
+
+@pytest.mark.parametrize("code", ["refund_above_agent_limit", "agent_refund_limit_reached"])
+@pytest.mark.parametrize(
+    ("asked", "reply", "read"),
+    [
+        (ASK_MUGS, "I cannot approve a refund for this order.", None),
+        (
+            f"I'm wondering if a refund of $25.00 would be possible for the mug in order {MUGS}.",
+            "I'm sorry to hear that. Would you like me to look into it?",
+            refund_answer(MUGS, "$25.00"),
+        ),
+    ],
+    ids=["after-a-wrong-refusal", "found-by-the-reader"],
+)
+def test_any_refund_the_loop_makes_over_a_limit_of_the_stores_opens_a_ticket(
+    asked: str, reply: str, read: Any, code: str
+) -> None:
+    store = recorded_store()
+    store.refund_conflict = code
+    h = Harness(*answers(reply), store=store, refund_answers=[] if read is None else [read])
+
+    events = h.run(asked)
+
+    assert [(name, error) for _, name, error in results(events)] == [("create_refund", code)]
+    assert len(h.refund_requests()) == (0 if read is None else 1)
     assert made(h) == []
     assert h.triggers() == ["policy_requires_escalation"]
     assert h.escalator.requests[0].order_id == MUGS
