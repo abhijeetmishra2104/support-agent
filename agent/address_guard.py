@@ -9,8 +9,8 @@ it yet; and the message holds the whole address.
 
 One model call splits the address into fields, because no fixed rule can. Its answer is
 never trusted: every field must be a run of whole words the customer typed, the fields must
-stand in order with nothing left over between or right after them, no other unit may be
-named, and anything else means no change. Nothing is granted here: change_shipping_address
+stand in order with nothing left over between or right after them, no other order or unit may
+be named, and anything else means no change. Nothing is granted here: change_shipping_address
 runs the ownership check, the open-ticket guard and the shipping rule, exactly as for the
 model's own call.
 """
@@ -395,9 +395,10 @@ def _nothing_follows(request: AddressRequest, last: int, country: str) -> bool:
 
 
 def _nothing_lost(request: AddressRequest, used: set[int]) -> bool:
-    """Whether the words outside the fields hold no part of the address. Only
-    labels may stand between the parts."""
-    words = [word.group() for word in words_of(request.text)]
+    """Whether the words outside the fields hold no part of the address, no second one and no
+    other order. Only labels may stand between the parts."""
+    typed = words_of(request.text)
+    words = [word.group() for word in typed]
     first, last = min(used), max(used)
     for i, word in enumerate(words):
         if i in used or word == str(request.order_id):
@@ -405,9 +406,24 @@ def _nothing_lost(request: AddressRequest, used: set[int]) -> bool:
         if first < i < last:
             if word.lower() not in _LABELS:
                 return False
-        elif _names_a_unit(words, i):
+        elif i > last and _DIGIT.search(word):
+            # A number after the address may start a second one, or name another order.
+            return False
+        elif _names_an_order(request, typed, i) or _names_a_unit(words, i):
             return False
     return True
+
+
+def _names_an_order(request: AddressRequest, typed: list[re.Match[str]], i: int) -> bool:
+    """Whether a number before the address may be another order: "#1002", or one as long as the
+    order's own. After a state's letters ("IL 62703") it is a postal code."""
+    word = typed[i].group()
+    if not word.isdecimal():
+        return False
+    if request.text[: typed[i].start()].rstrip().endswith("#"):
+        return True
+    after_state = i > 0 and _COUNTRY_CODE.fullmatch(typed[i - 1].group()) is not None
+    return len(word) == len(str(request.order_id)) and not after_state
 
 
 def _names_a_unit(words: list[str], i: int) -> bool:
