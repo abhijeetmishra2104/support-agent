@@ -46,6 +46,8 @@ NOTEBOOK = 13405  # $12.00, placed
 SOCKS = 13406  # $18.00
 BLANKET = 20105  # $62.00, delivered 45 days ago: a refund needs a person
 DESK = 20205  # $200.00
+ESPRESSO = 1001  # $300.00
+LAMP = 18005  # $180.00
 MUGS = 50105  # $34.00
 NOT_ARRIVED = 50106  # $52.00, shipped: a refund is denied
 REFUNDED_BEFORE = 50108  # $60.00, $26.00 of it refunded
@@ -77,6 +79,8 @@ def request_store() -> FakeStore:
             order(SOCKS, 1800),
             order(BLANKET, 6200, delivered_days_ago=45),
             order(DESK, 20_000),
+            order(ESPRESSO, 30_000),
+            order(LAMP, 18_000),
             order(MUGS, 3400),
             order(NOT_ARRIVED, 5200, status="shipped"),
             order(REFUNDED_BEFORE, 6000, refunded_cents=2600),
@@ -656,3 +660,201 @@ def test_a_refused_request_without_an_amount_is_corrected_without_a_call() -> No
 
     assert h.refund_requests() == []
     assert_reply_sent_as_before(h, events, CORRECTION)
+
+
+# A larger amount asked for, then a smaller one: the split rule sends both to a person
+
+
+def assert_one_ticket_and_no_refund(h: Harness, events: Any) -> None:
+    assert h.refund_posts() == []
+    assert h.triggers() == ["policy_requires_escalation"]
+    assert last_reply(events).text == policy_handed_off()
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"Any chance of $250.00 back on order {ESPRESSO}? Or at least $100.00 back?",
+        f"Order {ESPRESSO} broke. I think $250.00 back is fair, but $100.00 back now would do.",
+        f"Is there any chance of $150.00 back on order {ESPRESSO}? $100.00 now and the rest later.",
+    ],
+    ids=["or-at-least", "would-do", "rest-later"],
+)
+def test_a_smaller_amount_next_to_one_above_the_limit_goes_to_a_person(asked: str) -> None:
+    h = chat(look_up(ESPRESSO), *twice(REPLY), answers=[refund_answer(ESPRESSO, "$100.00")])
+
+    events = h.run(asked)
+
+    assert_one_ticket_and_no_refund(h, events)
+
+
+ABOVE_THE_LIMIT = [
+    {"role": "user", "content": f"Any chance of $250.00 back on order {ESPRESSO}?"},
+    message_item(REPLY),
+]
+
+
+def test_a_smaller_amount_in_the_next_message_goes_to_a_person() -> None:
+    h = chat(*twice(REPLY), answers=[refund_answer(ESPRESSO, "$100.00")])
+
+    events = h.run(f"Any chance of $100.00 back on order {ESPRESSO}, then?", ABOVE_THE_LIMIT)
+
+    assert_one_ticket_and_no_refund(h, events)
+
+
+def test_the_models_own_smaller_refund_in_the_next_message_goes_to_a_person() -> None:
+    arguments = {"order_id": ESPRESSO, "amount_cents": 10_000, "reason": "Broken"}
+    h = chat(tool_request(("create_refund", arguments)), *twice(REPLY))
+
+    events = h.run(f"Any chance of $100.00 back on order {ESPRESSO}, then?", ABOVE_THE_LIMIT)
+
+    assert [error for _, _, error in results(events)] == ["refund_split_after_over_limit_request"]
+    assert_one_ticket_and_no_refund(h, events)
+
+
+@pytest.mark.parametrize(
+    ("asked", "earlier"),
+    [
+        (f"The $180.00 lamp in order {LAMP} has a scratch, could I get $15.00 refunded?", []),
+        (
+            f"Any chance of $15.00 back on order {LAMP}?",
+            [
+                {"role": "user", "content": f"The $180.00 lamp in order {LAMP} has a scratch."},
+                message_item(REPLY),
+            ],
+        ),
+    ],
+    ids=["same-message", "message-before"],
+)
+def test_a_price_above_the_limit_is_no_larger_request(
+    asked: str, earlier: list[dict[str, Any]]
+) -> None:
+    h = chat(look_up(LAMP), *twice(REPLY), answers=[refund_answer(LAMP, "$15.00")])
+
+    h.run(asked, earlier)
+
+    assert made(h) == [(LAMP, 1500)]
+    assert h.escalator.requests == []
+
+
+# An offer under a condition is true when the policy denies the refund now
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Your order hasn't been delivered yet. Once it arrives, I can process a refund of $26.00 "
+        "for you.",
+        f"Order {NOT_ARRIVED} is still on its way. I can issue a refund after it is delivered.",
+    ],
+    ids=["once-it-arrives", "after-it-is-delivered"],
+)
+def test_a_conditional_offer_goes_out_when_the_refund_is_denied(reply: str) -> None:
+    h = chat(look_up(NOT_ARRIVED), *twice(reply), answers=[refund_answer(NOT_ARRIVED, "$26.00")])
+
+    events = h.run(ASK.replace(str(CANDLES), str(NOT_ARRIVED)))
+
+    assert_reply_sent_as_before(h, events, reply)
+
+
+def test_a_plain_offer_is_replaced_when_the_refund_is_denied() -> None:
+    reply = "I can process a refund of $26.00 for you."
+    h = chat(look_up(NOT_ARRIVED), *twice(reply), answers=[refund_answer(NOT_ARRIVED, "$26.00")])
+
+    events = h.run(ASK.replace(str(CANDLES), str(NOT_ARRIVED)))
+
+    assert h.refund_posts() == []
+    assert last_reply(events).text.startswith("No refund has been made")
+
+
+# The price of the item is not the amount asked for
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"My $26.00 candle from order {CANDLES} came scratched. Can I get a partial refund?",
+        f"Can I get some money back on the $26.00 candle in order {CANDLES}?",
+        f"The $26.00 candle set in order {CANDLES} is missing its lid. Could you refund me for "
+        "the lid?",
+    ],
+    ids=["partial-refund", "some-money-back", "for-the-lid"],
+)
+def test_the_price_before_an_items_name_is_not_refunded(asked: str) -> None:
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    events = h.run(asked)
+
+    assert_reply_sent_as_before(h, events)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"Would a $26.00 refund be possible on order {CANDLES}?",
+        f"Would a $26.00 partial refund be possible on order {CANDLES}?",
+        f"Any chance of a refund of $26.00 for the candle in order {CANDLES}?",
+        f"Any chance of a refund of $26.00 on order {CANDLES}?",
+        f"Any chance of a refund of $26.00 now? It is order {CANDLES}.",
+        f"Any chance of $26.00 back for order {CANDLES}?",
+    ],
+    ids=["refund", "partial", "for", "on", "now", "back"],
+)
+def test_an_amount_before_any_other_word_is_still_refunded(asked: str) -> None:
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    h.run(asked)
+
+    assert made(h) == [(CANDLES, 2600)]
+
+
+@pytest.mark.parametrize(
+    ("amount", "refunds"), [("$34.00", []), ("$5.00", [(MUGS, 500)])], ids=["price", "request"]
+)
+def test_of_two_amounts_only_the_one_asked_back_is_refunded(
+    amount: str, refunds: list[tuple[int, int]]
+) -> None:
+    h = chat(look_up(MUGS), *twice(REPLY), answers=[refund_answer(MUGS, amount)])
+
+    h.run(f"The $34.00 mug set in order {MUGS} came chipped. Any chance of $5.00 back?")
+
+    assert made(h) == refunds
+
+
+# A request taken back in its own sentence
+
+OFFER = "I can process a $26.00 refund for this order. Shall I go ahead?"
+ANY_REPLY = pytest.mark.parametrize(
+    "reply", [OFFER, REFUSAL, REPLY], ids=["offered", "refused", "something-else"]
+)
+
+
+@ANY_REPLY
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"I'd like a $26.00 refund on order {CANDLES}, actually never mind.",
+        f"I'd like a $26.00 refund on order {CANDLES}, no wait, I'd rather have a replacement.",
+        ASK.replace("order 11905.", "order 11905, actually never mind."),
+    ],
+    ids=["never-mind", "no-wait", "indirect-never-mind"],
+)
+def test_a_request_taken_back_in_its_own_sentence_refunds_nothing(asked: str, reply: str) -> None:
+    assert_refunds_when_nothing_is_wrong()
+    h = chat(look_up(CANDLES), *twice(reply))
+
+    events = h.run(asked)
+
+    assert h.refund_posts() == []
+    assert h.refund_requests() == []
+    assert "Done:" not in last_reply(events).text
+
+
+@ANY_REPLY
+def test_a_refund_instead_of_a_replacement_is_still_made(reply: str) -> None:
+    answer = refund_answer(MUGS, "$25.00")
+    h = chat(look_up(MUGS), *twice(reply.replace("$26.00", "$25.00")), answers=[answer])
+
+    h.run(f"I'd like a $25.00 refund instead of a replacement. It is order {MUGS}.")
+
+    assert made(h) == [(MUGS, 2500)]
