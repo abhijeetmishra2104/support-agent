@@ -47,6 +47,7 @@ from agent.refund_guard import (
     previous_turn,
     tried_before,
 )
+from agent.tools.addresses import ADDRESS_INCOMPLETE
 from agent.tools.base import ToolContext, order_facts
 from agent.tools.schemas import AddressView
 from agent.unattempted_refunds import looked_up_orders
@@ -67,6 +68,7 @@ class AddressRequest:
 
 
 _DIGIT: Final = re.compile(r"\d")
+_INCOMPLETE_OUTPUT: Final = ADDRESS_INCOMPLETE.to_output()
 # Right before an address, these say which one it is: "my old address was 12 Elm Street", "I
 # moved to 9 Oak Avenue".
 _OLD_LEAD: Final = re.compile(r"\b(?:old|previous|former|current|existing) address(?: is)?$")
@@ -86,9 +88,18 @@ def address_request(
         request = _request_for(user_text, looked_up_orders(turn_items))
     else:
         return None
-    if request is None or tried_before(earlier, "change_shipping_address", request.order_id):
+    if request is None or tried_before(
+        _without_incomplete(earlier), "change_shipping_address", request.order_id
+    ):
         return None
     return request
+
+
+def _without_incomplete(earlier: Items) -> list[Mapping[str, Any]]:
+    """The items without the address calls that only asked for the postal code: they changed
+    and decided nothing, so the change may still be made once the customer gives it."""
+    asked = {i.get("call_id") for i in earlier if i.get("output") == _INCOMPLETE_OUTPUT}
+    return [i for i in earlier if i.get("type") != "function_call" or i.get("call_id") not in asked]
 
 
 def _asks_for_the_change(text: str) -> bool:

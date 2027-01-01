@@ -271,3 +271,26 @@ def test_the_loops_own_call_passes_with_the_address_the_customer_typed() -> None
 
     assert errors(events) == [None]
     assert saved_codes(h) == [CODE]
+
+
+def test_the_loop_makes_the_change_once_the_address_is_whole() -> None:
+    fields = {
+        "line1": "42 Elm Street",
+        "line2": None,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": CODE,
+        "country": None,
+    }
+    h = harness(change(), text_reply(QUESTION))
+    first = h.run(ASK)
+
+    second = h.next_turn(
+        f"Please change the address on order {ORDER} to 42 Elm Street, Springfield, IL {CODE}.",
+        text_reply("Shall I go ahead?"),
+        text_reply(json.dumps(fields)),
+    )
+
+    assert errors(first) == ["address_incomplete"]
+    assert errors(second) == [None]
+    assert saved_codes(h) == [CODE]
