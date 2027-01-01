@@ -1416,3 +1416,51 @@ def test_wanting_to_understand_a_refund_is_not_asking_for_one(reply: str) -> Non
 
     assert requested_refund_cents(text) is None
     assert h.refund_posts() == []
+
+
+# General questions about refunds
+
+WITHIN_DAYS = "You should receive the refund within 5-7 business days."
+
+
+@pytest.mark.parametrize(
+    ("asked", "reply"),
+    [
+        (
+            "What is your refund policy?",
+            "Refunds go to your original payment method, and you should see the refund in "
+            "5-7 days.",
+        ),
+        (
+            "How do refunds work?",
+            "The refund will be credited to your original payment method.",
+        ),
+        ("How long would a refund take?", WITHIN_DAYS),
+        (
+            "If I get a refund, where does the money go?",
+            "The refund will be credited to your original payment method within 5-7 business days.",
+        ),
+    ],
+    ids=["policy", "how-they-work", "how-long", "where-the-money-goes"],
+)
+def test_a_true_answer_to_a_general_refund_question_is_left_alone(asked: str, reply: str) -> None:
+    h = chat(*answers(reply))
+
+    events = h.run(asked)
+
+    assert h.refund_posts() == []
+    assert last_reply(events).text == reply
+
+
+@pytest.mark.parametrize(
+    "asked",
+    ["When will I get my refund?", f"How long will the refund on order {MUGS} take?"],
+    ids=["my-refund", "names-an-order"],
+)
+def test_the_same_answer_about_a_refund_that_does_not_exist_is_replaced(asked: str) -> None:
+    h = chat(*answers(WITHIN_DAYS))
+
+    events = h.run(asked)
+
+    assert h.refund_posts() == []
+    assert_says_not_made(h, last_reply(events).text, WITHIN_DAYS)
