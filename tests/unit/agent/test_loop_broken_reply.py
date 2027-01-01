@@ -32,6 +32,7 @@ from tests.agent_fakes import (
     transient,
 )
 from tests.unit.agent.loop_harness import (
+    CANCELLED_ORDER,
     INSTRUCTIONS,
     LARGE_ORDER,
     SMALL_ORDER,
@@ -39,6 +40,7 @@ from tests.unit.agent.loop_harness import (
     handed_off,
     human_handed_off,
     last_reply,
+    refund,
     results,
 )
 
@@ -58,8 +60,29 @@ BROKEN = pytest.mark.parametrize(
         "Let me see. <tool_call>",
         "Your order was delivered.</tool_call>",
         "<TOOL_CALL>{}</TOOL_CALL>",
+        "<|tool_call|>{}",
+        "<|TOOL_CALL|>{}",
+        "<tool_response>\n{}",
+        "Your order was delivered.</tool_response>",
+        "<Tool_Response>{}</Tool_Response>",
+        "<function=get_order>",
+        "Let me see. <FUNCTION=get_order>",
     ],
-    ids=["blank-line", "space-then-blank", "tag-pair", "open-tag", "close-tag", "upper-case"],
+    ids=[
+        "blank-line",
+        "space-then-blank",
+        "tag-pair",
+        "open-tag",
+        "close-tag",
+        "upper-case",
+        "pipe-tag",
+        "pipe-tag-upper-case",
+        "response-tag",
+        "close-response-tag",
+        "response-mixed-case",
+        "function-tag",
+        "function-tag-upper-case",
+    ],
 )
 
 
@@ -106,8 +129,19 @@ def test_a_blank_start_or_a_tag_is_broken(broken: str) -> None:
         "Your order was delivered.\n\n",
         "I can call you a taxi, but not a tool.",
         "The total is < $100 and > $50.",
+        '{"name": "get_order", "arguments": {"order_id": 1001}}',
+        "The main function = lighting your desk.",
     ],
-    ids=["plain", "blank-line-inside", "leading-spaces", "blank-end", "words", "angle-brackets"],
+    ids=[
+        "plain",
+        "blank-line-inside",
+        "leading-spaces",
+        "blank-end",
+        "words",
+        "angle-brackets",
+        "raw-json",
+        "function-in-words",
+    ],
 )
 def test_an_ordinary_reply_is_not_broken(text: str) -> None:
     assert not is_broken(text)
@@ -400,3 +434,74 @@ def test_the_instruction_is_fixed_and_no_longer_than_the_follow_up() -> None:
     assert "<tool_call" not in added.lower()
     assert [tool.name for tool in TOOLS if tool.name in added] == []
     assert not any(character.isdigit() for character in added)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    ["<|tool_call|>", "<tool_response>", "</tool_response>", "<function=get_order>"],
+)
+def test_the_other_tags_next_to_a_tool_call_are_not_saved(tag: str) -> None:
+    h = Harness(look_up(text=f"{tag}{{}}"), text_reply(ANSWER))
+
+    events = h.run(QUESTION)
+
+    assert last_reply(events) == ReplyEvent(ANSWER, "answered")
+    assert tag not in h.recorded_text()
+
+
+# A refund was made before the replies broke: the customer is told, not asked to repeat it
+
+REFUND_ASK = f"Please refund $20 on order {SMALL_ORDER} for the scratch."
+
+
+def refund_call(order_id: int = SMALL_ORDER) -> Any:
+    return tool_request(("create_refund", refund(order_id, 2000)), call_ids=["r1"])
+
+
+@pytest.mark.parametrize("second", [TAGGED, "\n\nHello.", ""], ids=["tag", "blank-start", "empty"])
+def test_a_refund_made_this_turn_is_confirmed_when_the_replies_are_broken(second: str) -> None:
+    h = Harness(refund_call(), text_reply(TAGGED), text_reply(second), text_reply(NEVER))
+
+    reply = last_reply(h.run(REFUND_ASK))
+
+    assert [w.body["amount_cents"] for w in h.refund_posts()] == [2000]
+    assert reply.text != broken_message()
+    assert "$20.00" in reply.text
+    assert str(SMALL_ORDER) in reply.text
+    assert "again" not in reply.text.lower()
+    assert h.recorder.items[-1] == assistant_item(reply.text)
+
+
+def test_a_refund_before_a_broken_reply_in_the_last_round_is_confirmed() -> None:
+    h = Harness(refund_call(), *lookups(MAX_TOOL_ROUNDS - 1), text_reply(TAGGED))
+
+    reply = last_reply(h.run(REFUND_ASK))
+
+    assert reply.text != broken_message()
+    assert "$20.00" in reply.text
+
+
+def test_a_good_reply_after_the_refund_is_sent_as_it_is() -> None:
+    h = Harness(refund_call(), text_reply(TAGGED), text_reply("Your $20.00 is on its way."))
+
+    events = h.run(REFUND_ASK)
+
+    assert last_reply(events) == ReplyEvent("Your $20.00 is on its way.", "answered")
+
+
+def test_a_refused_refund_is_not_confirmed_when_the_replies_are_broken() -> None:
+    h = Harness(refund_call(CANCELLED_ORDER), text_reply(TAGGED), text_reply(TAGGED))
+
+    events = h.run(f"Please refund $20 on order {CANCELLED_ORDER}.")
+
+    assert h.refund_posts() == []
+    assert last_reply(events).text == broken_message()
+
+
+def test_a_refund_from_an_earlier_turn_is_not_confirmed_again() -> None:
+    h = Harness(refund_call(), text_reply("Your $20.00 is on its way."))
+    h.run(REFUND_ASK)
+
+    events = h.next_turn(QUESTION, text_reply(TAGGED), text_reply(TAGGED))
+
+    assert last_reply(events).text == broken_message()
