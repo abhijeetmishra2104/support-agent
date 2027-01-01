@@ -17,12 +17,32 @@ without any escalation, the loop opens a ticket before replying, and the reply i
 handoff message rather than the model's text. The same happens when the message asks for
 a refund above the agent's limit (or a full refund) on an order of the customer's with more
 than the limit left, and the model answered without ever calling create_refund, so the
-refund policy never ran (agent/unattempted_refunds.py). Customer text only ever decides
+refund policy never ran (agent/unattempted_refunds.py), and when the message reports fraud
+or a safety problem (docs/policy.md, "Escalation to a human"). Customer text only ever decides
 whether to escalate; every ticket the loop opens has its trigger's code as the reason.
 
 Each handoff the loop opens replies with its trigger's fixed message (handoff_message): a
 policy handoff says the request needs a person, a customer's request says they have been
 passed to one, and a failure says the agent could not finish. None holds customer text.
+
+When the turn ends in text without a change_shipping_address call although the customer
+asked for that change, or said yes to the agent's question about it, the loop makes the call
+itself (agent/address_guard.py). One extra model call splits the address into fields, code
+checks them against the customer's words, and the call goes through run_tool like any other.
+
+When the model agreed to the refund the customer asked for, or said it was made, without
+calling create_refund, the loop makes it the same way (agent/refund_guard.py). If the turn
+already looked the order up, it does so in place of the extra call described below. A reply
+that says a refund was made when none was is replaced by a fixed message.
+
+Those checks read fixed phrases. When they made no refund and the message mentions a refund and
+an amount, one extra model call reads what was asked for, and code checks its answer against
+the customer's words before making the refund the same way (agent/refund_reader.py).
+
+When the reply about to go out says the case was escalated or handed to a person, or will
+be now (claims_handoff, promises_handoff), and no ticket is open, the loop opens one first.
+If that fails, a fixed message replaces the reply, so the customer is never told of a
+handoff that did not happen.
 
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
@@ -31,8 +51,13 @@ A text-only reply that announces an action the turn has not taken ("Let me check
 order", "I will escalate this") is held back once per turn: the model is called again with
 that reply added to the input and a fixed follow-up instruction added to the end of the
 instructions, and asked to take the action or answer without promising it. Neither is saved
-or sent in any later request, except that an empty answer to that call sends and saves the
-held-back reply as the turn's reply (the follow-up instruction is never saved).
+or sent in any later request, except that an empty or broken answer to that call sends and
+saves the held-back reply as the turn's reply (the follow-up instruction is never saved).
+
+A broken reply (a blank first line, or a raw tool call tag) is held back the same way and
+shares that one extra call, but its text is not put in the new request and is never sent or
+saved: if no usable answer follows, the customer is told which refund or address change the
+turn made, or, when it made none, is asked to say it again.
 
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
@@ -51,6 +76,7 @@ built from the recalled notes; any other context item is never left out.
 """
 
 import dataclasses
+import functools
 import json
 import logging
 import time
@@ -61,7 +87,20 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
-from agent.announcements import unkept_announcement
+from agent.address_guard import (
+    address_done_text,
+    address_request,
+    changeable_address,
+    checked_arguments,
+    extraction_request,
+)
+from agent.announcements import (
+    claims_handoff,
+    holds_tool_call_tag,
+    is_broken_reply,
+    promises_handoff,
+    unkept_announcement,
+)
 from agent.context_fit import (
     RetryKind,
     estimate_request_tokens,
@@ -70,7 +109,13 @@ from agent.context_fit import (
     split_turns,
     without_earlier_turns,
 )
-from agent.customer_requests import asks_for_human, asks_for_refund_above, customer_messages
+from agent.customer_requests import (
+    asks_for_human,
+    asks_for_refund_above,
+    customer_messages,
+    may_ask_for_refund_above,
+    reports_fraud_or_safety,
+)
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -87,16 +132,20 @@ from agent.llm import (
     tool_output_item,
     user_item,
 )
-from agent.prompts import memory_block, with_follow_through
+from agent.prompts import memory_block, with_broken_reply, with_follow_through
 from agent.refund_guard import (
+    UNCONFIRMED_MESSAGE,
     CorrectRefusal,
-    GuardAction,
     MakeRefund,
+    agreed_refund,
+    claim_correction,
     correction_text,
+    not_made_text,
     refund_arguments,
     refund_done_text,
     refund_guard,
 )
+from agent.refund_reader import checked_refund, reading_request, refundable_orders
 from agent.tools import is_write, run_tool, tool_definitions
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
@@ -104,10 +153,11 @@ from agent.tools.base import (
     EscalationRequest,
     EscalationTrigger,
     MemoryNote,
+    ReasonCode,
     ToolContext,
     ToolResult,
 )
-from agent.unattempted_refunds import unattempted_refund_order
+from agent.unattempted_refunds import looked_up_orders, unattempted_refund_order
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +200,10 @@ FAILURE_MESSAGE = (
 )
 TOOL_FAILURE_MESSAGE = (
     "Sorry, I can't do that right now because of a problem on our side. Please try again later."
+)
+# Used when the model's answer and its retry were both unusable. It promises nothing.
+BROKEN_REPLY_MESSAGE: Final = (
+    "Sorry, something went wrong with my answer. Please send your message again."
 )
 
 Outcome = Literal["answered", "tool_limit", "model_failure", "tool_failures"]
@@ -224,8 +278,6 @@ def run_turn(
         over_limit_refund_requested=tool_context.over_limit_refund_requested
         or _asked_over_limit(history, user_text),
     )
-    # This turn's message only: a request answered in an earlier turn is not repeated.
-    wants_human = asks_for_human(user_text)
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
     # This turn's items so far; `history` holds the earlier turns, which fitting may leave out.
@@ -237,25 +289,24 @@ def run_turn(
     fewer_notes = _fewer_notes(context_items, context_notes) if context_tokens else ()
     # Tool names called in this turn only: a lookup in an earlier turn keeps no promise now.
     called: set[str] = set()
-    followed_up = False
-    # The reply held back for the next request only, whose instructions then also carry the
-    # follow-up.
-    draft: ModelResponse | None = None
+    extra_used = False
+    # The reply held back for the next request only, whose instructions then also say why.
+    withheld: _HeldBack | None = None
 
     # Rounds 0 to 9 may run tools. Round 10 is one last call that may only answer in text.
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         parts = _request_parts(
             instructions,
             offered,
-            draft,
+            withheld,
             context_items=context_items,
             earlier=history,
             current=current,
             context_tokens=context_tokens,
             fewer_notes=fewer_notes,
         )
-        # Kept for this round only: an empty answer to the extra call falls back to it.
-        held_back, draft = draft, None
+        # Kept for this round only: an unusable answer to the extra call may fall back to it.
+        held_back, withheld = withheld, None
         try:
             response = _complete_turn(model, parts, recorder, sleep, clock)
         except ModelUnavailable:
@@ -265,31 +316,19 @@ def run_turn(
             return
 
         if not response.tool_calls:
-            if response.text.strip() and _needs_follow_up(
-                response, called, followed_up, round_number
-            ):
-                followed_up = True
-                draft = response
-                continue
-            yield from _final_events(
-                recorder,
-                tool_context,
-                wants_human,
-                response,
-                held_back,
-                # Called only now, so it reads every call of the turn.
-                unattempted_order=lambda: unattempted_refund_order(
-                    user_text=user_text, turn_items=current, called=called, context=tool_context
-                ),
-                guard=lambda reply_text: refund_guard(
-                    user_text=user_text,
-                    reply_text=reply_text,
-                    turn_items=current,
-                    earlier=history,
-                    called=called,
-                    context=tool_context,
-                ),
+            reason = _extra_call_reason(response, called, extra_used, round_number)
+            # One plain request outside the conversation, so there is nothing to fit.
+            ask = functools.partial(_ask_besides_the_turn, model, recorder, sleep, clock)
+            end = _TurnEnd(
+                user_text, history, current, called, tool_context, recorder, ask, context_notes
             )
+            if reason is not None and not (
+                reason == "announced" and _refund_is_ready(end, response.text)
+            ):
+                extra_used = True
+                withheld = _HeldBack(reason, response)
+                continue
+            yield from _final_events(end, _reply_to_send(response, held_back, current))
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -298,6 +337,7 @@ def run_turn(
             yield _hand_off(recorder, tool_context, "round_limit", LIMIT_MESSAGE, "tool_limit")
             return
 
+        response = _without_tagged_text(response)
         outputs: list[str] = []
         failed_twice = False
         must_escalate: list[ToolCall] = []
@@ -351,6 +391,46 @@ def run_turn(
                 return
 
 
+ExtraCallReason = Literal["broken", "announced"]
+
+
+@dataclass(frozen=True)
+class _HeldBack:
+    """A reply that was not sent, and why the model is asked once more."""
+
+    reason: ExtraCallReason
+    response: ModelResponse
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """The reply a turn ends in unless one of the last checks replaces it. `response` is the
+    model's answer it comes from, or None for a fixed text written by our code."""
+
+    text: str
+    outcome: Outcome
+    response: ModelResponse | None = None
+    # Held back, and sent only because the extra call gave no usable answer.
+    fallback: bool = False
+
+
+@dataclass(frozen=True)
+class _TurnEnd:
+    """What the checks on a turn that ended in text read, where they save, and how they ask
+    the model (raises ModelUnavailable)."""
+
+    user_text: str
+    earlier: Sequence[dict[str, Any]]
+    # This turn's items and the names of the tools called in it.
+    current: Sequence[dict[str, Any]]
+    called: set[str]
+    context: ToolContext
+    recorder: TurnRecorder
+    ask: Callable[[ModelRequest], ModelResponse]
+    # The saved notes in the context block.
+    notes: Sequence[MemoryNote] = ()
+
+
 @dataclass(frozen=True)
 class _RequestParts:
     """What one request of the turn is built from, before it is fitted to the context."""
@@ -392,7 +472,7 @@ class _RequestParts:
 def _request_parts(
     instructions: str,
     offered: list[dict[str, Any]],
-    draft: ModelResponse | None,
+    held_back: _HeldBack | None,
     *,
     context_items: Sequence[dict[str, Any]],
     earlier: Sequence[dict[str, Any]],
@@ -400,12 +480,15 @@ def _request_parts(
     context_tokens: int,
     fewer_notes: tuple[list[dict[str, Any]], ...] = (),
 ) -> _RequestParts:
-    """The parts of the next request; with a held-back draft, the draft goes after the
-    conversation and the follow-up after the instructions, in this request only. Both count
-    as the current turn, so fitting never leaves them out."""
-    if draft is not None:
+    """The parts of the next request; with a held-back reply, a fixed instruction goes after
+    the instructions, in this request only. An announced draft also goes after the
+    conversation, so the model knows what it announced; a broken reply is left out. Both
+    additions count as the current turn, so fitting never leaves them out."""
+    if held_back is not None and held_back.reason == "broken":
+        instructions = with_broken_reply(instructions)
+    elif held_back is not None:
         instructions = with_follow_through(instructions)
-        current = [*current, *draft.output_items]
+        current = [*current, *held_back.response.output_items]
     return _RequestParts(
         instructions, offered, context_items, earlier, current, context_tokens, fewer_notes
     )
@@ -500,112 +583,305 @@ def _complete_turn(
             request = smaller
 
 
-def _final_events(
+def _ask_besides_the_turn(
+    model: ModelClient,
     recorder: TurnRecorder,
-    context: ToolContext,
-    wants_human: bool,
-    response: ModelResponse,
-    held_back: ModelResponse | None,
-    *,
-    unattempted_order: Callable[[], int | None] = lambda: None,
-    guard: Callable[[str], GuardAction | None] = lambda _: None,
-) -> Iterator[TurnEvent]:
-    """The turn's last events when the model answered in text. A refund only a person may
-    approve that the model never tried goes to a person (`unattempted_order` gives its
-    order, or None), and so does a customer who asked for a person: the model often offered
-    help instead. The refund first, so the one ticket names the order. Then the refund guard
-    (agent/refund_guard.py): a refund the customer asked for is made through create_refund,
-    and a refusal the policy would not make is corrected. Checked on the final reply only,
-    after any held-back draft, so the ticket shows everything the turn did. If a ticket is
-    already open or opening one fails, the model's own reply goes out as before."""
-    order_id = unattempted_order()
-    if (
-        order_id is not None
-        and _escalate_unless_open(context, "policy_requires_escalation", order_id) == "escalated"
-    ):
-        yield _canned_reply(recorder, handoff_message("policy_requires_escalation"), "answered")
-        return
-    if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
-        yield _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
-        return
-    reply_text = response.text if response.text.strip() else (held_back.text if held_back else "")
-    # A customer who asked for a person gets no refund made or offered by code, even when
-    # opening their ticket failed: the person decides.
-    action = None if wants_human else guard(reply_text)
-    if isinstance(action, CorrectRefusal):
-        yield _canned_reply(recorder, correction_text(action), "answered")
-        return
-    if isinstance(action, MakeRefund):
-        canned = yield from _make_refund(recorder, context, action)
-        if canned is not None:
-            yield canned
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    request: ModelRequest,
+) -> ModelResponse:
+    """A model call besides the turn's own, recorded the same way, so its tokens count toward
+    the turn's cost. One attempt only: a reply is already there and must not wait."""
+    return complete_with_retries(
+        model, request, recorder.add_model_call, sleep, clock, purpose="turn", max_attempts=1
+    )
+
+
+def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
+    """The turn's last events when the model answered in text: a ticket for what only a
+    person may handle, else the refund or the address change the customer asked for, else the
+    reply. Checked on the final reply only, after any held-back one, so the ticket shows
+    everything the turn did. If a ticket is already open or opening one fails, the model's
+    own reply goes out, unless it claims a handoff that did not happen."""
+    due = _tickets_due(end)
+    for trigger, order_id in due:
+        if _escalate_unless_open(end.context, trigger, order_id) == "escalated":
+            yield _canned_reply(end.recorder, handoff_message(trigger), "answered")
             return
-    if not response.text.strip():
-        yield _empty_reply(recorder, held_back)
-        return
-    yield _model_reply(recorder, response)
+    # A case for a person gets nothing made or offered by code, even when opening its ticket
+    # failed: the person decides.
+    replacement = None if due else (yield from _finish_request(end, reply))
+    yield replacement if replacement is not None else _send_honestly(end, reply)
+
+
+def _refund_is_ready(end: _TurnEnd, draft: str) -> bool:
+    """Whether the loop can make the refund the draft announces itself, without asking the
+    model once more. Only when the turn looked the order up: without that the model still
+    has its own work to do. Not when the draft is also about an address, which the model may
+    change in the extra call, nor when a person should get the case."""
+    if "create_refund" in end.called or "address" in draft.lower():
+        return False
+    action = agreed_refund(
+        user_text=end.user_text,
+        reply_text=draft,
+        turn_items=end.current,
+        earlier=end.earlier,
+        context=end.context,
+    )
+    return (
+        action is not None
+        and action.order_id in looked_up_orders(end.current)
+        and not _tickets_due(end)
+    )
+
+
+def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
+    """The tickets this turn's customer message calls for, each with its checked order, in
+    the order to try them. A refund only a person may approve that the model never tried
+    comes first, so the one ticket names the order; then a customer who asked for a person,
+    whom the model often offered help instead. A fraud or safety report counts only when
+    neither applies: it would open the same ticket, or fail the same way."""
+    due: list[tuple[EscalationTrigger, int | None]] = []
+    order_id = unattempted_refund_order(
+        user_text=end.user_text, turn_items=end.current, called=end.called, context=end.context
+    )
+    if order_id is not None:
+        due.append(("policy_requires_escalation", order_id))
+    if asks_for_human(end.user_text):
+        due.append(("customer_requested_human", None))
+    if not due and reports_fraud_or_safety(end.user_text):
+        due.append(("policy_requires_escalation", None))
+    return due
+
+
+def _finish_request(end: _TurnEnd, reply: _Reply) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """Finish what the customer asked for and the model only talked about, and return the
+    reply that replaces the model's; None when that one should go out. The refund guard
+    (agent/refund_guard.py) goes first. Unless it has a refund to make, the model may read the
+    request, before a wrong refusal is corrected with "how much would you like back?". When
+    one of them acts, an address change waits for the next turn, so a turn never makes two
+    changes its one reply does not both confirm."""
+    action = refund_guard(
+        user_text=end.user_text,
+        reply_text=reply.text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        called=end.called,
+        context=end.context,
+    )
+    if not isinstance(action, MakeRefund) and not reply.fallback:
+        action = _read_refund(end, reply.text) or action
+    if isinstance(action, CorrectRefusal):
+        return _reply_with_done(end, correction_text(action))
+    if isinstance(action, MakeRefund) and not (action.agreed and reply.fallback):
+        # A fallback draft goes out as if no check had run, so its promise starts nothing.
+        return (yield from _make_refund(end, action))
+    return (yield from _change_address(end))
+
+
+def _read_refund(end: _TurnEnd, reply_text: str) -> MakeRefund | None:
+    """The refund the customer asked for in words the guard's phrases miss, read with one
+    model call, or None."""
+    orders = refundable_orders(
+        user_text=end.user_text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        called=end.called,
+        context=end.context,
+    )
+    if not orders:
+        return None
+    try:
+        answer = end.ask(reading_request(end.user_text))
+    except ModelUnavailable:
+        # The model's reply is already there, so this is no reason for a handoff.
+        return None
+    return checked_refund(
+        answer.text, user_text=end.user_text, reply_text=reply_text, orders=orders
+    )
 
 
 def _make_refund(
-    recorder: TurnRecorder, context: ToolContext, action: MakeRefund
+    end: _TurnEnd, action: MakeRefund
 ) -> Generator[TurnEvent, None, ReplyEvent | None]:
-    """Call create_refund for the refund the customer asked for, saved and shown like the
-    model's own call, and return the reply that replaces the model's; None when the model's
-    reply should go out as before (the call failed, or a person already has the case)."""
-    call_id = f"refund_guard_{uuid.uuid4().hex}"
-    arguments = refund_arguments(action)
-    call = function_call_item(call_id, "create_refund", arguments)
-    yield ToolCallEvent(call_id, "create_refund", arguments)
-    result = run_tool(
-        "create_refund", arguments, dataclasses.replace(context, pending=(call.item,))
-    )
-    recorder.add_items([call, tool_output_item(call_id, result.to_output())])
-    yield ToolResultEvent(call_id, "create_refund", result.ok, result.error)
+    """Call create_refund for the refund the customer asked for and return the reply that
+    replaces the model's; None when the model's reply should go out as before (the call
+    failed, or a person already has the case). A reply that agreed to the refund never goes
+    out after a failed call: it would still promise it."""
+    result = yield from _own_call(end, "create_refund", refund_arguments(action))
     if result.decision == "Allowed":
-        return _canned_reply(
-            recorder, refund_done_text(action.order_id, action.amount_cents), "answered"
-        )
+        return _reply_with_done(end, refund_done_text(action.order_id, action.amount_cents))
     if result.decision == "MustEscalate":
-        status = _escalate_unless_open(context, "policy_requires_escalation", action.order_id)
+        trigger: EscalationTrigger = "policy_requires_escalation"
+        status = _escalate_unless_open(end.context, trigger, action.order_id)
         if status == "escalated":
-            return _canned_reply(
-                recorder, handoff_message("policy_requires_escalation"), "answered"
-            )
+            return _canned_reply(end.recorder, handoff_message(trigger), "answered")
         if status == "failed":
-            return _canned_reply(recorder, TOOL_FAILURE_MESSAGE, "answered")
-    return None
+            return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
+    if not action.agreed or result.error == "case_with_human":
+        return None
+    unknown = result.error in AUTO_ESCALATE_ERRORS
+    text = UNCONFIRMED_MESSAGE if unknown else not_made_text(action.order_id)
+    return _reply_with_done(end, text)
 
 
-def _model_reply(recorder: TurnRecorder, response: ModelResponse) -> ReplyEvent:
-    """Save a text reply the model wrote and return its event."""
-    recorder.add_items(classify_output_items(response.output_items))
-    return ReplyEvent(response.text, "answered")
+def _change_address(end: _TurnEnd) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """Call change_shipping_address for the change the customer asked for and return the
+    reply that confirms it; None when nothing was changed."""
+    request = address_request(
+        user_text=end.user_text, turn_items=end.current, earlier=end.earlier, called=end.called
+    )
+    current = changeable_address(request.order_id, end.context) if request else None
+    if request is None or current is None:
+        return None
+    try:
+        answer = end.ask(extraction_request(request.text))
+    except ModelUnavailable:
+        # The model's reply is already there, so this is no reason for a handoff.
+        return None
+    arguments = checked_arguments(answer.text, request, current)
+    if arguments is None:
+        return None
+    result = yield from _own_call(end, "change_shipping_address", arguments)
+    if result.decision != "Allowed":
+        return None
+    stored = result.data["shipping_address"]
+    return _reply_with_done(end, address_done_text(request.order_id, stored))
 
 
-def _empty_reply(recorder: TurnRecorder, held_back: ModelResponse | None) -> ReplyEvent:
-    """The reply to an empty answer. After the extra call, the held-back draft is sent as if
-    no check had run: in the first full eval run, 24 conversations got the generic failure
-    message because the extra call came back empty, and a reply that announces an action
-    still tells the customer more than that message does."""
-    if held_back is None:
-        return _canned_reply(recorder, FAILURE_MESSAGE, "model_failure")
-    return _model_reply(recorder, held_back)
+def _reply_with_done(end: _TurnEnd, text: str) -> ReplyEvent:
+    """A fixed reply in place of the model's, which also confirms what the model did itself."""
+    return _canned_reply(end.recorder, " ".join([*_done_this_turn(end.current), text]), "answered")
 
 
-def _needs_follow_up(
-    response: ModelResponse, called: set[str], followed_up: bool, round_number: int
-) -> bool:
-    """Whether a text-only reply should be held back for one more call. Once per turn, so a
-    turn costs at most one extra call; never in the last round, which has no round after it
-    for that call.
+def _own_call(end: _TurnEnd, name: str, arguments: str) -> Generator[TurnEvent, None, ToolResult]:
+    """Run a tool call the loop makes itself, saved and shown like the model's own."""
+    call_id = f"loop_{uuid.uuid4().hex}"
+    call = function_call_item(call_id, name, arguments)
+    yield ToolCallEvent(call_id, name, arguments)
+    result = run_tool(name, arguments, dataclasses.replace(end.context, pending=(call.item,)))
+    end.recorder.add_items([call, tool_output_item(call_id, result.to_output())])
+    yield ToolResultEvent(call_id, name, result.ok, result.error)
+    return result
+
+
+def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
+    """Save the reply, as the model's own items when it wrote it, and return its event."""
+    if reply.response is None:
+        return _canned_reply(recorder, reply.text, reply.outcome)
+    recorder.add_items(classify_output_items(reply.response.output_items))
+    return ReplyEvent(reply.text, reply.outcome)
+
+
+def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
+    """Send the reply; one that says a person has the case, or is about to get it, gets the
+    ticket that makes it true, or is replaced when none can be opened. Only the fixed reason
+    "other" reaches the ticket, none of the model's words. One that says a refund was made
+    when none was is replaced first, whatever else it says."""
+    correction = claim_correction(
+        user_text=end.user_text,
+        reply_text=reply.text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        context=end.context,
+        recalled_refund=_recalled_refund(end),
+    )
+    if correction is not None:
+        return _reply_with_done(end, correction)
+    # A fallback draft goes out as if no check had run, so its promise starts nothing.
+    promised = promises_handoff(reply.text) and not reply.fallback
+    if promised or claims_handoff(reply.text):
+        status = _escalate_unless_open(end.context, "model_requested", reason="other")
+        if status == "failed":
+            return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
+    return _send(end.recorder, reply)
+
+
+def _recalled_refund(end: _TurnEnd) -> bool:
+    """Whether a saved note this turn read, in the context block or by a search, is about a
+    refund."""
+    searches = {i.get("call_id") for i in end.current if i.get("name") == "search_memory"}
+    found = [
+        str(i.get("output")) for i in end.current if "output" in i and i["call_id"] in searches
+    ]
+    return any("refund" in text.lower() for text in [*(n.text for n in end.notes), *found])
+
+
+def _reply_to_send(
+    response: ModelResponse, held_back: _HeldBack | None, current: Sequence[Mapping[str, Any]]
+) -> _Reply:
+    """The reply for the model's last answer. An empty or broken answer to the extra call
+    falls back to an announced draft, as if no check had run: in the first full eval run, 24
+    conversations got the generic failure message because the extra call came back empty,
+    and a reply that announces an action still tells the customer more than that message
+    does. A broken reply is never a fallback. When the turn already made a refund or an
+    address change, the reply says so: asking for the message again could repeat it."""
+    empty = not response.text.strip()
+    if not empty and not is_broken_reply(response.text):
+        return _Reply(response.text, "answered", response)
+    if done := _done_this_turn(current):
+        return _Reply(" ".join(done), "answered")
+    if held_back is not None and held_back.reason == "announced":
+        return _Reply(held_back.response.text, "answered", held_back.response, fallback=True)
+    if empty and held_back is None:
+        return _Reply(FAILURE_MESSAGE, "model_failure")
+    return _Reply(BROKEN_REPLY_MESSAGE, "model_failure")
+
+
+def _done_this_turn(current: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A fixed confirmation of each refund and address change the model made in this turn,
+    from the saved tool results, which our own code wrote. Only a write that went through
+    carries the decision "Allowed"."""
+    texts: list[str] = []
+    for item in current:
+        if item.get("type") != "function_call_output":
+            continue
+        result = json.loads(item["output"])
+        if result.get("decision") != "Allowed":
+            continue
+        data = result["data"]
+        if "amount_cents" in data:
+            texts.append(refund_done_text(data["order_id"], data["amount_cents"]))
+        else:
+            texts.append(address_done_text(data["order_id"], data["shipping_address"]))
+    return texts
+
+
+def _extra_call_reason(
+    response: ModelResponse, called: set[str], extra_used: bool, round_number: int
+) -> ExtraCallReason | None:
+    """Why a text-only reply should be held back for one more call, or None to go on with
+    it. An empty answer is neither kind. Once per turn for both kinds together, so a turn
+    costs at most one extra call; never in the last round, which has no round after it for
+    that call.
 
     A reply held back in round 9 gets its extra call in round 10, which may only answer in
     text: any tool call there ends the turn in the round_limit handoff, as in any last
     round. That is accepted, because a turn that has used nine tool rounds and still only
     announces an action is better handed to a person."""
-    if followed_up or round_number >= MAX_TOOL_ROUNDS:
-        return False
-    return unkept_announcement(response.text, called)
+    if extra_used or round_number >= MAX_TOOL_ROUNDS or not response.text.strip():
+        return None
+    # Broken first: a broken reply that also announces must not be used as a fallback.
+    if is_broken_reply(response.text):
+        return "broken"
+    return "announced" if unkept_announcement(response.text, called) else None
+
+
+def _without_tagged_text(response: ModelResponse) -> ModelResponse:
+    """The response without text that holds a raw tool call tag, its tool calls kept. Text
+    next to a tool call is saved and shown when the customer reloads the conversation, so a
+    tag in it would reach them that way."""
+    kept = [item for item in response.output_items if not holds_tool_call_tag(_item_text(item))]
+    return dataclasses.replace(response, output_items=kept)
+
+
+def _item_text(item: Mapping[str, Any]) -> str:
+    """The text of an output message item; "" for any other kind, such as a tool call, whose
+    arguments may quote anything."""
+    parts = item.get("content")
+    if item.get("type") != "message" or not isinstance(parts, list):
+        return ""
+    return "".join(str(part.get("text", "")) for part in parts if isinstance(part, Mapping))
 
 
 def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:
@@ -656,7 +932,10 @@ def _run_call(
 def _asked_over_limit(history: Sequence[dict[str, Any]], user_text: str) -> bool:
     """Whether any customer message so far, this turn's included, asked for a refund above
     the agent's limit."""
-    return any(asks_for_refund_above(text) for text in [*customer_messages(history), user_text])
+    return any(
+        asks_for_refund_above(text) or may_ask_for_refund_above(text)
+        for text in [*customer_messages(history), user_text]
+    )
 
 
 def _call_order_id(call: ToolCall) -> int | None:
@@ -690,7 +969,11 @@ def handoff_message(trigger: EscalationTrigger) -> str:
 
 
 def _escalate_unless_open(
-    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+    context: ToolContext,
+    trigger: EscalationTrigger,
+    order_id: int | None = None,
+    *,
+    reason: ReasonCode | None = None,
 ) -> Literal["open", "escalated", "failed"]:
     """Open a ticket unless the conversation already has one, so no second ticket is ever
     opened for the same case."""
@@ -700,15 +983,18 @@ def _escalate_unless_open(
     except Exception:
         logger.warning("Checking for an open ticket (%s) failed", trigger, exc_info=True)
         return "failed"
-    return "escalated" if _auto_escalate(context, trigger, order_id) else "failed"
+    return "escalated" if _auto_escalate(context, trigger, order_id, reason) else "failed"
 
 
 def _auto_escalate(
-    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+    context: ToolContext,
+    trigger: EscalationTrigger,
+    order_id: int | None = None,
+    reason: ReasonCode | None = None,
 ) -> bool:
-    # The reason is the trigger's code: nothing model-written or customer-written goes into
-    # an automatic ticket.
-    request = EscalationRequest(trigger=trigger, reason=trigger, order_id=order_id)
+    # The reason is a fixed code, by default the trigger's: nothing model-written or
+    # customer-written goes into an automatic ticket.
+    request = EscalationRequest(trigger=trigger, reason=reason or trigger, order_id=order_id)
     try:
         context.escalator.escalate(request)
     except Exception:

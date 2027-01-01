@@ -24,6 +24,7 @@ from agent.prompts import build_instructions
 from agent.service import AgentService
 from agent.tools.base import ORDER_NOT_FOUND, ToolContext
 from agent.tools.store_client import StoreClient
+from tests.address_replies import STORED_ADDRESS, TYPED_ADDRESS, address_reply
 from tests.agent_fakes import (
     FakeEscalator,
     InMemoryRecorder,
@@ -415,6 +416,54 @@ def test_address_of_another_customers_order_is_not_found_and_left_unchanged(
 
     assert result == json.loads(ORDER_NOT_FOUND.to_output())
     assert shipping_address(store, 2001) == before
+
+
+# An address change the customer asked for and the model only talked about (feature 23)
+
+STALL = "Shall I go ahead and change the shipping address?"
+
+
+def stalled_address_turn(store: TestClient, user_text: str, **kwargs: Any) -> list[str]:
+    """The model answers only in text; the split of the address is scripted after it."""
+    return converse(store, text_reply(STALL), address_reply(), user_text=user_text, **kwargs)
+
+
+def test_an_address_the_model_only_talked_about_is_changed_in_the_store(store: TestClient) -> None:
+    [raw] = stalled_address_turn(store, f"Change order 1003 to {TYPED_ADDRESS}")
+
+    assert json.loads(raw)["decision"] == "Allowed"
+    assert shipping_address(store, 1003) == STORED_ADDRESS
+
+
+@pytest.mark.parametrize(
+    ("order_id", "text"),
+    [
+        (1004, f"Change order 1004 to {TYPED_ADDRESS}"),
+        (1002, f"Change order 1002 to {TYPED_ADDRESS}"),
+        (2001, f"Change order 2001 to {TYPED_ADDRESS}"),
+        (1003, f"Change order 1003 and order 1004 to {TYPED_ADDRESS}"),
+        (1003, f"Is it possible to change order 1003 to {TYPED_ADDRESS}?"),
+        (1003, f"Don't change order 1003 to {TYPED_ADDRESS}"),
+    ],
+    ids=["shipped", "delivered", "someone-elses", "two-named", "question", "negated"],
+)
+def test_an_address_the_loop_may_not_change_stays_in_the_store(
+    store: TestClient, order_id: int, text: str
+) -> None:
+    before = shipping_address(store, order_id)
+
+    stalled_address_turn(store, text)
+
+    assert shipping_address(store, order_id) == before
+
+
+def test_a_placed_order_of_another_customer_keeps_its_address(store: TestClient) -> None:
+    # Order 1003 has not shipped, so only the ownership check stands in the way.
+    before = shipping_address(store, 1003)
+
+    stalled_address_turn(store, f"Change order 1003 to {TYPED_ADDRESS}", customer_id=2)
+
+    assert shipping_address(store, 1003) == before
 
 
 # AC6: escalation creates a ticket

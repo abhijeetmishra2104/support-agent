@@ -1,0 +1,1 @@
+Your last reply was not sent, because it was cut off or held a tool call written as plain text. The customer has not seen it. If you need a tool, call it properly now. Otherwise write your complete reply to the customer, as plain text that starts on the first line. Do not mention this check.
