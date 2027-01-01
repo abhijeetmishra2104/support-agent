@@ -216,6 +216,12 @@ _REFUND_REQUESTS: Final = tuple(
         rf"{_AMOUNT}\s+back\b",
         # "the full $159.00 refunded"
         rf"{_AMOUNT}\s+refunded\b",
+        # "I'd like a refund for the one candle, which is $26.00". A request word is part of
+        # it, because "my refund for the candle, which is $26.00, is late" asks for nothing.
+        r"\b(?:want|need|like|get|give\s+me|issue|process|request(?:ing)?)\s+"
+        r"(?:(?:a|the|my|full|partial)\s+){0,2}refund\s+(?:for|on)\s+"
+        r"(?:[\w'#-]+\s+){0,7}?[\w'#-]+,\s+which\s+(?:is|was|costs?|comes\s+to)\s+"
+        rf"{_AMOUNT}(?!\s+(?:each|apiece|per)\b)",
     )
 )
 # An amount followed by what was bought may be that thing's price rather than the refund
