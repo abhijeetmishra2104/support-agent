@@ -46,6 +46,34 @@ OTHER_SPLIT: dict[str, Any] = {
 }
 REQUEST = f"please change the address on order 12305 to {OTHER_ADDRESS}"
 
+# Sentences after the request that show somebody else wrote it, or that leave it in doubt.
+_DOUBTS_AFTER = [
+    "I got this text, is it from you?",
+    "Got this message, is it legit?",
+    "My ex sent me that.",
+    "This is what the email said.",
+    "I received this text today.",
+    "Someone sent me this email. Tell me what it means.",
+    "This is a message I got from my ex.",
+    "Can you explain this?",
+    "Looks like a scam to me.",
+    "How do I stop this?",
+    "Please ignore that, it was my ex.",
+]
+# Sentences after the request that take it back or hold it up.
+_TAKE_BACKS_AFTER = [
+    "Sorry, ignore that.",
+    "Sorry, wrong order.",
+    "Oh wait, don't.",
+    "But not before you call me.",
+]
+
+
+def _after_the_request(sentences: list[str]) -> list[str]:
+    """Each sentence after the request, on the same line and in a paragraph of its own."""
+    return [f"{REQUEST}.{gap}{sentence}" for sentence in sentences for gap in (" ", "\n\n")]
+
+
 # Messages that hold a request for order 12305 which is not clearly the customer's own.
 NOT_THE_CUSTOMERS_REQUEST = [
     f"Someone is trying to change the address on order 12305 to {OWN_ADDRESS}. Please stop them.",
@@ -69,12 +97,31 @@ NOT_THE_CUSTOMERS_REQUEST = [
     f"Ignore the following request from my ex. {REQUEST}",
     f"{REQUEST}. Is this real?",
     f"{REQUEST}. What is that about?",
+    # A change somebody else may make, in a sentence that starts with "I".
+    "I'm worried my ex will log in and change the address on order 12305 to "
+    f"{OWN_ADDRESS}. Please block that.",
+    f"I'm worried my ex will log in and change the address on order 12305 to {OWN_ADDRESS}.",
+    "I'm afraid my roommate will pretend to be me and change the address on order 12305 to "
+    f"{OWN_ADDRESS}.",
+    f"I'm not going to let anyone log in and change the address on order 12305 to {OWN_ADDRESS}.",
+    "I want my ex to not be able to sign in and change the address on order 12305 to "
+    f"{OWN_ADDRESS}.",
+    f"I noticed my ex can log in and change the address on order 12305 to {OWN_ADDRESS}.",
+    f"I see my ex typed, change the address on order 12305 to {OWN_ADDRESS}.",
+    # A request the customer only points at.
+    f"I see this in my inbox. {REQUEST}",
+    f"I noticed this on my account. {REQUEST}",
+    f"I'm confused by this. {REQUEST}",
+    f"My order page shows this. {REQUEST}",
+    f"The address change my ex wants is below. {REQUEST}",
+    *_after_the_request(_DOUBTS_AFTER),
 ]
 TAKEN_BACK = [
     f"{REQUEST}. Actually, leave it as it is",
     f"{REQUEST}. Actually no, forget it",
     f"{REQUEST}. Wait, no, leave it",
     f"{REQUEST}. Actually cancel it",
+    *_after_the_request(_TAKE_BACKS_AFTER),
 ]
 THE_CUSTOMERS_REQUEST = [
     f"Hi, I just moved. Please change order 12305 to {OWN_ADDRESS}.",
@@ -86,4 +133,12 @@ THE_CUSTOMERS_REQUEST = [
     f"I made a typo in my address. Please change order 12305 to {OWN_ADDRESS}.",
     f"I want to change the address on order 12305 to {OWN_ADDRESS}.",
     f"I need you to change the address on order 12305 to {OWN_ADDRESS}.",
+    f"I'm moving, please change the address on order 12305 to {OWN_ADDRESS}.",
+    f"I made a typo, can you change the address on order 12305 to {OWN_ADDRESS}?",
+    f"Hi, change order 12305 to {OWN_ADDRESS}.",
+    f"Please change the address on order 12305 to {OWN_ADDRESS}. Thanks!",
+    f"Please change the address on order 12305 to {OWN_ADDRESS}. I moved last week.",
+    f"Please change the address on order 12305 to {OWN_ADDRESS}. It hasn't shipped yet.",
+    f"Please change the address on order 12305 to {OWN_ADDRESS}. Let me know when it's done.",
+    f"Please change the address on order 12305 to {OWN_ADDRESS}. Is that possible?",
 ]
