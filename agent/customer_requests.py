@@ -21,6 +21,7 @@ Standard library and the policy limits only, so the module stays small and easy 
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
+from itertools import accumulate
 from typing import Final
 
 from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
@@ -1121,14 +1122,18 @@ def typed_runs(value: str, words: list[str]) -> list[Run]:
     """Every run of whole words that reads the same as the value: "Apt 12-C" stands in "apt
     12c", but "IL" does not stand in "will"."""
     target = plain(value)
+    joined = "".join(words)
+    if not target or target not in joined:
+        return []
+    # Where each word starts and ends in the joined text, so one search finds every run.
+    ends = {end: i + 1 for i, end in enumerate(accumulate(map(len, words)))}
+    starts = {end - len(words[i - 1]): i - 1 for end, i in ends.items()}
     runs: list[Run] = []
-    for start in range(len(words) if target else 0):
-        joined, end = "", start
-        while end < len(words) and len(joined) < len(target):
-            joined += words[end]
-            end += 1
-        if joined == target:
-            runs.append((start, end))
+    at = joined.find(target)
+    while at != -1:
+        if at in starts and at + len(target) in ends:
+            runs.append((starts[at], ends[at + len(target)]))
+        at = joined.find(target, at + 1)
     return runs
 
 
