@@ -386,7 +386,7 @@ def run_turn(
             return
         if must_escalate:
             status = _escalate_unless_open(
-                tool_context, "policy_requires_escalation", _call_order_id(must_escalate[0])
+                tool_context, "policy_requires_escalation", _order_id_in(must_escalate[0].arguments)
             )
             # "open": a person already has the case (the model escalated in this round, or
             # a ticket was open), so the model answers as before.
@@ -744,19 +744,28 @@ def _make_refund(
 
 
 def _refund_unconfirmed(current: Sequence[Mapping[str, Any]]) -> bool:
-    """Whether nobody knows if the turn's last create_refund went through, read from the
-    saved results. A later call that the policy decided settles it: the policy read the
-    refunds again. One that never got that far (bad arguments, not run) settles nothing."""
-    calls = {item.get("call_id") for item in current if item.get("name") == CREATE_REFUND.name}
-    for item in reversed(current):
-        if item.get("type") != "function_call_output" or item["call_id"] not in calls:
+    """Whether nobody knows if one of the turn's refunds went through, read from the saved
+    calls and results. Only a later call for the same order that the policy decided settles
+    it: the policy read that order's refunds again. A call that never got that far (bad
+    arguments, not run) settles nothing, and an unknown one whose order cannot be read stays
+    open under its own call id."""
+    orders = {
+        item["call_id"]: _order_id_in(item["arguments"])
+        for item in current
+        if item.get("type") == "function_call" and item.get("name") == CREATE_REFUND.name
+    }
+    unsettled: set[int | str] = set()
+    for item in current:
+        if item.get("type") != "function_call_output" or item["call_id"] not in orders:
             continue
         result = json.loads(item["output"])
+        order_id = orders[item["call_id"]]
+        refund = item["call_id"] if order_id is None else order_id
         if outcome_unknown(result):
-            return True
-        if result.get("decision") is not None:
-            return False
-    return False
+            unsettled.add(refund)
+        elif result.get("decision") is not None:
+            unsettled.discard(refund)
+    return bool(unsettled)
 
 
 def _unconfirmed_reply(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
@@ -987,14 +996,15 @@ def _asked_over_limit(customer_texts: Sequence[str]) -> bool:
     )
 
 
-def _call_order_id(call: ToolCall) -> int | None:
-    """The order a call named, for the ticket. Only read after the tool returned a policy
-    decision, which it gives only for an order it found on this customer's account."""
+def _order_id_in(arguments: str) -> int | None:
+    """The order a call's arguments name, or None. A ticket takes it only after the tool
+    returned a policy decision, which it gives only for an order it found on this customer's
+    account."""
     try:
-        arguments = json.loads(call.arguments)
+        parsed = json.loads(arguments)
     except ValueError:
         return None
-    value = arguments.get("order_id") if isinstance(arguments, dict) else None
+    value = parsed.get("order_id") if isinstance(parsed, dict) else None
     return value if type(value) is int else None
 
 
