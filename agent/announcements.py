@@ -270,14 +270,17 @@ def _sentence_claims(sentence: str) -> bool:
 
 
 def _claim_stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
-    """Not asked, denied, over or under a condition. A condition anywhere before a passive claim
-    counts ("When ..., tell them the case has been escalated"); before the agent's own, only
-    one in the same clause does ("When I checked, it was late, so I've escalated this")."""
+    return _CLOSED.search(sentence, match.end()) is None and is_asserted(sentence, match, own=own)
+
+
+def is_asserted(sentence: str, match: re.Match[str], *, own: bool) -> bool:
+    """Whether the matched claim is stated as done: not asked, denied or under a condition. A
+    condition anywhere before a passive claim counts ("When ..., tell them the case has been
+    escalated"); before the agent's own, only one in the same clause does ("When I checked,
+    it was late, so I've escalated this")."""
     start = match.start()
     asked = sentence.rstrip().endswith("?") and not _CLAUSE_BREAK.search(sentence, match.end())
     if asked or _NEGATION.search(sentence, _last_break(_STRETCH_BREAK, sentence, start), start):
-        return False
-    if _CLOSED.search(sentence, match.end()):
         return False
     condition_from = _last_break(_CLAUSE_BREAK, sentence, start) if own else 0
     return _NOT_NOW.search(sentence, condition_from, start) is None
