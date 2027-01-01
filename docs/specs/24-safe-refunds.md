@@ -15,8 +15,8 @@ Both are known limits in `docs/walkthrough/03-policy-and-write-tools.md`.
 
 - The refund request carries the agent's limits: most cents per order, most refunds in the window, and the window's days. The values come from `agent/policy/limits.py`; the backend holds no copy of them.
 - In one transaction the store locks the customer row, then the order row, always in that order. It then reads the refunds with fresh queries, checks its existing rules, then the agent's limits, and inserts.
-- Only refunds with `approved_by` "agent" count towards the limits. The semantics are exactly the policy's: every earlier agent refund on the order counts, whatever its date; the window is counted in UTC calendar days with day 30 inside; a refund dated in the future counts. The store uses its own clock, read after both locks are held, so a wait across midnight is judged by the day the refund is made.
-- An "agent" refund without all three limits is refused (422). A "human" refund skips the agent limits, takes both locks and obeys the store's existing rules.
+- Only refunds with `approved_by` "agent" count towards the limits. The semantics are exactly the policy's: every earlier agent refund on the order counts, whatever its date; the window is counted in UTC calendar days with day 30 inside; a refund dated in the future counts. The store uses its own clock, read after both locks are held, and saves that time as the refund's `created_at`, so a wait across midnight is judged and recorded on the day the refund is made.
+- An "agent" refund without all three limits is refused (422). A "human" refund that carries agent limits is refused too (422), so a limit someone sent is never silently ignored. Without them it skips the agent limits, takes both locks and obeys the store's existing rules.
 - Each limit has its own 409 code, the same name the policy already uses for it: `refund_above_agent_limit` (per order) and `agent_refund_limit_reached` (per customer). The agent turns both into `MustEscalate`, so a ticket opens as after any `MustEscalate`, and never into `Denied`.
 - The early check in `agent/policy/` stays. The store's check is the final guard, not a replacement.
 
@@ -36,6 +36,7 @@ Both are known limits in `docs/walkthrough/03-policy-and-write-tools.md`.
   - same key with any different detail: 409 `idempotency_key_reused`;
   - new key: the rules run, and the refund is inserted with its key.
 - The same key arriving at the same moment for different orders or customers is not serialised by the row locks. The UNIQUE constraint stops the second insert, and the store answers 409 `idempotency_key_reused`, not a 500.
+- In the agent, `idempotency_key_reused` can only mean a bug, so it gives the unknown result (`store_unavailable`), not a policy answer.
 
 ### One retry of the refund request
 
@@ -70,7 +71,7 @@ In the agent:
 
 Everywhere:
 
-- [ ] Existing tests keep what they assert. Only request bodies and the exact-field lists of the refund request change, to carry the new required fields.
+- [ ] Existing tests keep what they assert, apart from request bodies and exact-field lists that gain the new fields, and these four, which said that a refund is never sent twice: three in `test_store_client_retry.py` stop covering refunds and still cover every other write, and one in `test_refund_guard.py` expects exactly two requests with the same key. New tests pin the refund to one retry and one row.
 - [ ] Tests, lint and type checks pass, and the smoke subset shows no regression.
 
 ## Out of scope
