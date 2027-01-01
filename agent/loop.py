@@ -39,6 +39,11 @@ Those checks read fixed phrases. When they made no refund and the message mentio
 an amount, one extra model call reads what was asked for, and code checks its answer against
 the customer's words before making the refund the same way (agent/refund_reader.py).
 
+The address tool saves a postal code only when it is in the customer's own messages, which
+the loop passes to it. Without one its result asks for the code: no failure and no policy
+decision, so no ticket opens. A model still guessing at the round limit is replaced by a
+fixed question.
+
 When the reply about to go out says the case was escalated or handed to a person, or will
 be now (claims_handoff, promises_handoff), and no ticket is open, the loop opens one first.
 If that fails, a fixed message replaces the reply, so the customer is never told of a
@@ -147,6 +152,7 @@ from agent.refund_guard import (
 )
 from agent.refund_reader import checked_refund, reading_request, refundable_orders
 from agent.tools import is_write, run_tool, tool_definitions
+from agent.tools.addresses import ADDRESS_INCOMPLETE
 from agent.tools.base import (
     TOO_MANY_TOOL_CALLS,
     TOOL_NOT_RUN,
@@ -204,6 +210,10 @@ TOOL_FAILURE_MESSAGE = (
 # Used when the model's answer and its retry were both unusable. It promises nothing.
 BROKEN_REPLY_MESSAGE: Final = (
     "Sorry, something went wrong with my answer. Please send your message again."
+)
+# Used when the model keeps guessing a postal code instead of asking for it.
+POSTAL_CODE_QUESTION: Final = (
+    "I haven't changed the address yet. What is the postal code of the new address?"
 )
 
 Outcome = Literal["answered", "tool_limit", "model_failure", "tool_failures"]
@@ -337,6 +347,9 @@ def run_turn(
         if round_number == MAX_TOOL_ROUNDS:
             # These calls are not run, so they are not saved either: a saved call without
             # its result would make the next turn's request invalid.
+            if _waits_for_the_postal_code(current):
+                yield _canned_reply(recorder, POSTAL_CODE_QUESTION, "answered")
+                return
             yield _hand_off(recorder, tool_context, "round_limit", LIMIT_MESSAGE, "tool_limit")
             return
 
@@ -904,6 +917,13 @@ def failure_counts(history: Sequence[dict[str, Any]]) -> Counter[str]:
     return counts
 
 
+def _waits_for_the_postal_code(current: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the turn's last tool result only asked for the postal code. A model that kept
+    guessing one up to the round limit needs the customer's answer, not a person."""
+    outputs = [i.get("output") for i in current if i.get("type") == "function_call_output"]
+    return bool(outputs) and _error_code(outputs[-1]) == ADDRESS_INCOMPLETE.error
+
+
 def _is_failure(tool_name: str, error: str | None) -> bool:
     return tool_name not in NEVER_COUNTED_TOOLS and error in AUTO_ESCALATE_ERRORS
 
@@ -936,8 +956,7 @@ def _asked_over_limit(customer_texts: Sequence[str]) -> bool:
     """Whether any customer message so far, this turn's included, asked for a refund above
     the agent's limit."""
     return any(
-        asks_for_refund_above(text) or may_ask_for_refund_above(text)
-        for text in customer_texts
+        asks_for_refund_above(text) or may_ask_for_refund_above(text) for text in customer_texts
     )
 
 
