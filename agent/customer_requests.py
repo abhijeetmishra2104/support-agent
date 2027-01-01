@@ -3,9 +3,12 @@ above the agent's limit, a request for a full refund, a report of fraud or of an
 product, a request to change where an order ships, and the order numbers a message names.
 
 Each is a fixed, tested phrase list rather than a model, so every phrasing that counts can
-be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
-never grants anything, so a false positive costs at most a ticket. A missed phrasing leaves
-things as they were before: the model can still escalate on its own.
+be listed in a test. Some make the loop escalate or the policy refuse. Others, such as the
+amount to refund, a yes and a request to change an address, let the loop call a tool itself
+(agent/refund_guard.py, agent/refund_reader.py, agent/address_guard.py). None grants
+anything: that call goes through run_tool, so the policy decides. But a false positive there
+can make a refund or a change the customer did not ask for, so those lists are strict. A
+missed phrasing leaves the turn to the model.
 
 A request counts only when it is not negated, conditional or put off in its own words, and
 an amount counts only when it is tied to refund wording in the same sentence. A price, or an
