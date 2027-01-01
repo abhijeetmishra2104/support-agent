@@ -604,3 +604,55 @@ def test_no_call_is_made_when_the_model_called_create_refund(order_id: int) -> N
 
     assert h.refund_requests() == []
     assert made(h) == ([(CANDLES, 2600)] if order_id == CANDLES else [])
+
+
+# A wrong refusal on one order: the question comes before feature 22's correction, which would
+# ask "how much?" of a customer who has said so
+
+REFUSAL = "I'm sorry, I cannot refund this order."
+CORRECTION = (
+    f"Order {CANDLES} can be refunded: I can refund up to $52.00 on it right now. "
+    "How much would you like back?"
+)
+
+
+def test_a_refused_request_with_an_amount_is_refunded_not_corrected() -> None:
+    h = chat(look_up(CANDLES), *twice(REFUSAL))
+
+    events = h.run(ASK)
+
+    assert len(h.refund_requests()) == 1
+    assert made(h) == [(CANDLES, 2600)]
+    assert last_reply(events).text == f"Done: I've refunded $26.00 on order {CANDLES}."
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        refund_answer(asks=False),
+        refund_answer(CANDLES, "$52.00"),
+        refund_answer(BACKPACK, "$26.00"),
+        text_reply("not json"),
+        transient(),
+    ],
+    ids=["not-asking-now", "another-amount", "another-order", "not-json", "model-down"],
+)
+def test_a_refusal_is_corrected_when_the_answer_is_not_used(
+    answer: ModelResponse | Exception,
+) -> None:
+    h = chat(look_up(CANDLES), *twice(REFUSAL), answers=[answer])
+
+    events = h.run(ASK)
+
+    assert len(h.refund_requests()) == 1
+    assert_reply_sent_as_before(h, events, CORRECTION)
+
+
+def test_a_refused_request_without_an_amount_is_corrected_without_a_call() -> None:
+    assert_refunds_when_nothing_is_wrong()
+    h = chat(look_up(CANDLES), *twice(REFUSAL))
+
+    events = h.run(ASK.replace("a refund of $26.00", "a refund"))
+
+    assert h.refund_requests() == []
+    assert_reply_sent_as_before(h, events, CORRECTION)
