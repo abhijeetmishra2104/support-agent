@@ -34,7 +34,7 @@ from tests.agent_fakes import (
 if TYPE_CHECKING:
     from agent.llm import ModelResponse
     from agent.loop import ReplyEvent, TurnEvent
-    from agent.tools.base import MemoryNote
+    from agent.tools.base import MemoryAccess, MemoryNote
 
 INSTRUCTIONS = "You are the store's support agent. Today is 2026-12-11."
 
@@ -99,7 +99,9 @@ class Harness:
         *steps: ModelResponse | Exception,
         escalator: FakeEscalator | None = None,
         store: FakeStore | None = None,
+        memory: MemoryAccess | None = None,
     ) -> None:
+        self.memory = memory
         self.model = ScriptedModel(steps)
         self.store = store if store is not None else policy_store()
         self.escalator = escalator if escalator is not None else FakeEscalator()
@@ -118,7 +120,13 @@ class Harness:
         """`context_tokens` 0 leaves the keyword out, so the loop's own default applies."""
         from agent.loop import run_turn
 
-        context = tool_context(1, self.store.transport, now=FAKE_NOW, escalator=self.escalator)
+        context = tool_context(
+            1,
+            self.store.transport,
+            now=FAKE_NOW,
+            escalator=self.escalator,
+            memory=self.memory,
+        )
         turn = functools.partial(
             run_turn,
             model=self.model,

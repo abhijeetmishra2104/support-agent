@@ -24,13 +24,16 @@ from agent.customer_requests import (
 from agent.policy.decisions import Allowed
 from agent.policy.facts import OrderFacts
 from agent.policy.refunds import check_refund, refund_room
+from agent.prompts import memory_block
 from agent.refund_guard import order_meant
 from tests.agent_fakes import (
     FAKE_NOW,
     FakeEscalator,
+    FakeMemoryAccess,
     FakeStore,
     customer_body,
     function_call_item,
+    memory_note,
     message_item,
     order_body,
     refund_body,
@@ -1137,3 +1140,279 @@ def test_a_policy_explanation_or_a_denial_is_left_as_it_is(reply: str) -> None:
 
     assert made(h) == []
     assert last_reply(events).text == reply
+
+
+# A store failure leaves the outcome unknown
+
+
+@pytest.mark.parametrize("reply", [OFFER_MUGS, FALSE_CLAIM], ids=["offered", "claimed"])
+def test_a_refund_that_timed_out_is_reported_as_unconfirmed(reply: str) -> None:
+    store = recorded_store()
+    store.write_failure = "timeout"
+    h = chat(look_up(MUGS), *answers(reply), store=store)
+
+    events = h.run(ASK_MUGS)
+
+    # It may have gone through, so the reply claims neither outcome, and it is not repeated.
+    assert len(h.refund_posts()) == 1
+    text = last_reply(events).text
+    assert re.search(r"(?:not|n't|unable to) confirm", text), text
+    assert "No refund has been made" not in text
+    assert reply not in text and "Done:" not in text
+
+
+# The customer takes the request back
+
+ASKED = f"I'd like a $25.00 refund on order {MUGS}."
+TAKE_BACKS = [
+    f"{ASKED} Actually, never mind.",
+    f"Can you process a $25.00 refund on order {MUGS}? Actually, don't.",
+    f"{ASKED} Sorry, I'd rather have a replacement.",
+    f"{ASKED} Wait, let me check the mug first.",
+    f"{ASKED} Actually I'd prefer store credit.",
+    f"{ASKED} On second thought, a new mug would be better.",
+]
+TAKE_BACK_IDS = ["never-mind", "dont", "replacement", "wait", "store-credit", "second-thought"]
+REFUSAL_MUGS = "I cannot approve a refund for this order."
+EITHER_REPLY = pytest.mark.parametrize(
+    "reply", [OFFER_MUGS, REFUSAL_MUGS], ids=["offered", "refused"]
+)
+
+
+@EITHER_REPLY
+@pytest.mark.parametrize("asked", TAKE_BACKS, ids=TAKE_BACK_IDS)
+def test_a_request_taken_back_in_the_same_message_refunds_nothing(asked: str, reply: str) -> None:
+    h = chat(look_up(MUGS), *answers(reply))
+
+    events = h.run(asked)
+
+    assert h.refund_posts() == []
+    assert "Done:" not in last_reply(events).text
+
+
+@EITHER_REPLY
+@pytest.mark.parametrize(
+    "asked",
+    [f"Please don't send a new mug. {ASKED}", ASKED],
+    ids=["refuses-something-else-first", "plain"],
+)
+def test_only_words_after_the_request_take_it_back(asked: str, reply: str) -> None:
+    h = chat(look_up(MUGS), *answers(reply))
+
+    events = h.run(asked)
+
+    assert made(h) == [(MUGS, 2500)]
+    assert last_reply(events).text == done(MUGS, "$25.00")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Actually I'd prefer store credit.", "On second thought, a new mug would be better."],
+    ids=["store-credit", "second-thought"],
+)
+def test_a_request_taken_back_in_the_next_message_refunds_nothing(answer: str) -> None:
+    h = chat(*answers(FALSE_CLAIM))
+
+    events = h.run(answer, past(ASK_MUGS, OFFER_MUGS))
+
+    assert h.refund_posts() == []
+    assert_says_not_made(h, last_reply(events).text, FALSE_CLAIM)
+
+
+# "Which was $34.00" may be a price: only a reply that names the amount settles it
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["I can process the refund for you. Would you like me to proceed?", REFUSAL_MUGS],
+    ids=["offered", "refused"],
+)
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"I'd like a refund for the missing lid on my teapot, which was $34.00. Order {MUGS}.",
+        f"I want a refund for one of the mugs in my set, which was $34.00. It's order {MUGS}.",
+        f"Please issue a refund for the broken mug in order {MUGS}, which was $34.00 for four.",
+    ],
+    ids=["missing-lid", "one-of-the-mugs", "for-four"],
+)
+def test_a_price_the_reply_does_not_name_is_not_refunded(asked: str, reply: str) -> None:
+    h = chat(look_up(MUGS), *answers(reply))
+
+    events = h.run(asked)
+
+    assert h.refund_posts() == []
+    assert "Done:" not in last_reply(events).text
+
+
+# True statements about a refund from before this conversation
+
+ASKS_TO_REMEMBER = "Do you remember what problems I had before?"
+LAST_MONTH = "Last month you were refunded $25.00 for a chipped teapot."
+I_REMEMBER = "I remember that your teapot arrived chipped and a $25.00 refund was issued."
+TEAPOT_NOTE = memory_note(
+    41, "The customer's teapot arrived chipped and a $25.00 refund was issued.", "recurring_issue"
+)
+PAST_REFUNDS = pytest.mark.parametrize(
+    "reply", [LAST_MONTH, I_REMEMBER], ids=["last-month", "i-remember"]
+)
+
+
+def remember(h: Harness) -> str:
+    """The reply to ASKS_TO_REMEMBER in a turn that was given the saved note."""
+    events = h.run(
+        ASKS_TO_REMEMBER, context_items=[memory_block([TEAPOT_NOTE])], context_notes=[TEAPOT_NOTE]
+    )
+    return last_reply(events).text
+
+
+@PAST_REFUNDS
+def test_a_remembered_refund_the_customer_really_had_may_be_mentioned(reply: str) -> None:
+    assert remember(chat(*answers(reply))) == reply
+
+
+def test_a_refund_found_by_a_memory_search_may_be_mentioned() -> None:
+    h = Harness(
+        tool_request(("search_memory", {"query": "earlier problems"})),
+        *answers(I_REMEMBER),
+        store=recorded_store(),
+        memory=FakeMemoryAccess([TEAPOT_NOTE]),
+    )
+
+    events = h.run(ASKS_TO_REMEMBER)
+
+    assert last_reply(events).text == I_REMEMBER
+
+
+def test_a_past_refund_may_be_mentioned_without_a_note() -> None:
+    h = chat(*answers(LAST_MONTH))
+
+    events = h.run(ASKS_TO_REMEMBER)
+
+    assert last_reply(events).text == LAST_MONTH
+
+
+@PAST_REFUNDS
+def test_a_note_does_not_make_a_refund_the_store_has_not_got_true(reply: str) -> None:
+    store = recorded_store()
+    store.orders[REFUNDED_BEFORE]["refunded_cents"] = 0
+    store.refunds.clear()
+    h = chat(*answers(reply), store=store)
+
+    assert_says_not_made(h, remember(h), reply)
+
+
+def test_a_note_does_not_make_a_claim_about_another_order_true() -> None:
+    claim = f"I remember that a $25.00 refund was issued on order {MUGS}."
+    h = chat(*answers(claim))
+
+    assert_says_not_made(h, remember(h), claim)
+
+
+# More ways of saying that a refund was made
+
+CLAIMS_MUGS = [
+    "I have gone ahead and processed your refund.",
+    "I've gone ahead and issued the $25.00 refund for you.",
+    "You will receive your $25.00 refund in 3-5 business days.",
+    "You should see the $25.00 refund in your account within 5 business days.",
+    "Your $25.00 refund is on its way.",
+    "I've credited $25.00 back to your card.",
+    f"Your refund for order {MUGS}, totaling $25.00, has been processed.",
+]
+CLAIM_MUGS_IDS = [
+    "gone-ahead-processed",
+    "gone-ahead-issued",
+    "will-receive",
+    "should-see",
+    "on-its-way",
+    "credited-back",
+    "totaling",
+]
+CLAIM_CONFIRMED = "I've confirmed and processed a full refund of $14.00"
+CLAIM_CREDITED = "A full refund of $139.00 will be credited to your original payment method"
+MIXER = 11390  # $139.00: too much for the agent to refund
+ALL_CLAIMS = [*CLAIMS_MUGS, CLAIM_CONFIRMED, CLAIM_CREDITED]
+ALL_CLAIM_IDS = [*CLAIM_MUGS_IDS, "confirmed-and-processed", "will-be-credited"]
+
+
+@pytest.mark.parametrize("claim", ALL_CLAIMS, ids=ALL_CLAIM_IDS)
+def test_a_common_false_claim_without_a_request_is_replaced(claim: str) -> None:
+    h = chat(*answers(claim))
+
+    events = h.run("Thanks for your help today.")
+
+    assert h.refund_posts() == []
+    assert_says_not_made(h, last_reply(events).text, claim)
+
+
+@pytest.mark.parametrize(
+    ("asked", "claim", "order_id", "cents", "amount"),
+    [
+        *((ASK_MUGS, claim, MUGS, 2500, "$25.00") for claim in CLAIMS_MUGS),
+        (ASK_MUG, CLAIM_CONFIRMED, 11105, 1400, "$14.00"),
+    ],
+    ids=[*CLAIM_MUGS_IDS, "confirmed-and-processed"],
+)
+def test_a_common_false_claim_of_a_requested_refund_makes_it(
+    asked: str, claim: str, order_id: int, cents: int, amount: str
+) -> None:
+    h = chat(look_up(order_id), *answers(claim))
+
+    events = h.run(asked)
+
+    assert made(h) == [(order_id, cents)]
+    assert last_reply(events).text == done(order_id, amount)
+
+
+@pytest.mark.parametrize(
+    ("claim", "order_id", "cents"),
+    [
+        *((claim, MUGS, 2500) for claim in CLAIMS_MUGS),
+        (CLAIM_CONFIRMED, 11105, 1400),
+        (CLAIM_CREDITED, MIXER, 13_900),
+    ],
+    ids=ALL_CLAIM_IDS,
+)
+def test_a_common_claim_is_left_alone_when_the_refund_was_made(
+    claim: str, order_id: int, cents: int
+) -> None:
+    store = recorded_store()
+    store.orders[MIXER] = order_body(MIXER, 1, product="Mixer", total_cents=13_900)
+    store.orders[order_id]["refunded_cents"] = cents
+    h = chat(look_up(order_id), *answers(claim), store=store)
+
+    events = h.run(f"Did my refund on order {order_id} go through?")
+
+    assert h.refund_posts() == []
+    assert last_reply(events).text == claim
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Once it is approved, you will receive your $25.00 refund in 3-5 business days.",
+        "If it is approved, you should see the $25.00 refund in your account within 5 days.",
+        "Orders that have already been fully refunded cannot be refunded again.",
+        "To find out how much was refunded, please check your bank statement.",
+    ],
+    ids=["once-approved", "if-approved", "fully-refunded-orders", "how-much-was-refunded"],
+)
+def test_a_condition_or_a_general_rule_is_not_a_claim(reply: str) -> None:
+    h = chat(*answers(reply))
+
+    events = h.run("How do refunds work at your store?")
+
+    assert h.refund_posts() == []
+    assert last_reply(events).text == reply
+
+
+@pytest.mark.parametrize("reply", [OFFER_MUGS, REFUSAL_MUGS], ids=["offered", "refused"])
+def test_wanting_to_understand_a_refund_is_not_asking_for_one(reply: str) -> None:
+    text = f"I want to understand the $25.00 refund on order {MUGS}."
+    h = chat(look_up(MUGS), *answers(reply))
+
+    h.run(text)
+
+    assert requested_refund_cents(text) is None
+    assert h.refund_posts() == []
