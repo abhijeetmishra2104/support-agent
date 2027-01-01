@@ -508,7 +508,7 @@ _REQUEST_WORD: Final = re.compile(
 # what is asked for is news of a refund. "Can you check and give me a refund of $20?" goes on
 # to ask for one. "About" before an amount only means roughly.
 _NEWS: Final = re.compile(
-    r"\b(?:tell|explain|information|info|details?|status|update|question|check|confirm|know|see"
+    r"\b(?:tell|explain|understand|information|info|details?|status|update|question|check|confirm|know|see"
     r"|happened|about(?!\s+(?:\$|usd|\d)))\b"
 )
 _ASKS_TO_GET: Final = re.compile(

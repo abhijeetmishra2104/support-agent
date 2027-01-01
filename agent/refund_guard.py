@@ -247,11 +247,12 @@ def claim_correction(
     shown, unknown = _refund_evidence(items)
     about = named_order_ids(f"{user_text} {reply_text}") or looked_up_orders(items)
     try:
-        if all(only_approved for _, only_approved in claims) and (
-            # A colleague may have approved it in the ticket, and after a failed attempt the
-            # policy's own answer was that it is allowed.
-            unknown or context.escalator.is_escalated()
-        ):
+        kinds = {kind for _, kind in claims}
+        # After a failed attempt the policy's own answer was that it is allowed.
+        if kinds == {"approved"} and unknown:
+            return None
+        # A colleague may have approved it in the ticket.
+        if "made" not in kinds and context.escalator.is_escalated():
             return None
         refunded = {
             order.id

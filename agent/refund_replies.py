@@ -7,7 +7,7 @@ else, sets a condition or names another amount agrees to nothing.
 """
 
 import re
-from typing import Final
+from typing import Final, Literal
 
 from agent.announcements import is_asserted
 from agent.customer_requests import amounts_in
@@ -163,18 +163,26 @@ _THE: Final = (
 _DETAILS: Final = (
     r"(?:\s+request)?(?:\s+\([^()]{1,40}\))?"
     r"(?:\s+(?:of|for|on|to|from)(?:\s+[^\s;:]*[^\s;:,]){1,16}?)?"
+    rf"(?:,\s+totall?ing\s+{_AMOUNT},)?"
 )
 _BY_SOMEONE: Final = r"(?!\s+(?:and\s+\w+\s+)?by\b(?!\s+me\b))"
 _OWN_CLAIM: Final = re.compile(
-    rf"\b(?:i|we)(?:'ve|\s+have)?\s+{_DONE_ADVERBS}"
-    rf"(?:(?P<verb>{_MADE})\s+{_THE}refund\b|refunded\b)"
+    rf"\b(?:i|we)(?:'ve|\s+have)?\s+{_DONE_ADVERBS}(?:(?:gone\s+ahead|confirmed)\s+and\s+)?"
+    rf"(?:(?P<verb>{_MADE})\s+{_THE}refund\b|refunded\b|credited\s+{_AMOUNT})"
 )
 _PASSIVE_CLAIM: Final = re.compile(
     rf"\brefund{_DETAILS}\s+(?:(?:has|have)\s+{_DONE_ADVERBS}been|was|were)\s+{_DONE_ADVERBS}"
     rf"(?P<verb>{_MADE})\b{_BY_SOMEONE}"
     rf"|\brefund{_DETAILS}\s+is\s+(?:(?:now|already)\s+(?:processed|issued|made)"
     r"|(?:(?:now|already)\s+)?(?:complete|done))\b"
-    rf"|\b(?:(?:has|have)\s+{_DONE_ADVERBS}been|was|were)\s+{_DONE_ADVERBS}refunded\b{_BY_SOMEONE}"
+    # Not "orders that have been refunded" or "how much was refunded".
+    r"|(?<!\bthat\s)(?<!\bmuch\s)"
+    rf"\b(?:(?:has|have)\s+{_DONE_ADVERBS}been|was|were)\s+{_DONE_ADVERBS}refunded\b{_BY_SOMEONE}"
+)
+# Money said to be coming, which is as false when no refund was made.
+_COMING_CLAIM: Final = re.compile(
+    rf"\byou(?:'ll|\s+will|\s+should)\s+(?:receive|see|get)\s+{_THE}refund\b"
+    rf"|\brefund{_DETAILS}\s+(?:is\s+on\s+its\s+way|will\s+be\s+credited)\b"
 )
 # What somebody said about a refund is no claim of the agent's, nor is a general rule.
 _REPORTED: Final = re.compile(
@@ -187,20 +195,29 @@ _REPORTED: Final = re.compile(
 _OR_NOT: Final = re.compile(r"\s+or\b")
 
 
-def refund_claims(reply: str) -> list[tuple[str, bool]]:
-    """Each sentence that says a refund was made, and whether it says only "approved". A
-    plan, a question, a denial, a condition and a rule ("refunds are processed within 5
-    days") are not claims, nor is a refund somebody else is said to have approved."""
-    claims: list[tuple[str, bool]] = []
-    for sentence in _sentences(reply):
-        for pattern, own in ((_OWN_CLAIM, True), (_PASSIVE_CLAIM, False)):
-            match = pattern.search(sentence)
-            if (
-                match
-                and is_asserted(sentence, match, own=own)
-                and not _REPORTED.search(sentence, 0, match.start())
-                and not _OR_NOT.match(sentence, match.end())
-            ):
-                claims.append((sentence, match.group("verb") == "approved"))
-                break
-    return claims
+Claim = Literal["made", "approved", "coming"]
+
+
+def refund_claims(reply: str) -> list[tuple[str, Claim]]:
+    """Each sentence that says a refund was made, was approved or is on its way. A plan, a
+    question, a denial, a condition and a rule ("refunds are processed within 5 days") are
+    not claims, nor is a refund somebody else is said to have approved."""
+    return [(s, claim) for s in _sentences(reply) if (claim := _claim_in(s)) is not None]
+
+
+def _claim_in(sentence: str) -> Claim | None:
+    for pattern, own in ((_OWN_CLAIM, True), (_PASSIVE_CLAIM, False)):
+        match = pattern.search(sentence)
+        if match and _stands(sentence, match, own=own) and not _OR_NOT.match(sentence, match.end()):
+            return "approved" if match.group("verb") == "approved" else "made"
+    coming = _COMING_CLAIM.search(sentence)
+    # A condition after it counts too: "you will receive the refund once it is approved".
+    if coming and _stands(sentence, coming, own=False) and not _CONDITION.search(sentence):
+        return "coming"
+    return None
+
+
+def _stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
+    return is_asserted(sentence, match, own=own) and not _REPORTED.search(
+        sentence, 0, match.start()
+    )
