@@ -783,12 +783,18 @@ def _may_ask_for_refund(sentence: str) -> bool:
     )
 
 
-# "Which was $34.00", "order 1001 was $300", "it cost $34.00", "I paid $34.00", "I was charged
-# $34.00": what something cost. "All I wanted was $250.00" is a request.
+# "Which was $34.00", "order 1001 was $300", "it cost $34.00", "I paid $34.00": what something
+# cost. "All I wanted was $250.00" is a request.
 _PRICE_LEAD: Final = re.compile(
-    r"\b(?:(?:which|it|they|that)\s+(?:is|comes\s+to)|(?<!\bwanted\s)(?:was|were)|costs?|paid|spent"
-    r"|charged(?:\s+me)?|price\s+(?:is|was|of)"
+    r"\b(?:(?:which|it|they|that)\s+(?:is|comes\s+to)|(?<!\bwanted\s)(?:was|were)|costs?|paid|price\s+(?:is|was|of)"
     r"|(?:bought|ordered)\s+(?:it|them)\s+for)\s+(?:only\s+|about\s+)?$"
+)
+# "I was charged $200.00 and it arrived scratched" names a price too, unless the charge itself is
+# what they want back.
+_CHARGE_LEAD: Final = re.compile(r"\b(?:spent|charged(?:\s+me)?)\s+(?:only\s+|about\s+)?$")
+_WANTS_CHARGE_BACK: Final = re.compile(
+    r"\b(?:by\s+mistake|too\s+much|wrongly|twice|in\s+error|(?:it|that|all|this)\s+(?:all\s+)?back"
+    r"|(?:that|the)\s+(?:money|amount)(?:\s+back)?)\b"
 )
 
 
@@ -810,11 +816,12 @@ def is_only_a_price(text: str, cents: int) -> bool:
 
 def _amounts_not_prices(text: str) -> set[int]:
     lowered = text.lower()
+    leads = [_PRICE_LEAD] if _WANTS_CHARGE_BACK.search(lowered) else [_PRICE_LEAD, _CHARGE_LEAD]
     return {
         _amount_cents(m.group())
         for m in _ANY_AMOUNT.finditer(lowered)
         if not _PRICED_NEXT.match(lowered, m.end())
-        and not _PRICE_LEAD.search(lowered[max(0, m.start() - 40) : m.start()])
+        and not any(lead.search(lowered[max(0, m.start() - 40) : m.start()]) for lead in leads)
     }
 
 
