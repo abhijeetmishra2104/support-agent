@@ -60,13 +60,35 @@ def _next_id(prefix: str) -> str:
 # Model side
 
 
+# The schema name of the loop's own call that reads a refund request (feature 23).
+REFUND_REQUEST = "refund_request"
+
+
+def refund_answer(
+    order_id: object = None, amount: object = None, *, asks: object = True
+) -> ModelResponse:
+    """The model's answer to the call that reads a refund request."""
+    answer = {"asks_for_refund_now": asks, "order_id": order_id, "amount": amount}
+    return text_reply(json.dumps(answer), request_id="req_refund")
+
+
 class ScriptedModel:
-    """A ModelClient that returns or raises the scripted steps in order, one per call."""
+    """A ModelClient that returns or raises the scripted steps in order, one per call.
+
+    The call that reads a refund request takes its answer from `refund_answers`, and when
+    that is empty it is told that none is asked for, so a test about something else need not
+    script it. It is kept in `requests` like any other call, so counts include it.
+    """
 
     def __init__(
-        self, steps: Iterable[ModelResponse | Exception] = (), model: str = FAKE_MODEL
+        self,
+        steps: Iterable[ModelResponse | Exception] = (),
+        model: str = FAKE_MODEL,
+        *,
+        refund_answers: Iterable[ModelResponse | Exception] = (),
     ) -> None:
         self._steps: list[ModelResponse | Exception] = list(steps)
+        self._refund_answers: list[ModelResponse | Exception] = list(refund_answers)
         self._model = model
         self.requests: list[ModelRequest] = []
         # Called with each request before its step is returned, so a test can act while
@@ -95,9 +117,14 @@ class ScriptedModel:
         )
         if self.before_call is not None:
             self.before_call(self.requests[-1])
-        if not self._steps:
+        if (request.text_format or {}).get("name") == REFUND_REQUEST:
+            step = (
+                self._refund_answers.pop(0) if self._refund_answers else refund_answer(asks=False)
+            )
+        elif not self._steps:
             raise AssertionError("ScriptedModel was called more times than it was scripted for")
-        step = self._steps.pop(0)
+        else:
+            step = self._steps.pop(0)
         if isinstance(step, Exception):
             raise step
         return step

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from tests.agent_fakes import (
     FAKE_NOW,
+    REFUND_REQUEST,
     FakeEscalator,
     FakeStore,
     InMemoryRecorder,
@@ -32,7 +33,7 @@ from tests.agent_fakes import (
 )
 
 if TYPE_CHECKING:
-    from agent.llm import ModelResponse
+    from agent.llm import ModelRequest, ModelResponse
     from agent.loop import ReplyEvent, TurnEvent
     from agent.tools.base import MemoryAccess, MemoryNote
 
@@ -100,9 +101,10 @@ class Harness:
         escalator: FakeEscalator | None = None,
         store: FakeStore | None = None,
         memory: MemoryAccess | None = None,
+        refund_answers: Sequence[ModelResponse | Exception] = (),
     ) -> None:
         self.memory = memory
-        self.model = ScriptedModel(steps)
+        self.model = ScriptedModel(steps, refund_answers=refund_answers)
         self.store = store if store is not None else policy_store()
         self.escalator = escalator if escalator is not None else FakeEscalator()
         self.recorder = InMemoryRecorder()
@@ -156,6 +158,12 @@ class Harness:
 
     def calls(self) -> int:
         return len(self.model.requests)
+
+    def refund_requests(self) -> list[ModelRequest]:
+        """The calls that asked the model to read a refund request."""
+        return [
+            r for r in self.model.requests if (r.text_format or {}).get("name") == REFUND_REQUEST
+        ]
 
     def recorded_text(self) -> str:
         return json.dumps([item.item for item in self.recorder.items])
