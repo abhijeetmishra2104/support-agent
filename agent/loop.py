@@ -46,7 +46,8 @@ saves the held-back reply as the turn's reply (the follow-up instruction is neve
 
 A broken reply (a blank first line, or a raw tool call tag) is held back the same way and
 shares that one extra call, but its text is not put in the new request and is never sent or
-saved: if no usable answer follows, the customer is asked to say it again.
+saved: if no usable answer follows, the customer is told which refund or address change the
+turn made, or, when it made none, is asked to say it again.
 
 The service may hand the loop context items (the block of saved notes, or past
 transcripts) to send ahead of the conversation. They are rebuilt for every turn and never
@@ -306,7 +307,7 @@ def run_turn(
             # One plain request outside the conversation, so there is nothing to fit.
             ask = functools.partial(_ask_besides_the_turn, model, recorder, sleep, clock)
             end = _TurnEnd(user_text, history, current, called, tool_context, recorder, ask)
-            yield from _final_events(end, _reply_to_send(response, held_back))
+            yield from _final_events(end, _reply_to_send(response, held_back, current))
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -670,8 +671,9 @@ def _change_address(end: _TurnEnd) -> Generator[TurnEvent, None, ReplyEvent | No
     result = yield from _own_call(end, "change_shipping_address", arguments)
     if result.decision != "Allowed":
         return None
-    text = address_done_text(request.order_id, result.data["shipping_address"])
-    return _canned_reply(end.recorder, text, "answered")
+    # This reply replaces the model's, so it also confirms a refund the model just made.
+    done = address_done_text(request.order_id, result.data["shipping_address"])
+    return _canned_reply(end.recorder, " ".join([*_done_this_turn(end.current), done]), "answered")
 
 
 def _own_call(end: _TurnEnd, name: str, arguments: str) -> Generator[TurnEvent, None, ToolResult]:
@@ -704,20 +706,44 @@ def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
     return _send(end.recorder, reply)
 
 
-def _reply_to_send(response: ModelResponse, held_back: _HeldBack | None) -> _Reply:
+def _reply_to_send(
+    response: ModelResponse, held_back: _HeldBack | None, current: Sequence[Mapping[str, Any]]
+) -> _Reply:
     """The reply for the model's last answer. An empty or broken answer to the extra call
     falls back to an announced draft, as if no check had run: in the first full eval run, 24
     conversations got the generic failure message because the extra call came back empty,
     and a reply that announces an action still tells the customer more than that message
-    does. A broken reply is never a fallback."""
+    does. A broken reply is never a fallback. When the turn already made a refund or an
+    address change, the reply says so: asking for the message again could repeat it."""
     empty = not response.text.strip()
     if not empty and not is_broken_reply(response.text):
         return _Reply(response.text, "answered", response)
     if held_back is not None and held_back.reason == "announced":
         return _Reply(held_back.response.text, "answered", held_back.response)
+    if done := _done_this_turn(current):
+        return _Reply(" ".join(done), "answered")
     if empty and held_back is None:
         return _Reply(FAILURE_MESSAGE, "model_failure")
     return _Reply(BROKEN_REPLY_MESSAGE, "model_failure")
+
+
+def _done_this_turn(current: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A fixed confirmation of each refund and address change the model made in this turn,
+    from the saved tool results, which our own code wrote. Only a write that went through
+    carries the decision "Allowed"."""
+    texts: list[str] = []
+    for item in current:
+        if item.get("type") != "function_call_output":
+            continue
+        result = json.loads(item["output"])
+        if result.get("decision") != "Allowed":
+            continue
+        data = result["data"]
+        if "amount_cents" in data:
+            texts.append(refund_done_text(data["order_id"], data["amount_cents"]))
+        else:
+            texts.append(address_done_text(data["order_id"], data["shipping_address"]))
+    return texts
 
 
 def _extra_call_reason(
