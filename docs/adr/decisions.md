@@ -279,4 +279,6 @@
 - 2027-01-02: A code from an earlier conversation counts only when the same message names the new city, not whenever it was once typed: an old code on a new city would send the parcel to the wrong place.
 - 2027-01-02: Earlier messages are read only when this conversation's words do not hold the code, by the conversation's own customer and at most the latest 200, not on every turn: a normal change costs no query, and no argument of the model can choose whose messages are read.
 - 2027-01-02: Earlier messages count in full-history mode and after the customer deletes their memories, but not with memory off: off means nothing from the past is used, while deleting notes does not delete messages, and the check shows the model nothing. If the read fails, the agent asks.
-- 2027-01-02: A model that guesses postal codes up to the round limit is replaced by a fixed question, not handed to a person: only the customer knows the answer.
+- 2027-01-02: A turn that guesses postal codes up to the round limit hands off to a person like any other, not a fixed question: a question there skipped tickets the customer needed, such as for a report of fraud.
+- 2027-01-02: A postal code must hold a digit, not be any word the customer typed: "unknown" and "Springfield" were being saved.
+- 2027-01-02: An address call that only asked for the postal code does not count as an earlier try for the address guard, not as the refused and failed calls do: it wrote and decided nothing.
