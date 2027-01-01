@@ -41,6 +41,7 @@ from agent.loop import (
 from agent.prompts import follow_through_prompt, memory_block
 from agent.tools import tool_definitions
 from tests.agent_fakes import (
+    AGENT_LIMITS,
     CALL_LATENCY_MS,
     CUSTOMER_MARKER,
     FAKE_MODEL,
@@ -56,6 +57,7 @@ from tests.agent_fakes import (
     memory_note,
     order_body,
     permanent,
+    sent_key,
     text_reply,
     tool_context,
     tool_request,
@@ -334,7 +336,13 @@ def test_refund_from_the_extra_call_within_policy_is_written_once() -> None:
         RecordedRequest(
             "POST",
             "/orders/1001/refunds",
-            {"amount_cents": 1000, "reason": "Arrived damaged", "approved_by": "agent"},
+            {
+                "amount_cents": 1000,
+                "reason": "Arrived damaged",
+                "approved_by": "agent",
+                "agent_limits": AGENT_LIMITS,
+                "idempotency_key": sent_key(harness.store.writes[0].body),
+            },
         )
     ]
 

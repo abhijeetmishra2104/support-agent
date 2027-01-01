@@ -725,6 +725,20 @@ RouteName = Literal[
 # show the store's own wording never reaches the model.
 STORE_CONFLICT_MESSAGE = "Store rule hit on order 4242 for $987.65: call extension 5150."
 WriteFailure = Literal["connect", "timeout", "500"]
+# The limits of docs/policy.md as every agent refund carries them: $100.00 on one order, two
+# refunds in 30 days. Written out rather than read from agent/policy/limits.py, so a changed
+# limit fails a test.
+AGENT_LIMITS = {"max_cents_per_order": 10_000, "max_refunds_in_window": 2, "window_days": 30}
+# What the store accepts as a key, and what the agent makes: a random uuid4 in hex.
+_STORE_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
+_AGENT_KEY = re.compile(r"[0-9a-f]{32}")
+
+
+def sent_key(body: dict[str, Any]) -> str:
+    """The idempotency key in a refund request the agent sent, its format checked."""
+    key = body.get("idempotency_key")
+    assert isinstance(key, str) and _AGENT_KEY.fullmatch(key), f"no random key in {body}"
+    return key
 
 
 def _error(status: int, code: str, message: str) -> httpx2.Response:
@@ -749,6 +763,31 @@ def _is_id(value: object) -> bool:
     return type(value) is int and 1 <= value <= 2_147_483_647
 
 
+def _is_refund_request(body: Any) -> bool:
+    """A refund body the store accepts: an agent's needs its limits and a key; a human's
+    may not carry limits, and its key is optional."""
+    required = {"amount_cents", "reason", "approved_by"}
+    if not (
+        isinstance(body, dict)
+        and required <= set(body) <= required | {"agent_limits", "idempotency_key"}
+        and _is_id(body["amount_cents"])
+        and _is_text(body["reason"], 500)
+    ):
+        return False
+    limits, key = body.get("agent_limits"), body.get("idempotency_key")
+    if key is not None and not (isinstance(key, str) and _STORE_KEY.fullmatch(key)):
+        return False
+    if body["approved_by"] == "human":
+        return limits is None
+    return (
+        body["approved_by"] == "agent"
+        and key is not None
+        and isinstance(limits, dict)
+        and set(limits) == set(AGENT_LIMITS)
+        and all(_is_id(value) for value in limits.values())
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class RecordedRequest:
     method: str
@@ -762,6 +801,10 @@ class FakeStore:
     `requests` keeps every path asked for, in order; `calls` also keeps the method and the
     JSON body. Set `write_conflict` to answer every write with a 409 carrying that code, or
     `write_failure` to make every write fail as a store outage would. Reads still work.
+    Set `refund_conflict` to refuse only refunds, as the store does when a limit was reached
+    after the agent's check; tickets still open. The fake holds no agent limits of its own:
+    the tests against the real store cover those. A refund sent again with its key gets the
+    original back, as in the store.
     `failures` makes single routes fail, by route name, as an outage of that kind would.
     `add_reply` and `close_ticket` act as a person working the ticket would.
 
@@ -785,6 +828,7 @@ class FakeStore:
         self.requests: list[str] = []
         self.calls: list[RecordedRequest] = []
         self.write_conflict: str | None = None
+        self.refund_conflict: str | None = None
         self.write_failure: WriteFailure | None = None
         self.failures: dict[RouteName, UnavailableKind] = {}
         # The id the next created ticket gets; tests set it to an id no other number in the
@@ -798,6 +842,8 @@ class FakeStore:
         self.staff: list[dict[str, Any]] = []
         self.service_token: str | None = None
         self.authorizations: list[str | None] = []
+        # Every refund made with a key: what was asked for, and the refund it made.
+        self._keyed_refunds: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
         self._reply_ids = itertools.count(1)
         self._note_ids = itertools.count(1)
         self.transport = httpx2.MockTransport(self._handle)
@@ -997,14 +1043,17 @@ class FakeStore:
     def _create_refund(self, order_id: int, body: Any) -> httpx2.Response:
         if order_id not in self.orders:
             return _not_found("order_not_found", f"Order {order_id} does not exist.")
-        if not (
-            isinstance(body, dict)
-            and set(body) == {"amount_cents", "reason", "approved_by"}
-            and _is_id(body["amount_cents"])
-            and _is_text(body["reason"], 500)
-            and body["approved_by"] in ("agent", "human")
-        ):
+        if not _is_refund_request(body):
             return _invalid()
+        key = body.get("idempotency_key")
+        details = (order_id, body["amount_cents"], body["reason"].strip(), body["approved_by"])
+        if key in self._keyed_refunds:
+            original_details, original = self._keyed_refunds[key]
+            if details != original_details:
+                return _error(409, "idempotency_key_reused", STORE_CONFLICT_MESSAGE)
+            return httpx2.Response(201, json=original)
+        if self.refund_conflict is not None:
+            return _error(409, self.refund_conflict, STORE_CONFLICT_MESSAGE)
         order = self.orders[order_id]
         paid, refunded = order["total_cents"], order["refunded_cents"]
         if order["status"] == "cancelled":
@@ -1022,6 +1071,8 @@ class FakeStore:
             reason=body["reason"].strip(),
         )
         self.refunds.append(refund)
+        if key is not None:
+            self._keyed_refunds[key] = (details, refund)
         order["refunded_cents"] = refunded + body["amount_cents"]
         return httpx2.Response(201, json=refund)
 
@@ -1207,6 +1258,35 @@ def _failing(kind: UnavailableKind, request: httpx2.Request) -> httpx2.Response:
 def unavailable_transport(kind: UnavailableKind) -> httpx2.MockTransport:
     """A transport for a store that is down, slow, broken or answering garbage."""
     return httpx2.MockTransport(lambda request: _failing(kind, request))
+
+
+class LostAnswers(httpx2.BaseTransport):
+    """Passes every request on, and loses the answers to the first refund POSTs: the store
+    has committed the refund, and the agent sees `errors`, one per POST, instead.
+
+    `refund_posts` keeps every refund body sent and `committed` the store's status for it,
+    lost or not, so a test can show the refund was made before its answer went missing.
+    """
+
+    def __init__(
+        self,
+        forward: Callable[[httpx2.Request], httpx2.Response],
+        *errors: type[httpx2.TransportError],
+    ) -> None:
+        self._forward = forward
+        self._errors = list(errors)
+        self.refund_posts: list[dict[str, Any]] = []
+        self.committed: list[int] = []
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        response = self._forward(request)
+        if request.method != "POST" or not request.url.path.endswith("/refunds"):
+            return response
+        self.refund_posts.append(json.loads(request.content))
+        self.committed.append(response.status_code)
+        if self._errors:
+            raise self._errors.pop(0)(TRANSPORT_ERROR_DETAIL, request=request)
+        return response
 
 
 def store_client(transport: httpx2.BaseTransport) -> StoreClient:
