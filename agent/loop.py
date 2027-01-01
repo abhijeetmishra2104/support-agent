@@ -33,7 +33,9 @@ checks them against the customer's words, and the call goes through run_tool lik
 When the model agreed to the refund the customer asked for, or said it was made, without
 calling create_refund, the loop makes it the same way (agent/refund_guard.py). If the turn
 already looked the order up, it does so in place of the extra call described below. A reply
-that says a refund was made when none was is replaced by a fixed message.
+that says a refund was made when none was is replaced by a fixed message. So is any reply
+after a create_refund that got no answer, whatever it says: nobody knows whether that refund
+went through, and "it was not made" would invite a second one.
 
 Those checks read fixed phrases. When they made no refund and the message mentions a refund and
 an amount, one extra model call reads what was asked for, and code checks its answer against
@@ -162,6 +164,7 @@ from agent.tools.base import (
     ToolContext,
     ToolResult,
 )
+from agent.tools.refunds import CREATE_REFUND, outcome_unknown
 from agent.unattempted_refunds import looked_up_orders, unattempted_refund_order
 
 logger = logging.getLogger(__name__)
@@ -616,6 +619,10 @@ def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
         if _escalate_unless_open(end.context, trigger, order_id) == "escalated":
             yield _canned_reply(end.recorder, handoff_message(trigger), "answered")
             return
+    if _refund_unconfirmed(end.current):
+        # An address change waits for the next turn, as after any refund made by code.
+        yield _unconfirmed_reply(end, reply)
+        return
     # A case for a person gets nothing made or offered by code, even when opening its ticket
     # failed: the person decides.
     replacement = None if due else (yield from _finish_request(end, reply))
@@ -683,7 +690,7 @@ def _finish_request(end: _TurnEnd, reply: _Reply) -> Generator[TurnEvent, None, 
         return _reply_with_done(end, correction_text(action))
     if isinstance(action, MakeRefund) and not (action.agreed and reply.fallback):
         # A fallback draft goes out as if no check had run, so its promise starts nothing.
-        return (yield from _make_refund(end, action))
+        return (yield from _make_refund(end, action, reply))
     return (yield from _change_address(end))
 
 
@@ -710,12 +717,13 @@ def _read_refund(end: _TurnEnd, reply_text: str) -> MakeRefund | None:
 
 
 def _make_refund(
-    end: _TurnEnd, action: MakeRefund
+    end: _TurnEnd, action: MakeRefund, reply: _Reply
 ) -> Generator[TurnEvent, None, ReplyEvent | None]:
     """Call create_refund for the refund the customer asked for and return the reply that
     replaces the model's; None when the model's reply should go out as before (the call
     failed, or a person already has the case). A reply that agreed to the refund never goes
-    out after a failed call: it would still promise it."""
+    out after a failed call: it would still promise it. Neither does any reply when nobody
+    knows whether the refund was made."""
     result = yield from _own_call(end, "create_refund", refund_arguments(action))
     if result.decision == "Allowed":
         return _reply_with_done(end, refund_done_text(action.order_id, action.amount_cents))
@@ -726,11 +734,47 @@ def _make_refund(
             return _canned_reply(end.recorder, handoff_message(trigger), "answered")
         if status == "failed":
             return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
+    if outcome_unknown(json.loads(result.to_output())):
+        return _unconfirmed_reply(end, reply)
     if not action.agreed or result.error == "case_with_human":
         return None
     unknown = result.error in AUTO_ESCALATE_ERRORS
     text = UNCONFIRMED_MESSAGE if unknown else not_made_text(action.order_id)
     return _reply_with_done(end, text)
+
+
+def _refund_unconfirmed(current: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether nobody knows if the turn's last create_refund went through, read from the
+    saved results. A later call that the policy decided settles it: the policy read the
+    refunds again. One that never got that far (bad arguments, not run) settles nothing."""
+    calls = {item.get("call_id") for item in current if item.get("name") == CREATE_REFUND.name}
+    for item in reversed(current):
+        if item.get("type") != "function_call_output" or item["call_id"] not in calls:
+            continue
+        result = json.loads(item["output"])
+        if outcome_unknown(result):
+            return True
+        if result.get("decision") is not None:
+            return False
+    return False
+
+
+def _unconfirmed_reply(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
+    """The reply in place of the model's after a refund nobody can confirm. A handoff the
+    model's reply speaks of is still made true, and the reply then tells of that instead."""
+    text = UNCONFIRMED_MESSAGE
+    if _speaks_of_handoff(reply):
+        status = _escalate_unless_open(end.context, "model_requested", reason="other")
+        if status != "failed":
+            text = handoff_message("model_requested")
+    return _reply_with_done(end, text)
+
+
+def _speaks_of_handoff(reply: _Reply) -> bool:
+    """Whether the reply says a person has the case, or is about to get it. A fallback draft
+    goes out as if no check had run, so its promise starts nothing."""
+    promised = promises_handoff(reply.text) and not reply.fallback
+    return promised or claims_handoff(reply.text)
 
 
 def _change_address(end: _TurnEnd) -> Generator[TurnEvent, None, ReplyEvent | None]:
@@ -796,9 +840,7 @@ def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
     )
     if correction is not None:
         return _reply_with_done(end, correction)
-    # A fallback draft goes out as if no check had run, so its promise starts nothing.
-    promised = promises_handoff(reply.text) and not reply.fallback
-    if promised or claims_handoff(reply.text):
+    if _speaks_of_handoff(reply):
         status = _escalate_unless_open(end.context, "model_requested", reason="other")
         if status == "failed":
             return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
