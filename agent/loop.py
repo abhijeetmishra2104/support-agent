@@ -30,6 +30,10 @@ asked for that change, or said yes to the agent's question about it, the loop ma
 itself (agent/address_guard.py). One extra model call splits the address into fields, code
 checks them against the customer's words, and the call goes through run_tool like any other.
 
+When the model agreed to the refund the customer asked for, or said it was made, without
+calling create_refund, the loop makes it the same way (agent/refund_guard.py). If the turn
+already looked the order up, it does so in place of the extra call described below.
+
 When the reply about to go out says the case was escalated or handed to a person
 (claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
 message replaces the reply, so the customer is never told of a handoff that did not happen.
@@ -122,9 +126,12 @@ from agent.llm import (
 )
 from agent.prompts import memory_block, with_broken_reply, with_follow_through
 from agent.refund_guard import (
+    UNCONFIRMED_MESSAGE,
     CorrectRefusal,
     MakeRefund,
+    agreed_refund,
     correction_text,
+    not_made_text,
     refund_arguments,
     refund_done_text,
     refund_guard,
@@ -140,7 +147,7 @@ from agent.tools.base import (
     ToolContext,
     ToolResult,
 )
-from agent.unattempted_refunds import unattempted_refund_order
+from agent.unattempted_refunds import looked_up_orders, unattempted_refund_order
 
 logger = logging.getLogger(__name__)
 
@@ -300,13 +307,15 @@ def run_turn(
 
         if not response.tool_calls:
             reason = _extra_call_reason(response, called, extra_used, round_number)
-            if reason is not None:
-                extra_used = True
-                withheld = _HeldBack(reason, response)
-                continue
             # One plain request outside the conversation, so there is nothing to fit.
             ask = functools.partial(_ask_besides_the_turn, model, recorder, sleep, clock)
             end = _TurnEnd(user_text, history, current, called, tool_context, recorder, ask)
+            if reason is not None and not (
+                reason == "announced" and _refund_is_ready(end, response.text)
+            ):
+                extra_used = True
+                withheld = _HeldBack(reason, response)
+                continue
             yield from _final_events(end, _reply_to_send(response, held_back, current))
             return
 
@@ -389,6 +398,8 @@ class _Reply:
     text: str
     outcome: Outcome
     response: ModelResponse | None = None
+    # Held back, and sent only because the extra call gave no usable answer.
+    fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -585,8 +596,29 @@ def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
             return
     # A case for a person gets nothing made or offered by code, even when opening its ticket
     # failed: the person decides.
-    replacement = None if due else (yield from _finish_request(end, reply.text))
+    replacement = None if due else (yield from _finish_request(end, reply))
     yield replacement if replacement is not None else _send_honestly(end, reply)
+
+
+def _refund_is_ready(end: _TurnEnd, draft: str) -> bool:
+    """Whether the loop can make the refund the draft announces itself, without asking the
+    model once more. Only when the turn looked the order up: without that the model still
+    has its own work to do. Not when the draft is also about an address, which the model may
+    change in the extra call, nor when a person should get the case."""
+    if "create_refund" in end.called or "address" in draft.lower():
+        return False
+    action = agreed_refund(
+        user_text=end.user_text,
+        reply_text=draft,
+        turn_items=end.current,
+        earlier=end.earlier,
+        context=end.context,
+    )
+    return (
+        action is not None
+        and action.order_id in looked_up_orders(end.current)
+        and not _tickets_due(end)
+    )
 
 
 def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
@@ -608,9 +640,7 @@ def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
     return due
 
 
-def _finish_request(
-    end: _TurnEnd, reply_text: str
-) -> Generator[TurnEvent, None, ReplyEvent | None]:
+def _finish_request(end: _TurnEnd, reply: _Reply) -> Generator[TurnEvent, None, ReplyEvent | None]:
     """Finish what the customer asked for and the model only talked about, and return the
     reply that replaces the model's; None when that one should go out. The refund guard
     (agent/refund_guard.py) goes first: a refund is made, or a refusal the policy would not
@@ -618,7 +648,7 @@ def _finish_request(
     never makes two changes its one reply does not both confirm."""
     action = refund_guard(
         user_text=end.user_text,
-        reply_text=reply_text,
+        reply_text=reply.text,
         turn_items=end.current,
         earlier=end.earlier,
         called=end.called,
@@ -626,7 +656,8 @@ def _finish_request(
     )
     if isinstance(action, CorrectRefusal):
         return _reply_with_done(end, correction_text(action))
-    if isinstance(action, MakeRefund):
+    if isinstance(action, MakeRefund) and not (action.agreed and reply.fallback):
+        # A fallback draft goes out as if no check had run, so its promise starts nothing.
         return (yield from _make_refund(end, action))
     return (yield from _change_address(end))
 
@@ -636,7 +667,8 @@ def _make_refund(
 ) -> Generator[TurnEvent, None, ReplyEvent | None]:
     """Call create_refund for the refund the customer asked for and return the reply that
     replaces the model's; None when the model's reply should go out as before (the call
-    failed, or a person already has the case)."""
+    failed, or a person already has the case). A reply that agreed to the refund never goes
+    out after a failed call: it would still promise it."""
     result = yield from _own_call(end, "create_refund", refund_arguments(action))
     if result.decision == "Allowed":
         return _reply_with_done(end, refund_done_text(action.order_id, action.amount_cents))
@@ -647,7 +679,11 @@ def _make_refund(
             return _canned_reply(end.recorder, handoff_message(trigger), "answered")
         if status == "failed":
             return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
-    return None
+    if not action.agreed or result.error == "case_with_human":
+        return None
+    unknown = result.error in AUTO_ESCALATE_ERRORS
+    text = UNCONFIRMED_MESSAGE if unknown else not_made_text(action.order_id)
+    return _reply_with_done(end, text)
 
 
 def _change_address(end: _TurnEnd) -> Generator[TurnEvent, None, ReplyEvent | None]:
@@ -724,7 +760,7 @@ def _reply_to_send(
     if done := _done_this_turn(current):
         return _Reply(" ".join(done), "answered")
     if held_back is not None and held_back.reason == "announced":
-        return _Reply(held_back.response.text, "answered", held_back.response)
+        return _Reply(held_back.response.text, "answered", held_back.response, fallback=True)
     if empty and held_back is None:
         return _Reply(FAILURE_MESSAGE, "model_failure")
     return _Reply(BROKEN_REPLY_MESSAGE, "model_failure")

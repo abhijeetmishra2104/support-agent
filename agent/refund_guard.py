@@ -11,15 +11,24 @@ refuses a refund the policy allows. Two checks stop that reaching the customer:
   meant, and the policy lets the agent refund it now: the refusal is replaced with what
   the policy allows (CorrectRefusal).
 
-Both act only on a reply that turns a refund down, and never on a full refund or one above
-the agent's limit, which feature 17's check escalates. Any other reply goes out as before.
+A larger model makes the opposite mistake: it agrees to the refund, asks "shall I proceed?"
+or says it is done, and never calls create_refund. So the loop also makes the refund when:
+
+- The reply offers, announces, asks to confirm or claims the refund this message asked for.
+- The message says yes to the agent's question about the refund asked for just before, or
+  the reply claims that refund (MakeRefund with `agreed`).
+
+None of this touches a full refund or one above the agent's limit, which feature 17's check
+escalates. Any other reply goes out as before.
 
 Only the customer's words and the conversation's own tool calls decide which order and
-amount; the model's text is read only to see whether it refused. Nothing is granted here:
+amount; the model's text is read only to see whether it refused or agreed (agent/
+refund_replies.py), and can only stop the loop, never choose for it. Nothing is granted here:
 create_refund runs the ownership check, the open-ticket guard and the whole policy, exactly
 as for the model's own call. Any doubt about the order or the amount means doing nothing.
 """
 
+import dataclasses
 import json
 import logging
 import re
@@ -28,16 +37,28 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from agent.customer_requests import (
+    agrees_to_amount,
+    amounts_in,
     asks_about_refund,
     asks_for_full_refund,
     asks_for_refund_above,
+    may_call_off,
     named_order_ids,
+    reports_fraud_or_safety,
     requested_refund_cents,
+    wants_a_person,
 )
 from agent.policy.decisions import Allowed
 from agent.policy.facts import PastRefund, format_usd
 from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
 from agent.policy.refunds import RefundRoom, check_refund, refund_room
+from agent.refund_replies import (
+    agrees_to_refund,
+    asks_for_something_else,
+    asks_to_confirm_refund,
+    names_another_amount,
+    refund_claims,
+)
 from agent.tools.base import ToolContext, order_facts
 from agent.tools.schemas import RefundView
 from agent.tools.store_client import StoreNotFound, StoreUnavailable
@@ -50,6 +71,8 @@ logger = logging.getLogger(__name__)
 class MakeRefund:
     order_id: int
     amount_cents: int
+    # The model agreed to it or claimed it, rather than refused it.
+    agreed: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +82,12 @@ class CorrectRefusal:
 
 
 GuardAction = MakeRefund | CorrectRefusal
+
+# After a store failure nobody here knows whether the refund went through.
+UNCONFIRMED_MESSAGE: Final = (
+    "Sorry, I could not confirm whether a refund went through, because of a problem on our "
+    "side. Please ask again later, or ask for a person from our team."
+)
 
 # A sentence of the model's reply that turns a refund down. Read only together with the
 # word "refund" in the same sentence.
@@ -85,10 +114,17 @@ def refund_guard(
 ) -> GuardAction | None:
     """The action for a turn ending in text, or None. Reads the store only after every
     check on the words has passed."""
-    if "create_refund" in called or not refuses_refund(reply_text):
-        # Either the policy already had its say in this turn, or the model did not turn a
-        # refund down: only a refusal is the failure this guards against.
+    if "create_refund" in called:
+        # The policy already had its say in this turn.
         return None
+    if not refuses_refund(reply_text):
+        return agreed_refund(
+            user_text=user_text,
+            reply_text=reply_text,
+            turn_items=turn_items,
+            earlier=earlier,
+            context=context,
+        )
     if asks_for_refund_above(user_text):
         # Above the agent's limit: feature 17's check (agent/unattempted_refunds.py) owns it.
         return None
@@ -99,8 +135,76 @@ def refund_guard(
     if order_id is None:
         return None
     if amount is not None:
-        return _refund_to_make(order_id, amount, earlier, context)
+        action = _refund_to_make(order_id, amount, earlier, context)
+        # A reply may refuse one thing and still claim the refund.
+        claimed = bool(refund_claims(reply_text))
+        return dataclasses.replace(action, agreed=claimed) if action else None
     return _correction(order_id, context, full=asks_for_full_refund(user_text))
+
+
+def agreed_refund(
+    *,
+    user_text: str,
+    reply_text: str,
+    turn_items: Sequence[Mapping[str, Any]],
+    earlier: Sequence[Mapping[str, Any]],
+    context: ToolContext,
+) -> MakeRefund | None:
+    """The refund the customer asked for and the model only agreed to or claimed, or None.
+    The amount is always the customer's."""
+    if asks_for_refund_above(user_text) or wants_a_person(user_text):
+        return None
+    amount = requested_refund_cents(user_text)
+    if amount is not None and agrees_to_refund(reply_text, amount):
+        order_id = order_meant(user_text, turn_items, earlier, amount=amount)
+    else:
+        amount, order_id = _asked_before(user_text, reply_text, turn_items, earlier)
+    if amount is None or order_id is None or set(named_order_ids(reply_text)) - {order_id}:
+        return None
+    try:
+        if context.escalator.is_escalated():
+            return None
+    except Exception as error:
+        # The class only: the message may name the database's host.
+        logger.warning("Checking an agreed refund failed (%s)", type(error).__name__)
+        return None
+    action = _refund_to_make(order_id, amount, earlier, context)
+    return dataclasses.replace(action, agreed=True) if action else None
+
+
+def _asked_before(
+    user_text: str,
+    reply_text: str,
+    turn_items: Sequence[Mapping[str, Any]],
+    earlier: Sequence[Mapping[str, Any]],
+) -> tuple[int | None, int | None]:
+    """The amount and order of the refund asked for in the customer's message just before,
+    when this turn settles it: the customer says yes to the agent's question about it, or
+    the model now claims it and nothing in the message may call it off."""
+    nothing = (None, None)
+    asked = previous_message(earlier)
+    amount = requested_refund_cents(asked)
+    if (
+        amount is None
+        or asks_for_refund_above(asked)
+        or wants_a_person(asked)
+        or reports_fraud_or_safety(asked)
+    ):
+        return nothing
+    previous = previous_turn(earlier)
+    offer = last_reply(previous)
+    if not agrees_to_refund(offer, amount):
+        return nothing
+    said_yes = agrees_to_amount(user_text, amount) and asks_to_confirm_refund(offer)
+    if not said_yes and (may_call_off(user_text) or not refund_claims(reply_text)):
+        return nothing
+    if amounts_in(user_text) - {amount} or names_another_amount(reply_text, amount):
+        return nothing
+    if asks_for_something_else(reply_text):
+        return nothing
+    order_id = only_one(named_order_ids(asked) or looked_up_orders([*previous, *turn_items]))
+    others = {*named_order_ids(offer), *named_order_ids(user_text)} - {order_id}
+    return nothing if others else (amount, order_id)
 
 
 def refuses_refund(text: str) -> bool:
@@ -199,6 +303,15 @@ def correction_text(action: CorrectRefusal) -> str:
     if room.person_cents > room.agent_cents:
         text += " A refund above that would need a person from our team to approve."
     return text + " How much would you like back?"
+
+
+def not_made_text(order_id: int | None) -> str:
+    """The reply when no refund was made. It says where, because one may exist elsewhere."""
+    place = "in this conversation" if order_id is None else f"on order {order_id}"
+    return (
+        f"No refund has been made {place}. If you would like one, please tell me the order "
+        "number and the exact amount, or ask for a person from our team."
+    )
 
 
 def refund_done_text(order_id: int, amount_cents: int) -> str:
