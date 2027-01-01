@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.errors import Conflict, NotFound
-from backend.models import Order, PostalAddress
+from backend.models import Customer, Order, PostalAddress
 from backend.schemas.common import AddressIn
 
 # An address can change only while the order is still waiting to ship.
@@ -22,16 +22,36 @@ def get_order(session: Session, order_id: int) -> Order:
     return order
 
 
+def lock_customer_of_order(session: Session, order_id: int) -> int:
+    """Lock the customer who placed the order until the transaction ends, and return their id.
+
+    The query starts from customers because Postgres takes its table locks in FROM order: a
+    fixture load locks customers first too, so the two can only queue, never deadlock.
+    """
+    query = (
+        select(Customer.id)
+        .join(Order, Order.customer_id == Customer.id)
+        .where(Order.id == order_id)
+        .with_for_update(of=Customer, key_share=True)
+    )
+    customer_id = session.scalars(query).one_or_none()
+    if customer_id is None:
+        raise order_not_found(order_id)
+    return customer_id
+
+
 def lock_order(session: Session, order_id: int) -> Order:
     """Load the order with a row lock held until the transaction ends.
 
     populate_existing makes the locked read replace any copy already in the session, so
-    the checks that follow see the row as it is now.
+    the checks that follow see the row as it is now. key_share (FOR NO KEY UPDATE) still
+    makes refunds and address changes on the order take turns, but lets a new ticket
+    reference the order without waiting.
     """
     query = (
         select(Order)
         .where(Order.id == order_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     order = session.scalars(query).one_or_none()
