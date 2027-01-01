@@ -296,64 +296,22 @@ _COURTESIES: Final = frozenset(
 # What customers call the countries orders go to. Naming another one than the order is sent to
 # means that the split lost it. "New Mexico" is no country, and Georgia and Jordan are left out
 # because they are mostly a state and a name.
-_COUNTRIES: Final[Mapping[str, str]] = {
-    "US": "usa|united states of america|united states|u s a|u s|us|america",
-    "GB": "united kingdom|great britain|uk|u k|britain|england|scotland|wales|northern ireland",
-    "CA": "canada",
-    "MX": "mexico",
-    "IE": "ireland",
-    "FR": "france",
-    "DE": "germany",
-    "ES": "spain",
-    "PT": "portugal",
-    "IT": "italy",
-    "NL": "netherlands|holland",
-    "BE": "belgium",
-    "LU": "luxembourg",
-    "CH": "switzerland",
-    "AT": "austria",
-    "DK": "denmark",
-    "SE": "sweden",
-    "NO": "norway",
-    "FI": "finland",
-    "IS": "iceland",
-    "PL": "poland",
-    "CZ": "czech republic|czechia",
-    "HU": "hungary",
-    "RO": "romania",
-    "GR": "greece",
-    "TR": "turkey",
-    "UA": "ukraine",
-    "RU": "russia",
-    "IL": "israel",
-    "AE": "united arab emirates|uae|dubai",
-    "SA": "saudi arabia",
-    "EG": "egypt",
-    "ZA": "south africa",
-    "NG": "nigeria",
-    "KE": "kenya",
-    "IN": "india",
-    "PK": "pakistan",
-    "BD": "bangladesh",
-    "CN": "china",
-    "HK": "hong kong",
-    "TW": "taiwan",
-    "JP": "japan",
-    "KR": "south korea|korea",
-    "SG": "singapore",
-    "MY": "malaysia",
-    "TH": "thailand",
-    "VN": "vietnam",
-    "PH": "philippines",
-    "ID": "indonesia",
-    "AU": "australia",
-    "NZ": "new zealand",
-    "BR": "brazil",
-    "AR": "argentina",
-    "CL": "chile",
-    "CO": "colombia",
-    "PE": "peru",
-}
+_COUNTRIES: Final[Mapping[str, str]] = dict(
+    entry.split("=")
+    for entry in (
+        "US=usa|united states of america|united states|u s a|u s|us|america, "
+        "GB=united kingdom|great britain|uk|u k|britain|england|scotland|wales|northern ireland, "
+        "CA=canada, MX=mexico, IE=ireland, FR=france, DE=germany, ES=spain, PT=portugal, IT=italy, "
+        "NL=netherlands|holland, BE=belgium, LU=luxembourg, CH=switzerland, AT=austria, DK=denmark, "
+        "SE=sweden, NO=norway, FI=finland, IS=iceland, PL=poland, CZ=czech republic|czechia, "
+        "HU=hungary, RO=romania, GR=greece, TR=turkey, UA=ukraine, RU=russia, IL=israel, AE=united "
+        "arab emirates|uae|dubai, SA=saudi arabia, EG=egypt, ZA=south africa, NG=nigeria, KE=kenya, "
+        "IN=india, PK=pakistan, BD=bangladesh, CN=china, HK=hong kong, TW=taiwan, JP=japan, "
+        "KR=south korea|korea, SG=singapore, MY=malaysia, TH=thailand, VN=vietnam, PH=philippines, "
+        "ID=indonesia, AU=australia, NZ=new zealand, BR=brazil, AR=argentina, CL=chile, "
+        "CO=colombia, PE=peru"
+    ).split(", ")
+)
 _UNIT_WORDS: Final = frozenset(
     {"apt", "apartment", "unit", "suite", "ste", "floor", "flat", "building", "bldg"}
     | {"room", "rm", "block"}
