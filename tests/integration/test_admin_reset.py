@@ -16,6 +16,7 @@ from tests.integration.factories import (
     LOAD_RESULT_FIELDS,
     STORE_TABLES,
     FixtureBuilder,
+    agent_refund_body,
     assert_error,
     count_rows,
     load,
@@ -131,7 +132,7 @@ def test_reset_discards_rows_created_since_the_last_reset(
     client: TestClient, migrated_engine: Engine
 ) -> None:
     seeded = reset(client)
-    refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
+    refund = agent_refund_body(100, reason="Test")
     assert client.post("/orders/1001/refunds", json=refund).status_code == 201
     ticket = {"customer_id": 1, "reason": "Test", "summary": "Test"}
     assert client.post("/tickets", json=ticket).status_code == 201
@@ -159,7 +160,7 @@ def test_first_new_ids_after_reset_are_the_same_every_time(client: TestClient) -
     # and the one after the next reset comes after it.
     def new_ids() -> tuple[int, int]:
         seeded = reset(client)
-        refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
+        refund = agent_refund_body(100, reason="Test")
         refund_id = client.post("/orders/1001/refunds", json=refund).json()["id"]
         ticket = {"customer_id": 1, "reason": "Test", "summary": "Test"}
         ticket_id = client.post("/tickets", json=ticket).json()["id"]

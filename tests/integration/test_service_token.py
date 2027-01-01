@@ -25,6 +25,7 @@ from tests.conftest import STORE_TEST_SERVICE_TOKEN, STORE_TEST_URL, store_auth_
 from tests.integration.factories import (
     FixtureBuilder,
     address_fields,
+    agent_refund_body,
     assert_error,
     count_rows,
     load,
@@ -35,7 +36,7 @@ TOKEN_REQUIRED = {
     "message": "This route needs the store's service token.",
 }
 OPEN_PATHS = frozenset({"/health", "/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"})
-VALID_REFUND = {"amount_cents": 500, "reason": "Arrived damaged", "approved_by": "agent"}
+VALID_REFUND = agent_refund_body(500, reason="Arrived damaged")
 UNSHIPPED_ORDER = 1002
 VALID_TICKET = {"customer_id": 1, "order_id": 1001, "reason": "refund_above_limit", "summary": "S"}
 

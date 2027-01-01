@@ -19,10 +19,12 @@ from agent.tools import run_tool
 from agent.tools.base import INVALID_AMOUNT, ORDER_NOT_FOUND, STORE_UNAVAILABLE, ToolResult
 from agent.tools.store_client import MAX_DB_INT
 from tests.agent_fakes import (
+    AGENT_LIMITS,
     FAKE_NOW,
     STORE_CONFLICT_MESSAGE,
     TRANSPORT_ERROR_DETAIL,
     FakeStore,
+    LostAnswers,
     RecordedRequest,
     UnavailableKind,
     WriteFailure,
@@ -30,6 +32,7 @@ from tests.agent_fakes import (
     default_store,
     order_body,
     refund_body,
+    sent_key,
     tool_context,
     unavailable_transport,
 )
@@ -94,7 +97,13 @@ def test_allowed_refund_is_sent_to_the_store_once() -> None:
         RecordedRequest(
             "POST",
             "/orders/1001/refunds",
-            {"amount_cents": 4000, "reason": REASON, "approved_by": "agent"},
+            {
+                "amount_cents": 4000,
+                "reason": REASON,
+                "approved_by": "agent",
+                "agent_limits": AGENT_LIMITS,
+                "idempotency_key": sent_key(store.writes[0].body),
+            },
         )
     ]
 
@@ -577,6 +586,105 @@ def test_unknown_store_conflict_after_allowed_is_store_unavailable() -> None:
     result, _ = run(refund_args(), store)
 
     assert result == STORE_UNAVAILABLE
+
+
+# The store finds one of the agent's own limits reached: another conversation's refund was
+# saved after this one's policy check (feature 24)
+
+
+@pytest.mark.parametrize("code", ["refund_above_agent_limit", "agent_refund_limit_reached"])
+def test_a_limit_the_store_finds_reached_must_escalate_in_our_own_words(code: str) -> None:
+    store = default_store()
+    store.refund_conflict = code
+
+    result, _ = run(refund_args(), store)
+
+    assert_decision(result, "MustEscalate", code)
+    assert STORE_CONFLICT_MESSAGE not in result.to_output()
+    assert "4242" not in result.to_output()
+    assert len(store.writes) == 1
+
+
+def test_a_reused_key_is_store_unavailable_not_a_policy_answer() -> None:
+    # It can only mean a bug, so nobody may read it as a rule about the customer's refund.
+    store = default_store()
+    store.refund_conflict = "idempotency_key_reused"
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+    assert "decision" not in output(result)
+    assert output(result)["policy_allowed_cents"] == 4000
+    [write] = store.writes  # the store answered, so nothing is sent again
+    assert sent_key(write.body)
+
+
+# One key per execution, made by code (feature 24)
+
+
+def test_two_executions_of_the_same_refund_carry_different_keys() -> None:
+    _, store = run(refund_args(amount_cents=1000))
+    run(refund_args(amount_cents=1000), store)
+
+    first, second = (sent_key(w.body) for w in store.writes)
+    assert first != second
+    assert [r["amount_cents"] for r in store.refunds if r["order_id"] == 1001] == [1000, 1000]
+
+
+def test_a_key_or_limits_in_the_arguments_are_ignored() -> None:
+    chosen = "0123456789abcdef0123456789abcdef"
+    wide = {"max_cents_per_order": 999_999, "max_refunds_in_window": 99, "window_days": 1}
+
+    result, store = run(refund_args(idempotency_key=chosen, agent_limits=wide))
+
+    assert result.ok is True
+    [write] = store.writes
+    assert sent_key(write.body) != chosen
+    assert write.body["agent_limits"] == AGENT_LIMITS
+
+
+def test_the_model_is_neither_asked_for_the_key_nor_shown_it() -> None:
+    result, store = run(refund_args())
+
+    assert sent_key(store.writes[0].body) not in result.to_output()
+    parameters = agent.tools.refunds.CREATE_REFUND.parameters
+    assert set(parameters["properties"]) == {"order_id", "amount_cents", "reason"}
+
+
+# The answer to a refund is lost (feature 24)
+
+
+@pytest.mark.parametrize("error", [httpx2.ReadTimeout, httpx2.ReadError])
+def test_a_refund_whose_answer_was_lost_succeeds_and_is_made_once(
+    error: type[httpx2.TransportError],
+) -> None:
+    store = default_store()
+    lost = LostAnswers(store.transport.handle_request, error)
+
+    result = run_tool(
+        "create_refund", json.dumps(refund_args()), tool_context(1, lost, now=FAKE_NOW)
+    )
+
+    assert output(result)["decision"] == "Allowed"
+    [refund] = [r for r in store.refunds if r["order_id"] == 1001]
+    assert output(result)["data"]["id"] == refund["id"]
+    first, second = lost.refund_posts
+    assert first == second
+
+
+@pytest.mark.parametrize("kind", ["connect", "timeout"])
+def test_a_refund_that_fails_twice_is_unknown_and_keeps_the_allowed_amount(
+    kind: WriteFailure,
+) -> None:
+    store = default_store()
+    store.write_failure = kind
+
+    result, _ = run(refund_args(), store)
+
+    assert result == STORE_UNAVAILABLE
+    assert output(result)["policy_allowed_cents"] == 4000
+    first, second = (sent_key(w.body) for w in store.writes)
+    assert first == second
 
 
 # Outages

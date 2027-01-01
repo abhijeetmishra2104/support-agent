@@ -25,6 +25,7 @@ from tests.conftest import (
     UNREACHABLE_DATABASE_URL,
     store_auth_headers,
 )
+from tests.integration.factories import agent_refund_body
 
 WEB_ORIGIN = "http://localhost:5173"
 FOREIGN_ORIGIN = "http://evil.example"
@@ -97,7 +98,7 @@ def test_replying_to_a_ticket_from_a_foreign_origin_is_refused(client: TestClien
 def test_a_refund_from_a_foreign_origin_is_refused(client: TestClient) -> None:
     response = client.post(
         "/orders/1001/refunds",
-        json={"amount_cents": 500, "reason": "damaged", "approved_by": "agent"},
+        json=agent_refund_body(500, reason="damaged"),
         headers={"origin": FOREIGN_ORIGIN},
     )
 

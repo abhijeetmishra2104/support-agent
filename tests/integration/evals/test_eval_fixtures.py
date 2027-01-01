@@ -20,7 +20,7 @@ from evals.cases import Case, load_cases
 from evals.checks.state import Address, OrderState, RefundState, StoreState, TicketState
 from evals.clients import AdminRoutesDisabled, StoreApi
 from evals.fixtures import customer_ids, merge_fixtures, resolve_times
-from tests.integration.factories import STORE_TABLES, handoff_summary
+from tests.integration.factories import STORE_TABLES, agent_refund_body, handoff_summary
 
 NOW = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
 CASES = load_cases()
@@ -166,11 +166,7 @@ def test_snapshot_shows_a_refund_made_after_the_load(client: TestClient) -> None
 
     made = client.post(
         f"/orders/{refund.order_id}/refunds",
-        json={
-            "amount_cents": refund.amount_cents,
-            "reason": "Arrived damaged",
-            "approved_by": "agent",
-        },
+        json=agent_refund_body(refund.amount_cents, reason="Arrived damaged"),
     )
     assert made.status_code == 201, made.text
     after = store.snapshot(customer_ids(fixture))
@@ -254,7 +250,7 @@ def test_a_cases_failing_write_orders_make_the_real_store_fail_its_writes(
     for order_id in case.fixture["failing_write_orders"]:
         refund = client.post(
             f"/orders/{order_id}/refunds",
-            json={"amount_cents": 100, "reason": "Arrived damaged", "approved_by": "agent"},
+            json=agent_refund_body(100, reason="Arrived damaged"),
         )
         assert refund.status_code == 503, refund.text
         assert refund.json()["code"] == "injected_fault"

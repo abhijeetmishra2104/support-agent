@@ -129,7 +129,7 @@ flowchart LR
     Evals -->|admin load and snapshots| Routes
 ```
 
-**Mock store (`backend/`).** A FastAPI service over the `store` database: customers, orders, refunds, shipping addresses and support tickets. It stands in for a real shop's back office. Refunds and address changes lock the order row, and every error is one `{code, message}` shape. Admin routes for loading eval data exist only when switched on.
+**Mock store (`backend/`).** A FastAPI service over the `store` database: customers, orders, refunds, shipping addresses and support tickets. It stands in for a real shop's back office. Refunds lock the customer's row and then the order's, address changes lock the order's, and every error is one `{code, message}` shape. Admin routes for loading eval data exist only when switched on.
 
 **Agent loop (`agent/loop.py`, `agent/llm.py`).** One turn sends the conversation to the model through the OpenAI Responses API, runs any tool calls it asks for, sends the results back and repeats until the model answers in words or the limit of 10 tool rounds is reached. `llm.py` is the only file that calls the SDK; it retries, times and records every call (tokens, latency, model) in the `model_calls` table. The full history is replayed from the agent's own database on every call, so the database is the only record of what the model saw.
 

@@ -17,7 +17,9 @@ def get_order(order_id: DbId, session: SessionDep) -> OrderDetail:
 
 @router.post("/{order_id}/refunds", status_code=201, responses=error_responses(404, 409, 422))
 def create_refund(order_id: DbId, body: RefundCreate, session: SessionDep) -> RefundOut:
-    """Refund part or all of what was paid. 409 if it would exceed what is left to refund."""
+    """Refund part or all of what was paid. 409 if it would exceed what is left to refund, or
+    the limits that an agent refund carries. The same request sent again with the same
+    idempotency_key returns the original refund; a key used for anything else is a 409."""
     refund = refunds.create_refund(session, order_id, body)
     session.commit()
     return RefundOut.model_validate(refund)

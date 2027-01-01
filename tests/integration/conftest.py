@@ -122,6 +122,18 @@ def session_factory(migrated_engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=migrated_engine, expire_on_commit=False)
 
 
+@pytest.fixture
+def held_session(session_factory: sessionmaker[Session]) -> Iterator[Session]:
+    """A session whose transaction the test holds open, to make other work wait for it."""
+    session = session_factory()
+    try:
+        yield session
+    finally:
+        # Lets whatever still waits finish, and clean_db run, when a test failed early.
+        session.rollback()
+        session.close()
+
+
 def _dispose_app_engine(app: FastAPI) -> None:
     # Each test builds its own app and engine. Disposing it stops pooled connections from
     # piling up across hundreds of tests and exhausting Postgres's connection limit.

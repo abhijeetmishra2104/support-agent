@@ -30,6 +30,7 @@ from agent.tools.store_client import (
     StoreUnavailable,
 )
 from tests.agent_fakes import (
+    AGENT_LIMITS,
     FAKE_NOW,
     STORE_CONFLICT_MESSAGE,
     TRANSPORT_ERROR_DETAIL,
@@ -40,6 +41,7 @@ from tests.agent_fakes import (
     default_store,
     order_body,
     refund_body,
+    sent_key,
     store_client,
     unavailable_transport,
 )
@@ -168,7 +170,13 @@ def test_create_refund_posts_the_amount_and_reason_approved_by_the_agent() -> No
         RecordedRequest(
             "POST",
             "/orders/1001/refunds",
-            {"amount_cents": 4000, "reason": "Damaged", "approved_by": "agent"},
+            {
+                "amount_cents": 4000,
+                "reason": "Damaged",
+                "approved_by": "agent",
+                "agent_limits": AGENT_LIMITS,
+                "idempotency_key": sent_key(store.writes[0].body),
+            },
         )
     ]
 
@@ -476,7 +484,13 @@ WRITES: dict[str, Callable[[StoreClient], object]] = {
     "ticket": lambda c: _create_ticket(c),
 }
 KNOWN_CONFLICTS = {
-    "refund": ["order_cancelled", "order_fully_refunded", "refund_exceeds_remaining"],
+    "refund": [
+        "order_cancelled",
+        "order_fully_refunded",
+        "refund_exceeds_remaining",
+        "refund_above_agent_limit",
+        "agent_refund_limit_reached",
+    ],
     "address": ["order_cancelled", "address_change_after_shipping"],
     "ticket": ["order_customer_mismatch"],
 }

@@ -21,8 +21,10 @@ from tests.integration.factories import (
     FixtureBuilder,
     HttpResponse,
     address_fields,
+    agent_refund_body,
     assert_error,
     count_rows,
+    human_refund_body,
     load,
 )
 
@@ -50,7 +52,7 @@ def _fixture(failing: list[Any] | None = None) -> dict[str, Any]:
 
 
 def refund(client: TestClient, order_id: int, approved_by: str = "agent") -> HttpResponse:
-    body = {"amount_cents": 1000, "reason": "Item arrived damaged", "approved_by": approved_by}
+    body = agent_refund_body(1000) if approved_by == "agent" else human_refund_body(1000)
     response: HttpResponse = client.post(f"/orders/{order_id}/refunds", json=body)
     return response
 

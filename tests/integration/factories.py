@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -291,6 +292,49 @@ class FixtureBuilder:
         if not data["staff"]:
             del data["staff"]
         return data
+
+
+# The store's highest integer. The store applies whatever limits a request carries, so
+# these never stop a refund: for tests about everything but the agent's limits.
+LOOSE_AGENT_LIMITS: dict[str, int] = {
+    "max_cents_per_order": 2_147_483_647,
+    "max_refunds_in_window": 2_147_483_647,
+    "window_days": 30,
+}
+# The numbers of docs/policy.md, written out so a test does not follow a changed constant.
+POLICY_AGENT_LIMITS: dict[str, int] = {
+    "max_cents_per_order": 10_000,
+    "max_refunds_in_window": 2,
+    "window_days": 30,
+}
+
+
+def agent_refund_body(
+    amount_cents: Any = 1000,
+    *,
+    reason: Any = "Item arrived damaged",
+    limits: dict[str, Any] = LOOSE_AGENT_LIMITS,
+    key: str | None = None,
+) -> dict[str, Any]:
+    """A valid refund request from the agent, with a fresh key per call unless one is given.
+
+    Two requests with one key are one refund, so a test that wants two refunds must call
+    this twice rather than send one body twice.
+    """
+    return {
+        "amount_cents": amount_cents,
+        "reason": reason,
+        "approved_by": "agent",
+        "agent_limits": dict(limits),
+        "idempotency_key": key or uuid.uuid4().hex,
+    }
+
+
+def human_refund_body(
+    amount_cents: Any = 1000, *, reason: Any = "Item arrived damaged"
+) -> dict[str, Any]:
+    """A valid refund request approved by a person: no agent limits, and no key needed."""
+    return {"amount_cents": amount_cents, "reason": reason, "approved_by": "human"}
 
 
 def handoff_summary(**overrides: Any) -> dict[str, Any]:

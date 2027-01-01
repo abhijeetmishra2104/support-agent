@@ -2,7 +2,8 @@
 
 The backend enforces only: no refund above paid minus refunded, none on a cancelled or
 fully refunded order. The $100 limit, the 30-day window and the frequency rule belong to
-the agent's policy layer, so the backend must accept refunds that break them.
+the agent's policy layer, so the backend must accept refunds that break them. The limits an
+agent's request carries are checked in test_refund_agent_limits.py; here they are loose.
 """
 
 from typing import Any
@@ -15,8 +16,10 @@ from tests.integration.factories import (
     REFUND_FIELDS,
     FixtureBuilder,
     HttpResponse,
+    agent_refund_body,
     assert_error,
     count_rows,
+    human_refund_body,
     load,
     parse_time,
 )
@@ -58,7 +61,11 @@ def loaded_store(client: TestClient) -> dict[str, Any]:
 def refund_body(
     amount: Any = 1000, *, reason: Any = "Item arrived damaged", approved_by: Any = "agent"
 ) -> dict[str, Any]:
-    return {"amount_cents": amount, "reason": reason, "approved_by": approved_by}
+    if approved_by == "human":
+        return human_refund_body(amount, reason=reason)
+    # Loose limits, so a refund past the agent's policy shows the store has no limit of its
+    # own. An approver that does not exist is then the only thing wrong with its request.
+    return {**agent_refund_body(amount, reason=reason), "approved_by": approved_by}
 
 
 def post_refund(client: TestClient, order_id: int, body: Any) -> HttpResponse:

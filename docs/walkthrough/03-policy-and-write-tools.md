@@ -87,11 +87,16 @@ Take a model that asks for `create_refund` with
    decision was made for a different write: another action, another order or another
    amount. It then builds the body itself, with `approved_by` always `"agent"`
    (`AGENT_APPROVER`), and sends `POST /orders/1002/refunds`. Only a 201 is success.
-8. **The store's answer.** The store checks its own rules again under a row lock. If its
-   data changed between our read and the write, it answers 409. The client turns a 409
+   *Changed in [feature 24](24-safe-refunds.md):* the body also carries the agent's limits,
+   from `agent/policy/limits.py`, and a random idempotency key. After a broken connection or
+   a timeout, the same request is sent once more with the same key.
+8. **The store's answer.** *Changed in [feature 24](24-safe-refunds.md).* The store locks
+   the customer and the order, then checks its own rules and the agent's limits (rules 6 and
+   7) again. If its data changed between our read and the write, it answers 409. The client turns a 409
    whose code is on that route's list into `StoreConflict(code)` and drops the store's
    message; any other 409, a 422 or a transport error is `StoreUnavailable`. The handler
-   turns a `StoreConflict` into a `Denied` result in its own words.
+   turns a `StoreConflict` into a result in its own words: `Denied` for the store's own
+   rules, `MustEscalate` for the agent's limits.
 9. **Success.** `{"ok": true, "decision": "Allowed", "data": {id, order_id, amount_cents,
    approved_by, created_at}}`. The refund's free-text reason is not passed back.
 
@@ -146,7 +151,7 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
 - **Rule 6 follows `docs/policy.md` ("up to $100 per order")**, not the spec's shorter "amount above $100": the agent-approved refunds already made on the order count, so $200 cannot be split into two $100 refunds. Human-approved refunds do not count; they were a person's decision.
 - **Address changes use an allow-list (placed only)**, not a list of locked statuses: an unknown status is denied, not allowed.
 - **`approved_by` is set in the store client**, never taken from tool arguments.
-- **A store 409 after `Allowed` becomes `Denied` in our own words**, not the store's message, which is text the model would read.
+- **A store 409 after `Allowed` becomes `Denied` in our own words**, not the store's message, which is text the model would read. Since [feature 24](24-safe-refunds.md), a 409 for one of the agent's limits becomes `MustEscalate` instead.
 - **UTC calendar days**, not 24-hour periods: "within 30 days" means the same thing all day, and the boundary is easy to explain and test.
 - **A `decision` key on tool results**, not a decision folded into `error`: `Allowed` can sit on a successful result too.
 - **The clock is injected through `ToolContext.now`**, not read from the wall clock in the policy: tests and evals fix the date.
@@ -156,8 +161,8 @@ The full list, one line each, is in `docs/adr/decisions.md`. The main ones:
 ## Known gaps
 
 - **Ticket flooding.** Nothing limits how often `escalate_to_human` is called; a customer can make the model open many tickets. Feature 05 allows one open ticket per conversation.
-- **Rules 6 and 7 race across concurrent conversations.** Both are checked by the agent from a read of the customer's refunds, and the store's per-order lock re-checks only its own rules (cancelled, fully refunded, amount left), not the agent limits. Two conversations for the same customer running at the same moment can each read "no earlier agent refunds" and each get `Allowed`: two $100 refunds on the same order (rule 6), or a third agent refund in 30 days across different orders (rule 7). Within one conversation the caps hold, because its tool calls run one after another. The fix for both is for the store to enforce the agent limits itself, under a per-customer lock.
-- **No idempotency for refunds.** A model that calls `create_refund` twice with the same arguments makes two refunds, if both pass the policy. Within one conversation, rule 6 caps the agent's total per order at $100, which limits the damage.
+- **Closed in [feature 24](24-safe-refunds.md): rules 6 and 7 could race across concurrent conversations.** Both were checked only by the agent, from a read made before the store took its lock, so two conversations could each read "no earlier agent refunds" and together break a limit. The store now checks both limits itself, under a lock on the customer and the order.
+- **Partly closed in [feature 24](24-safe-refunds.md): idempotency for refunds.** Sending one request again is now safe, because both attempts carry the same key. Two separate requests are still two refunds: a model that calls `create_refund` twice with the same arguments, or a customer who asks in two conversations, can be paid twice if both pass the policy. Rule 6 caps the agent's total per order at $100, which limits the damage. After two lost answers nobody knows whether the refund was made, and a later attempt has a new key.
 - **The agent API has no authentication.** Anyone who can reach it can start a conversation as any customer, and now that means writing as that customer too: refunds, address changes and tickets. The ports are bound to loopback. No planned feature adds authentication, so this stays a known limit: anyone who can reach the agent API can act as any customer.
 - **Ticket summaries are written by the model** and can be shaped by what the customer says. Features 05 and 07 must show them to staff as unverified plain text, never as instructions or HTML.
 
@@ -193,8 +198,9 @@ $249.99.
    refund alone would let the model split $200 into two $100 refunds. So the agent-approved
    refunds already on the order are added to the new one, whatever their date.
 5. **What happens if the order changes between your policy check and the write?**
-   The store re-checks its own rules (cancelled, fully refunded, amount left) under a row
-   lock. If one fails it answers 409 with a known code, which becomes a `Denied` result in
-   our words. Rules only the agent knows, the $100 per order and two refunds in 30
-   days, are not re-checked by the store, which is why concurrent conversations are a
-   known gap.
+   The store checks again while it holds locks on the customer and the order, so nothing
+   can change between that check and the insert. If one of its own rules fails (cancelled,
+   fully refunded, amount left), it answers 409 with a known code, which becomes a `Denied`
+   result in our words. Since [feature 24](24-safe-refunds.md) it also checks the $100 per
+   order and the two refunds in 30 days, with the limits the agent sends, and those codes
+   become `MustEscalate`. The 30 days since delivery are checked only by the agent.

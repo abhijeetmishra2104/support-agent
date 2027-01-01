@@ -61,7 +61,7 @@ Then the route itself, **`send_message`**:
    - **`agent/tools/refunds.py`, `create_refund`** parses them with a strict pydantic model (`RefundArgs`), never trusting the model.
    - It reads the order and the customer's past refunds through **`agent/tools/store_client.py`** (`get_order(order_id, owner_id=customer_id)` raises `StoreNotFound` for another customer's order, exactly as for a missing one, so the model learns nothing about orders that are not the customer's).
    - **`agent/policy/refunds.py`, `check_refund`** decides in plain Python: within 30 days of delivery, at most $100, at most the amount still refundable, at most two agent refunds in 30 days. The answer is `Allowed`, `Denied` with a reason, or `MustEscalate`.
-   - Only if allowed, under the escalator's write guard (a row lock that escalation also takes), the tool calls `store_client.create_refund`.
+   - Only if allowed, under the escalator's write guard (a row lock that escalation also takes), the tool calls `store_client.create_refund`, which adds the policy's limits and a random idempotency key, and sends the request once more with the same key if the connection breaks or times out.
 4. Each tool call and result is recorded and yielded as an event, so the browser can show it in the trace while the turn runs.
 5. The results go back to the model, which answers in words: a `ReplyEvent`. At most 10 rounds of tools run before the loop stops.
 
@@ -69,7 +69,7 @@ If policy says `MustEscalate`, or the customer asks for a person, the escalate t
 
 ## 5. The store makes the change
 
-**`backend/routes/orders.py`, `create_refund`** receives `POST /orders/1042/refunds`. **`backend/services/refunds.py`, `create_refund`** locks the order row (`SELECT ... FOR UPDATE`), checks the amount against what is left to refund, inserts the refund and commits before responding. The store enforces its own invariants too, so even a bug in the agent cannot refund more than was paid.
+**`backend/routes/orders.py`, `create_refund`** receives `POST /orders/1042/refunds`. **`backend/services/refunds.py`, `create_refund`** locks the customer's row and then the order's (`SELECT ... FOR NO KEY UPDATE`). If the request's key was used before, it returns the original refund. Otherwise it checks the amount against what is left to refund, checks the agent's limits again in case another conversation was faster, and inserts the refund. The route commits before responding ([feature 24](24-safe-refunds.md) explains the locks and the key). The store enforces its own invariants too, so even a bug in the agent cannot refund more than was paid.
 
 ## 6. The reply streams back
 
@@ -86,7 +86,7 @@ If policy says `MustEscalate`, or the customer asks for a person, the escalate t
 | Rule | Enforced in |
 |---|---|
 | Act only on the signed-in customer's orders | `ToolContext.customer_id` from the stored conversation; `get_order(..., owner_id=...)` |
-| Refund limits and windows | `agent/policy/refunds.py` |
+| Refund limits and windows | `agent/policy/refunds.py`; the two agent limits again in `backend/services/refunds.py`, under a lock |
 | No address change after shipping | `agent/policy/addresses.py` |
 | No changes while escalated | the handoff write guard, under a row lock |
 | Memories are data, not instructions | `agent/memory/retrieve.py` and the note block built in `agent/service.py` |

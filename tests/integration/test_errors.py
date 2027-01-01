@@ -11,12 +11,13 @@ from tests.conftest import STORE_TEST_SERVICE_TOKEN, STORE_TEST_URL, store_auth_
 from tests.integration.factories import (
     FixtureBuilder,
     address_fields,
+    agent_refund_body,
     assert_error,
     load,
 )
 
 INTERNAL_ERROR_BODY = {"code": "internal_error", "message": "The store had an internal error."}
-VALID_REFUND = {"amount_cents": 100, "reason": "Damaged", "approved_by": "agent"}
+VALID_REFUND = agent_refund_body(100, reason="Damaged")
 
 # (method, path template, valid body, code for an unknown in-range id)
 ROUTES_WITH_IDS: list[tuple[str, str, dict[str, Any] | None, str]] = [

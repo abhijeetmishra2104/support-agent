@@ -152,6 +152,34 @@ def test_the_http_client_is_used_only_inside_the_store_client() -> None:
     assert using == {STORE_CLIENT}
 
 
+# Only a refund may be sent twice: it alone carries a key the store knows it by (feature 24)
+
+
+def _marks_a_keyed_write(call: ast.Call) -> bool:
+    """A call that decides `keyed` itself, rather than passing its own parameter on."""
+    return any(
+        k.arg == "keyed" and not (isinstance(k.value, ast.Name) and k.value.id == "keyed")
+        for k in call.keywords
+    )
+
+
+def test_only_create_refund_is_sent_as_a_keyed_write() -> None:
+    marking = {
+        (_relative(path), function.name)
+        for path in _agent_files()
+        for function in ast.walk(_tree(path))
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and _marks_a_keyed_write(node)
+    }
+
+    assert marking == {(STORE_CLIENT, "create_refund")}
+
+
+def test_the_store_client_takes_the_refund_limits_from_the_policy() -> None:
+    assert "agent.policy.limits" in _imported_modules(REPO_ROOT / STORE_CLIENT)
+
+
 # The policy is pure
 
 
