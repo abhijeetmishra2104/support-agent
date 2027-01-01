@@ -124,7 +124,8 @@ def _last_reply(items: Items) -> str:
 
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s+|\n+")
 _ABOUT_THE_CHANGE: Final = re.compile(
-    r"\baddress\b(?!\s+you\b)|\b(?:ship|send|deliver|redirect)(?:ped|ping|ed|ing)?\b.{0,80}?\bto\b"
+    r"\baddress\b(?!\s+you\b)|\b(?:ship|send|deliver|redirect)(?:ped|ping|ed|ing)?\b.{0,80}?"
+    r"\b(?:to|there)\b"
 )
 # "Once you confirm", "once confirmed", "please confirm", "after your confirmation"
 _AWAITS_A_YES: Final = re.compile(
