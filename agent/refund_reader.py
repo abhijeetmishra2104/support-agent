@@ -23,7 +23,9 @@ from agent.customer_requests import (
     asks_for_refund_above,
     is_only_a_price,
     may_ask_for_refund,
+    may_ask_for_refund_above,
     named_order_ids,
+    refund_sentences,
     reports_fraud_or_safety,
     reports_others_words,
     wants_a_person,
@@ -64,7 +66,9 @@ def refundable_orders(
         or reports_others_words(user_text)
     ):
         return []
-    orders = named_order_ids(user_text)
+    # "Order 1 broke and I'd like $26.00 back. Also, where is order 2?" is about order 1.
+    asked_on = named_order_ids("\n".join(refund_sentences(user_text)))
+    orders = asked_on if len(asked_on) == 1 else named_order_ids(user_text)
     if not orders:
         looked_up = only_one(looked_up_orders(turn_items))
         orders = [] if looked_up is None else [looked_up]
@@ -146,6 +150,17 @@ def checked_refund(
         user_text, reply_text, amount
     ):
         return None
-    if names_another_refund(reply_text, amount):
+    if not _is_asked_for(user_text, amount) or names_another_refund(reply_text, amount):
         return None
     return MakeRefund(order_id, amount, agreed=offers_refund(reply_text))
+
+
+def _is_asked_for(user_text: str, amount: int) -> bool:
+    """Whether the amount, when it is one of several, stands in a sentence that may ask for the
+    refund. After a request above the agent's limit it need not: "$100.00 now and the rest
+    later" belongs to that request, which the policy gives to a person."""
+    return (
+        len(amounts_in(user_text)) == 1
+        or amount in amounts_in("\n".join(refund_sentences(user_text)))
+        or may_ask_for_refund_above(user_text)
+    )
