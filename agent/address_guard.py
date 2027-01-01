@@ -28,8 +28,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from agent.customer_requests import (
     address_change_asked_at,
     agrees,
-    asks_for_human,
     named_order_ids,
+    wants_a_person,
     words_of,
 )
 from agent.llm import ModelRequest, user_item
@@ -37,10 +37,10 @@ from agent.policy.addresses import check_address_change
 from agent.policy.decisions import Allowed
 from agent.prompts import address_fields_prompt
 from agent.refund_guard import (
+    last_reply,
     only_one,
     previous_message,
     previous_turn,
-    reply_text_of,
     tried_before,
 )
 from agent.tools.base import ToolContext, order_facts
@@ -62,9 +62,6 @@ class AddressRequest:
 # Whether a change was asked for, on which order
 
 
-# "Please escalate this, I need the address changed": a person was asked for in words that
-# asks_for_human does not count, so the change is left to them.
-_WANTS_ESCALATION: Final = re.compile(r"\b(?:escalat\w*|human)\b", re.IGNORECASE)
 _DIGIT: Final = re.compile(r"\d")
 # Right before an address, these say which one it is: "my old address was 12 Elm Street", "I
 # moved to 9 Oak Avenue".
@@ -94,7 +91,7 @@ def _asks_for_the_change(text: str) -> bool:
     """Whether the message asks for the change and may hold the new address: a number besides
     the order's, where one may stand. "Send it to my new address" holds none, so no model call
     is spent on it."""
-    if asks_for_human(text) or _WANTS_ESCALATION.search(text):
+    if wants_a_person(text):
         return False
     asked_at = address_change_asked_at(text)
     if asked_at is None:
@@ -126,7 +123,7 @@ def _agreed_request(turn_items: Items, earlier: Items) -> AddressRequest | None:
     before, when the agent's reply between the two asked about it."""
     asked = previous_message(earlier)
     previous = previous_turn(earlier)
-    reply = _last_reply(previous)
+    reply = last_reply(previous)
     if not _asks_for_the_change(asked) or not asks_to_confirm_change(reply):
         return None
     request = _request_for(asked, looked_up_orders([*previous, *turn_items]))
@@ -141,11 +138,6 @@ def _request_for(text: str, looked_up: list[int]) -> AddressRequest | None:
     there is no single order."""
     order_id = only_one(named_order_ids(text) or looked_up)
     return None if order_id is None else AddressRequest(order_id, text)
-
-
-def _last_reply(items: Items) -> str:
-    replies = [text for item in items if (text := reply_text_of([item]))]
-    return replies[-1] if replies else ""
 
 
 # Whether the agent's last reply asked the customer to confirm the change

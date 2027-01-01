@@ -283,6 +283,11 @@ def reply_text_of(items: Sequence[Mapping[str, Any]]) -> str:
     return " ".join(texts)
 
 
+def last_reply(items: Sequence[Mapping[str, Any]]) -> str:
+    replies = [text for item in items if (text := reply_text_of([item]))]
+    return replies[-1] if replies else ""
+
+
 def _names_amount(text: str, cents: int) -> bool:
     """Whether `text` names the amount in dollars: "$45" or "$45.00" for 4500."""
     dollars, rest = divmod(cents, 100)

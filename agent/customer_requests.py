@@ -338,6 +338,11 @@ def _amount_cents(amount: str) -> int:
     return dollars * 100 + cents
 
 
+def amounts_in(text: str) -> set[int]:
+    """Every distinct dollar amount the text names, in cents."""
+    return {_amount_cents(m.group()) for m in _ANY_AMOUNT.finditer(text.lower())}
+
+
 # A request for a full refund, in words that name no amount
 
 _FULL_REFUND: Final = re.compile(
@@ -525,8 +530,7 @@ def requested_refund_cents(text: str) -> int | None:
     and "I don't want the $45 refunded" or "my $45 order's shipping fee" do not. A message
     with two different amounts anywhere ("refund $45 and $20") asks for none: the loop acts
     on this amount, so any doubt is no amount."""
-    every_amount = {_amount_cents(m.group()) for m in _ANY_AMOUNT.finditer(text.lower())}
-    if len(every_amount) != 1:
+    if len(amounts_in(text)) != 1:
         return None
     amounts: set[int] = set()
     for sentence in _sentences(text):
@@ -945,3 +949,42 @@ def agrees(text: str) -> bool:
     Street" and "Thanks" alone are not: what they agree to is not certain."""
     words = _BETWEEN_WORDS.sub(" ", " ".join(_sentences(text))).strip()
     return _PLAIN_YES.fullmatch(words) is not None
+
+
+# "Yes, a $25.00 refund is correct": the amount, and a few words around it, repeated.
+_REPEATED_REFUND: Final = re.compile(
+    r"(?:(?:proceed|go\s+ahead)\s+with\s+)?(?:(?:a|the|my|full|partial)\s+){0,2}"
+    rf"(?:{_AMOUNT.replace('?P<amount>', '?:')}(?:\s+(?:full\s+|partial\s+)?refund)?"
+    rf"|refund\s+(?:of|for)\s+{_AMOUNT})"
+    r"(?:\s+(?:is|sounds)\s+(?:correct|right|fine|good|ok|okay))?(?=\s*(?:[,.!]|$))"
+)
+
+
+def agrees_to_amount(text: str, cents: int) -> bool:
+    """Whether the whole message is a yes and nothing more, or a yes that repeats the amount
+    ("Yes, a $25.00 refund is correct.")."""
+    if agrees(text):
+        return True
+    rest = _REPEATED_REFUND.sub("correct", " ".join(_sentences(text)))
+    return amounts_in(text) == {cents} and rest.startswith("yes") and agrees(rest)
+
+
+# The refund asked for a message ago is no longer wanted, or may not be.
+_CALLS_OFF: Final = re.compile(
+    rf"{_NEGATION.pattern}|\b(?:cancel|instead|keep|forget|stop|wait|rather|changed\s+my\s+mind"
+    r"|replace\w*|exchange)\b"
+)
+
+
+def may_call_off(text: str) -> bool:
+    """Whether the message may take back what the customer asked for before."""
+    return any(_CALLS_OFF.search(sentence) for sentence in _sentences(text))
+
+
+# "Please escalate this, I need the address changed": a person was asked for in words that
+# asks_for_human does not count, so a change or refund is left to them.
+_WANTS_ESCALATION: Final = re.compile(r"\b(?:escalat\w*|human)\b", re.IGNORECASE)
+
+
+def wants_a_person(text: str) -> bool:
+    return asks_for_human(text) or _WANTS_ESCALATION.search(text) is not None
