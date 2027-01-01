@@ -181,7 +181,7 @@ def test_address_without_a_second_line_is_accepted() -> None:
 def test_address_fields_at_their_longest_are_accepted() -> None:
     result, _ = run(
         address_args(
-            line1="a" * 200, line2="b" * 200, city="c" * 100, region="r" * 100, postal_code="p" * 20
+            line1="a" * 200, line2="b" * 200, city="c" * 100, region="r" * 100, postal_code="1" * 20
         )
     )
 
