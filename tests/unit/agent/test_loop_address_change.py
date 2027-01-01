@@ -535,11 +535,13 @@ def test_instructions_in_the_message_reach_neither_the_split_nor_the_order() -> 
 
 
 def test_the_splits_instructions_hold_no_customer_text() -> None:
-    h = harness(text_reply(STALL), address_reply())
+    # The marker is part of the address, so the message is a plain request and nothing more.
+    h = harness(text_reply(STALL), address_reply(line2=CUSTOMER_MARKER))
 
-    h.run(f"{ASK}. {CUSTOMER_MARKER}")
+    h.run(f"Change order {ORDER} to 212 Elm Street, {CUSTOMER_MARKER}, Springfield, IL 62702, US")
 
     assert h.calls() == 2
+    assert CUSTOMER_MARKER in json.dumps(h.model.requests[1].input)
     assert CUSTOMER_MARKER not in h.model.requests[1].instructions
 
 
