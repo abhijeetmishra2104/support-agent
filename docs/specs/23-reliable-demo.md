@@ -67,6 +67,8 @@ The likely cause is a tool call the model server could not read. That is not pro
 
 The order is: over-limit refund (feature 17), person request, fraud or safety, refund guard (feature 22, then the model question from Part 1), address change, false refund claim (Part 1), honest wording. At most one ticket is opened. The loop itself makes at most one write per turn: when it makes a refund or corrects a refusal, an address change waits for a later turn.
 
+**Added after the rehearsal.** A reply that still promises the handoff after the extra call ("I will escalate this request now") gets its ticket in the same way. An offer, a question or a condition opens none. The extra call itself often did nothing: Ollama answers an input that ends in the model's own reply with an empty text. For any server other than OpenAI's, the client now ends such an input with a short item that asks for the next turn.
+
 ### Part 5: the larger model
 
 - **Model:** `qwen3:30b-instruct` (19 GB), from the same family as today's model and without a thinking mode. Only `AGENT_MODEL` changes. The simulated customer and judges stay on `qwen3:4b-instruct`, and embeddings on `nomic-embed-text`, so saved memories still work.
