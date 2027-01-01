@@ -152,7 +152,11 @@ MODEL_FIELDS: list[tuple[str, set[str]]] = [
     ("TicketReplyOut", {"id", "body", "created_at"}),
     ("TicketNoteOut", {"id", "body", "created_at"}),
     ("LoadResult", STORE_FIXTURE_TABLES),
-    ("RefundCreate", {"amount_cents", "reason", "approved_by"}),
+    (
+        "RefundCreate",
+        {"amount_cents", "reason", "approved_by", "agent_limits", "idempotency_key"},
+    ),
+    ("AgentLimits", {"max_cents_per_order", "max_refunds_in_window", "window_days"}),
     ("AddressIn", {"line1", "line2", "city", "region", "postal_code", "country"}),
     ("TicketCreate", {"customer_id", "order_id", "reason", "summary", "transcript", "handoff"}),
     ("ReplyCreate", {"body"}),
