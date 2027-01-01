@@ -649,6 +649,23 @@ def asks_about_refund(text: str) -> bool:
     )
 
 
+# "My refund", "my full refund", "did you refund me": one refund, not how refunds work.
+_OWN_REFUND: Final = re.compile(r"\bmy\s+(?:\w+\s+)?refund\b|\brefund(?:ed)?\s+me\b")
+
+
+def asks_how_refunds_work(text: str) -> bool:
+    """Whether the message only asks a general question about refunds ("How long would a
+    refund take?"): it asks for none, and names no order, no amount and no refund of its own."""
+    sentences = _sentences(text)
+    return (
+        any(s.endswith("?") and _REFUND_WORD.search(s) for s in sentences)
+        and not any(_OWN_REFUND.search(s) for s in sentences)
+        and not asks_about_refund(text)
+        and not named_order_ids(text)
+        and not amounts_in(text)
+    )
+
+
 # A report of fraud, or of a product that hurt someone or could
 
 # Words the customer's account goes by, and what an order or charge is called.

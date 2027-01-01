@@ -44,6 +44,7 @@ from agent.customer_requests import (
     asks_about_refund,
     asks_for_full_refund,
     asks_for_refund_above,
+    asks_how_refunds_work,
     may_call_off,
     named_order_ids,
     prices_one_thing,
@@ -220,7 +221,8 @@ def _asked_before(
     if not agrees_to_refund(offer, amount):
         return nothing
     said_yes = agrees_to_amount(user_text, amount) and asks_to_confirm_refund(offer)
-    if not said_yes and (may_call_off(user_text) or not claims_refund_now(reply_text)):
+    not_settled = may_call_off(user_text) or asks_how_refunds_work(user_text)
+    if not said_yes and (not_settled or not claims_refund_now(reply_text)):
         return nothing
     if amounts_in(user_text) - {amount} or names_another_amount(reply_text, amount):
         return nothing
@@ -246,6 +248,9 @@ def claim_correction(
     names no order may also be about a refund on any of the customer's orders, when it tells
     of the past or `recalled_refund` says that a saved note this turn read is about one."""
     claims = refund_claims(reply_text)
+    if asks_how_refunds_work(user_text):
+        # "You should see the refund in 5 days" then explains the rule and claims nothing.
+        claims = [claim for claim in claims if claim[1] != "coming"]
     if not claims:
         return None
     items = [*earlier, *turn_items]
