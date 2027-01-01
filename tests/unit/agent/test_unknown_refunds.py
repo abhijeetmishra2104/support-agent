@@ -204,6 +204,17 @@ def test_a_call_without_a_readable_order_counts_only_when_its_result_is_unknown(
     assert _refund_unconfirmed(items) is unconfirmed
 
 
+def test_very_deeply_nested_arguments_do_not_end_the_turn_with_an_error() -> None:
+    from agent.loop import _refund_unconfirmed
+
+    items = [
+        function_call_item("c1", "create_refund", "[" * 200_000),
+        {"type": "function_call_output", "call_id": "c1", "output": INVALID_ARGUMENTS.to_output()},
+    ]
+
+    assert _refund_unconfirmed(items) is False
+
+
 # The tickets a turn must still open
 
 

@@ -1002,7 +1002,7 @@ def _order_id_in(arguments: str) -> int | None:
     account."""
     try:
         parsed = json.loads(arguments)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: deeply nested arrays
         return None
     value = parsed.get("order_id") if isinstance(parsed, dict) else None
     return value if type(value) is int else None
