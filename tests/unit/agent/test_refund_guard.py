@@ -16,6 +16,7 @@ from agent.customer_requests import (
     _NOUN_FORMS,
     _REFUND_REQUESTS,
     asks_about_refund,
+    asks_for_refund_above,
     requested_refund_cents,
 )
 from agent.policy.decisions import Allowed
@@ -425,3 +426,96 @@ def test_a_question_about_a_refund_already_made_is_not_asking_for_one(
     text: str, asks: bool
 ) -> None:
     assert asks_about_refund(text) is asks
+
+
+# Amounts the customer already gave, in wordings the run of 2026-12-23 missed (feature 23)
+
+
+@pytest.mark.parametrize(
+    ("text", "cents"),
+    [
+        (
+            "Can you help me get a refund for the one that broke? I'd like exactly $26.00 back.",
+            2600,
+        ),
+        (
+            "I'm requesting a full refund of $100.00. Can you confirm this is being processed?",
+            10_000,
+        ),
+        (
+            "I was wondering if you could offer a partial refund of $20.00 for the scratch?",
+            2000,
+        ),
+        ("I'd like only $26 back.", 2600),
+        ("I want just $26.00 back.", 2600),
+    ],
+    ids=["exactly", "requesting", "wondering-if", "only", "just"],
+)
+def test_an_amount_the_customer_gave_is_read(text: str, cents: int) -> None:
+    assert requested_refund_cents(text) == cents
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'd like exactly $26.00 back. The lamp cost $40.00.",
+        "I'd like exactly $26.00 back if it can't be repaired.",
+        "I don't want exactly $26.00 back, I want a repair.",
+        "I'm not requesting a refund of $100.00.",
+        "I was wondering if you could offer a refund of $20.00 if it is allowed?",
+        "I was wondering if a refund of $20.00 is possible?",
+        "I was wondering if you had sent my refund of $20.00?",
+    ],
+    ids=[
+        "two-amounts",
+        "conditional",
+        "negated",
+        "not-requesting",
+        "wondering-with-a-condition",
+        "wondering-if-possible",
+        "wondering-about-an-earlier-refund",
+    ],
+)
+def test_the_new_wordings_keep_the_exclusions(text: str) -> None:
+    assert requested_refund_cents(text) is None
+
+
+@pytest.mark.parametrize(
+    ("amount", "above"), [("$100.00", False), ("$100.01", True), ("$150", True)]
+)
+def test_exactly_an_amount_back_is_over_the_limit_only_above_100_dollars(
+    amount: str, above: bool
+) -> None:
+    assert asks_for_refund_above(f"I'd like exactly {amount} back.") is above
+
+
+@pytest.mark.parametrize(
+    ("text", "cents"),
+    [
+        (f"My pen from order {SMALL_ORDER} broke. I'd like exactly $26.00 back.", 2600),
+        (f"I'm requesting a refund of $45.00 on order {SMALL_ORDER}.", 4500),
+        (
+            f"I was wondering if you could offer a refund of $20.00 on order {SMALL_ORDER}?",
+            2000,
+        ),
+    ],
+    ids=["exactly", "requesting", "wondering-if"],
+)
+def test_a_wrongly_refused_amount_in_the_new_wordings_is_refunded(text: str, cents: int) -> None:
+    h = Harness(text_reply(WRONG_AGAIN))
+
+    events = h.run(text)
+
+    assert [w.body["amount_cents"] for w in h.refund_posts()] == [cents]
+    assert last_reply(events).text == (
+        f"Done: I've refunded ${cents / 100:.2f} on order {SMALL_ORDER}."
+    )
+
+
+def test_exactly_150_dollars_back_goes_to_a_person() -> None:
+    h = Harness(look_up(LARGE_ORDER), text_reply(WRONG_REFUSAL))
+
+    h.run(f"I'd like exactly $150 back on order {LARGE_ORDER}.")
+
+    assert h.refund_posts() == []
+    assert h.triggers() == ["policy_requires_escalation"]
