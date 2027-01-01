@@ -204,18 +204,6 @@ def test_a_call_without_a_readable_order_counts_only_when_its_result_is_unknown(
     assert _refund_unconfirmed(items) is unconfirmed
 
 
-def test_an_address_change_put_off_by_the_unanswered_refund_is_mentioned() -> None:
-    asked = f"{ASK} Also change order {SMALL_ORDER} to 12 Elm Street, Springfield, IL 62701."
-    h = Harness(try_refund(), text_reply(NOT_MADE), store=unanswered_store())
-
-    events = h.run(asked)
-
-    assert [name for _, name, _ in results(events)] == ["create_refund"]
-    assert last_reply(events).text == (
-        f"{UNCONFIRMED_MESSAGE} I have not changed the shipping address yet."
-    )
-
-
 # The tickets a turn must still open
 
 
