@@ -721,12 +721,20 @@ def asks_how_refunds_work(text: str) -> bool:
 # Whether the message may ask for a refund in words the lists above miss, so that a model
 # call to read it is worth making (agent/refund_reader.py)
 
-# "About my $20.00 refund", "to understand the $25.00 refund": read just before the mention.
+# "About my $20.00 refund", "to understand the $25.00 refund", "thanks for the $26.00 refund", "I
+# already got a $26.00 refund": read just before the mention.
 _PLAIN_AMOUNT: Final = _AMOUNT.replace("?P<amount>", "?:")
+_PLAIN_AMOUNTS: Final = re.compile(rf"{_PLAIN_AMOUNT}\s+")
 _ABOUT_THE_REFUND: Final = re.compile(
-    r"\b(?:about|understand|explain|happened\s+(?:to|with)"
+    rf"(?:\bthank(?:s|\s+you)\s+for|\bi(?:'ve|\s+have)?\s+(?:already\s+)?(?:got|received|had))\s+"
+    rf"(?:(?:a|the|my|full|partial|{_PLAIN_AMOUNT})\s+)*$"
+    r"|\b(?:about|check|understand|explain|happened\s+(?:to|with)"
     r"|(?:status|update|information|details)\s+(?:of|on|for))\s+"
     rf"(?:(?:the|my|this|that|your|full|partial|last|{_PLAIN_AMOUNT})\s+)*$"
+)
+# "My $26.00 refund never arrived"
+_IS_LATE: Final = re.compile(
+    r"(?<=\bmy\s)refund\s+(?:never|hasn't|has\s+not|still|didn't|did\s+not|is\s+late)\b"
 )
 # "Where is my $45 refund?", "Did my $45 refund go through?", "How do refunds work?"
 _ONLY_ASKS: Final = re.compile(
@@ -753,7 +761,9 @@ def _may_ask_for_refund(sentence: str) -> bool:
         return False
     # The stretch, not the clause: "it does not work so I want a refund" turns nothing down.
     return any(
-        not _NEGATION.search(before) and not _ABOUT_THE_REFUND.search(before)
+        not _NEGATION.search(before)
+        and not _ABOUT_THE_REFUND.search(before)
+        and not _IS_LATE.search(_PLAIN_AMOUNTS.sub("", sentence))
         for match in _REFUND_MENTION.finditer(sentence)
         for before in [_stretch_before(sentence, match.start())]
     )
