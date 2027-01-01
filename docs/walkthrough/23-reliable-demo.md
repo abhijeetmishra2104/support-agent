@@ -34,7 +34,7 @@ Three terms used below:
 | 1 | A refund only a person may approve, which the model never tried (feature 17) | Open a ticket |
 | 2 | The customer asked for a person | Open a ticket |
 | 3 | The customer reported fraud or a safety problem | Open a ticket |
-| 4 | Refund guard: wrongly refused, or only agreed to | Make the refund, or correct the refusal |
+| 4 | Refund asked for and not made: phrase lists first, then one question to the model | Make the refund, or correct a wrong refusal |
 | 5 | Address change asked for and not made | Make the change |
 | 6 | The reply claims a refund that does not exist | Replace the reply |
 | 7 | The reply claims a handoff and no ticket is open | Open the ticket |
@@ -46,13 +46,14 @@ Which file does what:
 - `agent/customer_requests.py` reads the customer's words: amounts, order numbers, a plain yes, address requests, fraud and safety reports.
 - `agent/refund_replies.py` and `agent/announcements.py` read the model's words: whether it agreed, claimed, announced or broke.
 - `agent/refund_guard.py` and `agent/address_guard.py` combine the two and decide.
+- `agent/refund_reader.py` asks the model about a refund request the phrase lists missed, and checks the answer.
 - `agent/loop.py` carries the decision out. `_own_call` runs the tool through `run_tool`, the same path as the model's own calls, then saves it and shows it in the web UI like any other.
 
 ## How each guard works
 
 ### Refund amounts
 
-`requested_refund_cents` finds the one amount the customer asks for. It now also reads "I'd like exactly $26.00 back", "I'm requesting a full refund of $100.00" and "I was wondering if you could offer a partial refund of $20.00". It returns nothing for a question about a refund, a condition, a negation, two different amounts, or a request the same message takes back ("Actually, never mind").
+`requested_refund_cents` finds the one amount the customer asks for. It now also reads "I'd like exactly $26.00 back", "I'm requesting a full refund of $100.00" and "I was wondering if you could offer a partial refund of $20.00". It returns nothing for a question about a refund, a condition, a negation, two different amounts, a request the same message takes back ("Actually, never mind"), or words passed on from someone else ("My ex asked you for...").
 
 "A refund for the candle, which is $26.00" is special, because $26.00 may be only a price. It counts when the model's reply names it as the refund. If the model refused, it counts only when the reply names no other amount and the price can belong to one thing only.
 
@@ -65,11 +66,38 @@ Which file does what:
 
 The amount always comes from the customer. The model's words can only stop the refund: naming another amount or order, asking for something else, or setting a condition means the loop does nothing. It also does nothing if the order already has a refund, or one was tried on it earlier in the conversation. Otherwise `create_refund` runs and the policy decides. If the policy refuses, the customer is told that no refund was made.
 
+### Refund requests the phrase lists miss
+
+Customers keep finding new wordings, such as "I'd like a refund for the one that broke—$26.00." So when the phrase lists lead to no refund, the loop may ask the model one narrow question: does this customer want a refund now, on which order, and for how much? The model answers in a fixed JSON format. It gets no tools, and the customer's message is sent as data.
+
+**When it runs.** `refundable_orders` checks the cheap things first, so most turns never need the question. The message must mention a refund and an amount. The question is not asked when:
+
+- `create_refund` was already called in this turn;
+- the customer only asks about a refund, thanks for one, takes the request back, or passes on someone else's words;
+- a person should get the case: a clear request above $100, a request for a person, a fraud or safety report, or an open ticket;
+- no order is clear, or the order already has a refund or an earlier attempt.
+
+**What code checks.** `checked_refund` accepts the answer only if all of these hold:
+
+- the amount is one the customer typed;
+- the order is one the customer named or, if they named none, the one this turn looked up;
+- the amount is not only an item's price ("my $26.00 candle"), unless the model's reply to the customer settles that it is the refund;
+- if the message holds several amounts, this one stands in a sentence that asks for the refund. After a request above $100 any of them passes, because the policy then decides about the larger request;
+- the model's reply does not name another amount as the refund.
+
+Then `create_refund` runs as usual and the policy decides. If the model is down or the answer fails a check, the loop makes no refund.
+
+**Why the answer is not trusted.** On recorded messages the 30B model read 59 of 60 allowed requests correctly, but 5 of 15 trick messages fooled it. The code checks and the policy are there to stop those.
+
+**Larger requests.** Any amount above $100 in a message that asks for a refund, unless it is only a price, is remembered for the whole conversation (`may_ask_for_refund_above`). "Any chance of $250.00 back? Or at least $100.00?" therefore opens a ticket when a refund is tried on an order that cost more than $100. Otherwise a customer could split a large refund into small ones.
+
 ### False refund claims
 
 `claim_correction` looks for sentences that say a refund was made, was approved or is on its way. It then looks for proof: a refund in this conversation's tool results, or one the store has on the order the claim is about. Without proof, a fixed message says that no refund has been made. If an earlier attempt failed halfway, or the store cannot be reached and the conversation shows no refund, the message says the refund could not be confirmed, because that is the truth.
 
 A true statement about an older refund may stay. If the sentence names no order and speaks of the past ("last month"), or a saved note about a refund was read in this turn, a refund on any of the customer's orders is proof enough.
+
+A general question is different. After "How long would a refund take?", the answer "You should see the refund in 5 days" explains how refunds work and promises nothing, so it is left alone. Such a question also never makes the loop carry out a refund discussed earlier. `asks_how_refunds_work` recognises one: it names no order, no amount and no refund of the customer's own. A reply that says a refund was already made is still checked.
 
 ### Address changes
 
@@ -107,7 +135,8 @@ The request check is an **allow-list**: every other sentence in the message must
 
 - **Act on the customer's own words, then let the policy decide.** The loop's calls go through `run_tool`, so the ownership check, the open-ticket check and every limit still apply. Rejected: asking the model again, which can fail the same way, or writing to the store directly, which would skip the rules.
 - **An allow-list for address requests.** The first versions listed what to block, such as quoted or forwarded requests. Each review found another wording that got through. Listing what is allowed fails safely: an unknown sentence means no change.
-- **Phrase lists that miss unusual wordings on purpose.** A missed phrase leaves the turn as it was before this feature. A wrong match could move money or a parcel. Rejected: a second model as the judge, which is slower and harder to test.
+- **Phrase lists that miss unusual wordings on purpose.** A missed phrase leaves the turn as it was before this feature. A wrong match could move money or a parcel.
+- **A model as reader, not as judge.** The phrase lists missed too many refund requests, so a model now reads the ones they miss. It only points to an amount and an order, which code looks up in the customer's own words, and the policy decides. Rejected: a second model that judges whether a refund is right, because nothing would check its verdict and a trick message could fool it. Also rejected: adding phrases for ever, because the next customer words it differently.
 - **Never show a broken reply.** An honest "please send that again" is better than half an answer or internal markup.
 - **Change only the agent's model.** If the simulated customer or the judges changed too, nobody could tell which change made the difference.
 - **No full evaluation.** A demo does not need one, so 58.3% stays the published number: the 4B model, before these fixes.
@@ -118,7 +147,8 @@ To be added after the next run. The chosen cases were picked because they used t
 
 ## Known limits
 
-- Unusual wordings are missed. The model may still handle them, but no guard steps in.
+- Unusual wordings are still missed for address changes, fraud reports and false claims. For refunds, the model is asked only if the message has an amount and a word such as "refund" or "money back".
+- Reading a missed request costs one more model call, so that reply takes longer.
 - The address check is strict. "One Main Street" has no digit in its house number, so the loop leaves it to the model.
 - Only claims are corrected, not promises. If the model says "I'll process that refund" and the loop finds a reason to do nothing, such as an earlier refund on the order, that promise can still go out.
 - A turn that needs both a refund and an address change from the loop gets only the refund.
@@ -129,5 +159,6 @@ To be added after the next run. The chosen cases were picked because they used t
 1. *Why not just use a better model?* It makes different mistakes, not none: the larger model agreed to refunds and never made them. The guards hold whichever model is used, and they can be tested without one.
 2. *Is it safe for code to issue a refund the model did not call for?* The amount and the request come from the customer, one order must be clear, and the call goes through the same policy check as the model's own. Any doubt means doing nothing.
 3. *You use a model to split the address. Why trust it?* I don't. Code checks that every field is in the customer's own words, in order, with nothing left out. The model only suggests where to cut the text.
-4. *Why phrase lists instead of a model that understands meaning?* Every wording is a test, the answer is the same every time, and it costs nothing. The price is missed wordings, which I accept because a miss changes nothing and a wrong match could cost money.
-5. *How much did this improve the resolution rate?* I have not measured that. The published 58.3% is from before these fixes, and the chosen cases were selected because they failed. A fair number needs a full evaluation.
+4. *Why phrase lists instead of a model that understands meaning?* Every wording is a test, the answer is the same every time, and it costs nothing. The price is missed wordings. For refunds, a model reads what the lists miss, but code still checks its answer.
+5. *You ask a model whether the customer wants a refund. Can't a customer trick it?* Yes, and in my test some trick messages did. So the answer alone moves no money. The amount and the order must be in the customer's own words, a price does not count as a request, and the policy still applies its limit, its time window and the ownership check. The worst a trick can get is a refund the policy already allows.
+6. *How much did this improve the resolution rate?* I have not measured that. The published 58.3% is from before these fixes, and the chosen cases were selected because they failed. A fair number needs a full evaluation.
