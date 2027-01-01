@@ -519,3 +519,30 @@ def test_exactly_150_dollars_back_goes_to_a_person() -> None:
 
     assert h.refund_posts() == []
     assert h.triggers() == ["policy_requires_escalation"]
+
+
+# Questions about a refund are not requests for one
+
+REFUND_QUESTIONS = pytest.mark.parametrize(
+    "text",
+    [
+        f"I was wondering if you could tell me about my $20.00 refund on order {SMALL_ORDER}?",
+        f"I'm requesting information about the refund of $20.00 on order {SMALL_ORDER}.",
+        f"Can you tell me about my $20.00 refund on order {SMALL_ORDER}?",
+    ],
+    ids=["wondering", "requesting-information", "can-you-tell-me"],
+)
+
+
+@REFUND_QUESTIONS
+def test_a_question_about_a_refund_gives_no_amount(text: str) -> None:
+    assert requested_refund_cents(text) is None
+
+
+@REFUND_QUESTIONS
+def test_a_question_about_a_refund_makes_none(text: str) -> None:
+    h = Harness(text_reply(WRONG_AGAIN))
+
+    h.run(text)
+
+    assert h.refund_posts() == []
