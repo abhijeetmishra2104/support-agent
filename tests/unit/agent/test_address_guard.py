@@ -315,6 +315,37 @@ def test_a_yes_to_anything_else_changes_nothing(earlier: list[dict[str, Any]]) -
     assert meant("Yes", earlier=earlier) is None
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Once you confirm, I'll update the address.",
+        "Once confirmed, it will ship there.",
+        "Please confirm the new address.",
+    ],
+    ids=["once-you-confirm", "once-confirmed", "please-confirm"],
+)
+def test_a_yes_to_a_reply_that_waits_for_a_confirmation_means_the_request(reply: str) -> None:
+    earlier = [user(ASK), message_item(reply)]
+
+    assert meant("Yes", earlier=earlier) == (ORDER, ASK)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I can't change the address myself. Would you like me to escalate this?",
+        f"I can check the status of order {ORDER} before the address is changed. "
+        "Would you like me to do that?",
+        f"Order {ORDER} has the address 1 Main St. Would you like help with anything else?",
+        "What is the new address?",
+        f"Shall I change the address on order {OTHER_ORDER}?",
+    ],
+    ids=["escalation", "status-check", "anything-else", "what-address", "another-order"],
+)
+def test_a_yes_to_another_offer_or_question_changes_nothing(reply: str) -> None:
+    assert meant("Yes", earlier=[user(ASK), message_item(reply)]) is None
+
+
 def test_a_yes_with_a_correction_changes_nothing() -> None:
     earlier = [user(ASK), message_item(CONFIRM)]
 
@@ -443,6 +474,62 @@ def test_a_unit_kept_in_the_first_line_is_not_lost() -> None:
     assert (result["line1"], result["line2"]) == ("212 Elm Street Apt 4", None)
 
 
+# Every field was typed, but not as the one new address
+
+
+NEW_YORK = f"Change order {ORDER} to 212 Elm Street, New York, NY 10001, US"
+OLD_TO_NEW = (
+    f"Change order {ORDER} from 9 Oak Avenue, Springfield, IL 62703 "
+    "to 212 Elm Street, Springfield, IL 62702"
+)
+EITHER = (
+    f"Change order {ORDER} to 212 Elm Street, Springfield, IL 62702 "
+    "or 9 Oak Avenue, Springfield, IL 62703"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "split"),
+    [
+        (ASK, {"line1": "Elm Street"}),
+        (NEW_YORK, {"city": "York", "region": "NY", "postal_code": "10001"}),
+        (OLD_TO_NEW, {"postal_code": "62703", "country": None}),
+        (OLD_TO_NEW, {"line1": "9 Oak Avenue", "country": None}),
+        (OLD_TO_NEW, {"line1": "9 Oak Avenue", "postal_code": "62703", "country": None}),
+        (EITHER, {"country": None}),
+        (EITHER, {"line1": "9 Oak Avenue", "postal_code": "62703", "country": None}),
+    ],
+    ids=[
+        "lost-house-number",
+        "york-from-new-york",
+        "new-street-old-zip",
+        "old-street-new-zip",
+        "old-address-after-from",
+        "first-of-two",
+        "second-of-two",
+    ],
+)
+def test_typed_fields_that_are_not_the_one_new_address_mean_no_change(
+    text: str, split: dict[str, Any]
+) -> None:
+    assert checked(address_answer(**split), text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "split"),
+    [
+        (NEW_YORK, {"city": "New York", "region": "NY", "postal_code": "10001"}),
+        (OLD_TO_NEW, {"country": None}),
+    ],
+    ids=["new-york", "new-address-after-to"],
+)
+def test_the_right_split_of_the_same_messages_passes(text: str, split: dict[str, Any]) -> None:
+    result = checked(address_answer(**split), text)
+
+    assert result is not None
+    assert result["line1"] == "212 Elm Street"
+
+
 def test_the_address_the_order_already_has_means_no_change() -> None:
     assert checked(address_answer(), current=AddressView(**STORED_ADDRESS)) is None
 
@@ -468,6 +555,13 @@ def test_a_country_the_model_added_passes_only_when_it_is_the_current_one() -> N
 
     assert same is not None and same["country"] == "US"
     assert checked(address_answer(country="GB"), text) is None
+
+
+@pytest.mark.parametrize("split", [None, "US"], ids=["left-out", "current-one"])
+def test_a_different_country_code_the_split_lost_means_no_change(split: str | None) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, Springfield, IL 62702, GB"
+
+    assert checked(address_answer(country=split), text) is None
 
 
 def test_a_new_country_in_the_customers_words_passes() -> None:
