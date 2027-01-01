@@ -216,3 +216,66 @@ def test_two_refused_codes_in_two_turns_open_no_ticket() -> None:
     assert [*errors(first), *errors(second)] == ["address_incomplete", "address_incomplete"]
     assert h.escalator.requests == []
     assert last_reply(second) == ReplyEvent(QUESTION, "answered")
+
+
+def test_guessing_up_to_the_round_limit_asks_the_customer_and_opens_no_ticket() -> None:
+    from agent.loop import MAX_TOOL_ROUNDS, POSTAL_CODE_QUESTION
+
+    h = harness(*(change(f"c{i}") for i in range(MAX_TOOL_ROUNDS + 1)))
+
+    events = h.run(ASK)
+
+    assert errors(events) == ["address_incomplete"] * MAX_TOOL_ROUNDS
+    assert h.escalator.requests == []
+    assert h.store.writes == []
+    assert last_reply(events) == ReplyEvent(POSTAL_CODE_QUESTION, "answered")
+
+
+def test_the_round_limit_still_hands_off_when_something_else_came_last() -> None:
+    from agent.loop import MAX_TOOL_ROUNDS
+
+    lookups = [
+        tool_request(("get_order", {"order_id": ORDER}), call_ids=[f"g{i}"])
+        for i in range(MAX_TOOL_ROUNDS)
+    ]
+    h = harness(change(), *lookups)
+
+    h.run(ASK)
+
+    assert h.triggers() == ["round_limit"]
+
+
+# What the model does not see, and what the loop calls itself
+
+
+def test_a_code_typed_in_a_turn_left_out_of_the_request_is_saved() -> None:
+    h = harness(change(), text_reply("It is changed."))
+    history = [
+        customer_item(f"I moved to 42 Elm Street, Springfield, IL {CODE}. " + "Hello. " * 500),
+        message_item("Which order is this about?"),
+    ]
+
+    events = h.run(f"Order {ORDER}, please.", history, context_tokens=1000)
+
+    assert CODE not in json.dumps(h.model.requests[0].input)
+    assert errors(events) == [None]
+    assert saved_codes(h) == [CODE]
+
+
+def test_the_loops_own_call_passes_with_the_address_the_customer_typed() -> None:
+    fields = {
+        "line1": "42 Elm Street",
+        "line2": None,
+        "city": "Springfield",
+        "region": "IL",
+        "postal_code": CODE,
+        "country": None,
+    }
+    h = harness(text_reply("Shall I go ahead?"), text_reply(json.dumps(fields)))
+
+    events = h.run(
+        f"Please change the address on order {ORDER} to 42 Elm Street, Springfield, IL {CODE}."
+    )
+
+    assert errors(events) == [None]
+    assert saved_codes(h) == [CODE]

@@ -193,7 +193,95 @@ def test_the_order_number_is_not_a_postal_code(named: str) -> None:
     assert_incomplete(result, fake)
 
 
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Call me on 800-62704",
+        "Call me on 62704-11",
+        "Tracking 9400-62704-1234",
+        "Tracking 62704-1234-5678",
+        "I paid 62704.50",
+        "Flat 6, 2704 Elm Street",
+        "Flat 6\n2704 Elm Street",
+    ],
+)
+def test_a_number_joined_to_another_or_split_in_two_is_not_a_postal_code(typed: str) -> None:
+    result, fake = change(address(), f"{ASK}. {typed}")
+
+    assert_incomplete(result, fake)
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        (f"Change order {PLACED} to 42 Elm Street, Schenectady, NY {PLACED}",),
+        (f"Change {PLACED} to 42 Elm Street, Schenectady, NY {PLACED}",),
+        (f"Change order {PLACED} to 42 Elm Street, Schenectady {PLACED}",),
+        (f"Change order {PLACED} to 42 Elm Street, {PLACED} Schenectady",),
+        (f"Change order {PLACED} to 42 Elm Street, Schenectady", f"The ZIP code is {PLACED}"),
+        (f"Change order {PLACED} to 42 Elm Street, Schenectady", f"{PLACED}"),
+        (f"Change order {PLACED} to 42 Elm Street, Schenectady", f"It's {PLACED}."),
+    ],
+    ids=["state", "bare-order", "after-city", "before-city", "label", "answer", "its"],
+)
+def test_a_postal_code_equal_to_the_order_number_is_saved(texts: tuple[str, ...]) -> None:
+    arguments = address(city="Schenectady", region="NY", postal_code=str(PLACED))
+
+    result, fake = change(arguments, *texts)
+
+    assert result.ok is True
+    assert saved_codes(fake) == [str(PLACED)]
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ("I want to change an address", str(PLACED)),
+        (f"Change order ID {PLACED} to 42 Elm Street, Schenectady",),
+        (f"CHANGE THE ADDRESS OF {PLACED} TO 42 ELM STREET, SCHENECTADY",),
+        (f"Change order {PLACED} to 42 Elm Street", f"Did {PLACED} ship yet?"),
+        (f"Change orders {SHIPPED} and {PLACED} to 42 Elm Street",),
+    ],
+    ids=["which-order", "order-id", "capitals", "asked-about", "list"],
+)
+def test_an_order_number_with_no_sign_of_a_postal_code_is_not_one(texts: tuple[str, ...]) -> None:
+    arguments = address(city="Schenectady", region="NY", postal_code=str(PLACED))
+
+    result, fake = change(arguments, *texts)
+
+    assert_incomplete(result, fake)
+
+
+# ZIP+4
+
+
+@pytest.mark.parametrize("sent", ["62704", "62704-1234"])
+def test_a_typed_zip_plus_four_gives_the_long_and_the_short_code(sent: str) -> None:
+    result, fake = change(address(postal_code=sent), f"{ASK}, IL 62704-1234.")
+
+    assert result.ok is True
+    assert saved_codes(fake) == [sent]
+
+
+def test_a_typed_zip_does_not_give_four_more_digits() -> None:
+    result, fake = change(address(postal_code="62704-1234"), f"{ASK}, IL 62704")
+
+    assert_incomplete(result, fake)
+
+
 # The order's own postal code
+
+
+@pytest.mark.parametrize("place", [("springfield", "il"), (" SPRINGFIELD ", " Il ")])
+def test_the_same_place_ignores_case_and_surrounding_space(place: tuple[str, str]) -> None:
+    city, region = place
+
+    result, fake = change(
+        address(city=city, region=region, postal_code=CURRENT), "The house number is 42, not 1"
+    )
+
+    assert result.ok is True
+    assert saved_codes(fake) == [CURRENT]
 
 
 def test_the_orders_postal_code_is_kept_with_its_city_and_region() -> None:
