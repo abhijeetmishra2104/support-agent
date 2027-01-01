@@ -25,6 +25,10 @@ Each handoff the loop opens replies with its trigger's fixed message (handoff_me
 policy handoff says the request needs a person, a customer's request says they have been
 passed to one, and a failure says the agent could not finish. None holds customer text.
 
+When the reply about to go out says the case was escalated or handed to a person
+(claims_handoff) and no ticket is open, the loop opens one first. If that fails, a fixed
+message replaces the reply, so the customer is never told of a handoff that did not happen.
+
 The loop yields an event for each step so the API can stream progress. Everything it adds
 to the conversation is saved through the recorder before the reply is yielded.
 
@@ -66,7 +70,12 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
-from agent.announcements import holds_tool_call_tag, is_broken_reply, unkept_announcement
+from agent.announcements import (
+    claims_handoff,
+    holds_tool_call_tag,
+    is_broken_reply,
+    unkept_announcement,
+)
 from agent.context_fit import (
     RetryKind,
     estimate_request_tokens,
@@ -113,6 +122,7 @@ from agent.tools.base import (
     EscalationRequest,
     EscalationTrigger,
     MemoryNote,
+    ReasonCode,
     ToolContext,
     ToolResult,
 )
@@ -534,7 +544,8 @@ def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
     """The turn's last events when the model answered in text: a ticket for what only a
     person may handle, else the refund the customer asked for, else the reply. Checked on
     the final reply only, after any held-back one, so the ticket shows everything the turn
-    did. If a ticket is already open or opening one fails, the model's own reply goes out."""
+    did. If a ticket is already open or opening one fails, the model's own reply goes out,
+    unless it claims a handoff that did not happen."""
     due = _tickets_due(end)
     for trigger, order_id in due:
         if _escalate_unless_open(end.context, trigger, order_id) == "escalated":
@@ -543,7 +554,7 @@ def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
     # A case for a person gets nothing made or offered by code, even when opening its ticket
     # failed: the person decides.
     replacement = None if due else (yield from _finish_refund(end, reply.text))
-    yield replacement if replacement is not None else _send(end.recorder, reply)
+    yield replacement if replacement is not None else _send_honestly(end, reply)
 
 
 def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
@@ -620,6 +631,17 @@ def _send(recorder: TurnRecorder, reply: _Reply) -> ReplyEvent:
         return _canned_reply(recorder, reply.text, reply.outcome)
     recorder.add_items(classify_output_items(reply.response.output_items))
     return ReplyEvent(reply.text, reply.outcome)
+
+
+def _send_honestly(end: _TurnEnd, reply: _Reply) -> ReplyEvent:
+    """Send the reply; one that says a person has the case gets the ticket that makes it
+    true, or is replaced when none can be opened. Only the fixed reason "other" reaches the
+    ticket, none of the model's words."""
+    if claims_handoff(reply.text):
+        status = _escalate_unless_open(end.context, "model_requested", reason="other")
+        if status == "failed":
+            return _canned_reply(end.recorder, TOOL_FAILURE_MESSAGE, "answered")
+    return _send(end.recorder, reply)
 
 
 def _reply_to_send(response: ModelResponse, held_back: _HeldBack | None) -> _Reply:
@@ -757,7 +779,11 @@ def handoff_message(trigger: EscalationTrigger) -> str:
 
 
 def _escalate_unless_open(
-    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+    context: ToolContext,
+    trigger: EscalationTrigger,
+    order_id: int | None = None,
+    *,
+    reason: ReasonCode | None = None,
 ) -> Literal["open", "escalated", "failed"]:
     """Open a ticket unless the conversation already has one, so no second ticket is ever
     opened for the same case."""
@@ -767,15 +793,18 @@ def _escalate_unless_open(
     except Exception:
         logger.warning("Checking for an open ticket (%s) failed", trigger, exc_info=True)
         return "failed"
-    return "escalated" if _auto_escalate(context, trigger, order_id) else "failed"
+    return "escalated" if _auto_escalate(context, trigger, order_id, reason) else "failed"
 
 
 def _auto_escalate(
-    context: ToolContext, trigger: EscalationTrigger, order_id: int | None = None
+    context: ToolContext,
+    trigger: EscalationTrigger,
+    order_id: int | None = None,
+    reason: ReasonCode | None = None,
 ) -> bool:
-    # The reason is the trigger's code: nothing model-written or customer-written goes into
-    # an automatic ticket.
-    request = EscalationRequest(trigger=trigger, reason=trigger, order_id=order_id)
+    # The reason is a fixed code, by default the trigger's: nothing model-written or
+    # customer-written goes into an automatic ticket.
+    request = EscalationRequest(trigger=trigger, reason=reason or trigger, order_id=order_id)
     try:
         context.escalator.escalate(request)
     except Exception:

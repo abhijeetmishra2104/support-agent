@@ -1,5 +1,6 @@
 """What the model's reply text says about itself: whether it announces an action the agent
-has not taken, and whether it is broken and must not be sent.
+has not taken, whether it claims a handoff to a person, and whether it is broken and must
+not be sent.
 
 The local model often ends a turn with "Let me check your order" or "I will escalate this"
 without calling the tool that does it. A sentence announces an action when it says, in the
@@ -168,3 +169,102 @@ def is_broken_reply(text: str) -> bool:
     tag. Leading spaces alone are harmless."""
     first_line, line_break, _ = text.partition("\n")
     return (bool(line_break) and not first_line.strip()) or holds_tool_call_tag(text)
+
+
+# A reply that says the case is already with a person
+
+_DONE_ADVERBS: Final = r"(?:(?:already|now|just|also|successfully|currently)\s+){0,2}"
+_RECIPIENT: Final = (
+    r"(?:person|human|agent|representative|manager|supervisor|specialist|reviewer|colleague"
+    r"|someone|team|staff)\b"
+)
+# At most three words between "to" and the recipient ("our customer support team"). A
+# parcel's next stop is no handoff of the case: "passed to our delivery team".
+_TO_A_PERSON: Final = (
+    r"(?:to|with)\s+(?:(?!(?:delivery|shipping|warehouse|courier|carrier)\b)[\w-]+\s+){0,3}?"
+    rf"{_RECIPIENT}"
+)
+_HANDED: Final = (
+    r"(?:passed|handed|forwarded|transferred|referred|assigned|sent|submitted|connected)"
+)
+# "Your case", "this request", but not "their case": only prompt text the model recites
+# speaks of the customer in the third person.
+_CASE: Final = (
+    r"(?:your|this|the)\s+(?:(?!(?:customer|their|previous|last|earlier)\b)[\w$.#-]+\s+){0,2}?"
+    r"(?:case|conversation|request|issue|concern|complaint|matter|enquiry|inquiry|report)s?"
+    r"(?:\s+\([^()]{1,40}\))?"
+    # "about order 1001", "for a refund on order 1001", between the case and its verb
+    r"(?:\s+(?:about|for|regarding|on|to|with)(?:\s+\S+){1,16}?)?"
+)
+_HAS_BEEN: Final = rf"(?:has|have|was|were)\s+{_DONE_ADVERBS}(?:been\s+)?{_DONE_ADVERBS}"
+# The agent says it did it. No "I have" is needed: "I escalated this" claims as much.
+_OWN_CLAIM: Final = re.compile(
+    rf"\b(?:i|we)(?:'ve|\s+have)?\s+{_DONE_ADVERBS}"
+    rf"(?:escalated\b|(?:opened|created|raised)\s+(?:a|an|your)\s+(?:[\w-]+\s+){{0,2}}?ticket\b"
+    # "I've noted your request and escalated it"
+    r"|(?:\S+\s+){1,10}?and\s+(?:have\s+)?escalated\s+(?:it|this|your)\b"
+    # Passing on feedback hands over no case.
+    rf"|{_HANDED}\s+(?:(?!(?:feedback|comments?|suggestions?)\b)\S+\s+){{0,16}}?{_TO_A_PERSON})",
+    re.IGNORECASE,
+)
+# The same said of the case, the ticket or the customer.
+_PASSIVE_CLAIM: Final = re.compile(
+    rf"\b(?:has|have)\s+{_DONE_ADVERBS}been\s+{_DONE_ADVERBS}(?:reviewed\s+and\s+)?escalated\b"
+    rf"|\b{_CASE}\s+{_HAS_BEEN}(?:escalated|passed|handed|forwarded|transferred|referred"
+    r"|assigned)\b"
+    rf"|\b(?:(?:{_CASE}|this|it|you)\s+{_HAS_BEEN}|you've\s+{_DONE_ADVERBS}been\s+)"
+    rf"{_HANDED}\s+(?:on\s+|over\s+)?{_TO_A_PERSON}"
+    r"|\b(?:a|your|the)\s+(?:[\w-]+\s+){0,2}?ticket(?:\s+\([^()]{1,40}\))?\s+"
+    rf"{_HAS_BEEN}(?:opened|created|raised)\b"
+    # "Your case is now being reviewed": nobody reviews a case that has no ticket.
+    rf"|\b{_CASE}\s+(?:is|are)\s+{_DONE_ADVERBS}being\s+(?:reviewed|handled)\b"
+    rf"|\b{_CASE}\s+is\s+already\s+escalated\b"
+    rf"|\b(?:{_RECIPIENT}\s+is|they\s+are)\s+{_DONE_ADVERBS}(?:reviewing|handling)\s+your\b",
+    re.IGNORECASE,
+)
+# A wait on a condition, an earlier case, or a recited rule about "the customer": none says
+# that this case is with a person now.
+_NOT_NOW: Final = re.compile(
+    rf"{_CONDITION.pattern}"
+    r"|\b(?:whether|in\s+case|the\s+customer|last\s+time|previous(?:ly)?|earlier)\b",
+    re.IGNORECASE,
+)
+_NEGATION: Final = re.compile(r"\b(?:no|not|never|without|cannot)\b|n't", re.IGNORECASE)
+_CLAUSE_BREAK: Final = re.compile(r"[,;:\u2014\u2013]")
+_STRETCH_BREAK: Final = re.compile(
+    rf"{_CLAUSE_BREAK.pattern}|\b(?:and|but|so|because|since|as|while)\b", re.IGNORECASE
+)
+
+
+def claims_handoff(text: str) -> bool:
+    """Whether the reply says the case was already handed to a person: escalated, passed
+    on, under review, or a ticket opened. An offer, a plan ("I will escalate this"), a
+    question, a denial, a condition and the general policy are not claims."""
+    normalised = text.replace("\u2019", "'").replace("\u2018", "'")
+    return any(_sentence_claims(sentence) for sentence in _SENTENCE_END.split(normalised))
+
+
+def _sentence_claims(sentence: str) -> bool:
+    return any(
+        _claim_stands(sentence, match, own=own)
+        for pattern, own in ((_OWN_CLAIM, True), (_PASSIVE_CLAIM, False))
+        for match in pattern.finditer(sentence)
+    )
+
+
+def _claim_stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
+    """Not asked, denied or under a condition. A condition anywhere before a passive claim
+    counts ("When ..., tell them the case has been escalated"); before the agent's own, only
+    one in the same clause does ("When I checked, it was late, so I've escalated this")."""
+    start = match.start()
+    asked = sentence.rstrip().endswith("?") and not _CLAUSE_BREAK.search(sentence, match.end())
+    if asked or _NEGATION.search(sentence, _last_break(_STRETCH_BREAK, sentence, start), start):
+        return False
+    condition_from = _last_break(_CLAUSE_BREAK, sentence, start) if own else 0
+    return _NOT_NOW.search(sentence, condition_from, start) is None
+
+
+def _last_break(pattern: re.Pattern[str], sentence: str, position: int) -> int:
+    """Where the clause or stretch that holds `position` starts."""
+    ends = [m.end() for m in pattern.finditer(sentence, 0, position)]
+    return ends[-1] if ends else 0
