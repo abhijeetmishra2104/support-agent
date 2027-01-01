@@ -300,6 +300,18 @@ _UNIT_WORDS: Final = frozenset(
 _UNIT_NUMBER: Final = re.compile(r"\w*\d\w*|[b-hj-z]")
 _PO_BOX: Final = re.compile(r"(?:po|postoffice|postal)box\d")
 _ADDRESS_END: Final = re.compile(r"[.!?]+(?:\s+|$)")
+# The fixed reply repeats the fields, so none may say anything: no money, no commitment, and
+# no sentence after another.
+_SPEAKS: Final = re.compile(
+    r"[$!?\n]|\brefund|\b(?:we|you|will|shall|going\s+to|promise\w*|guarantee\w*)\b|['\u2019]ll\b",
+    re.IGNORECASE,
+)
+_FULL_STOP: Final = re.compile(r"(\w+)\.\s+\S")
+_ABBREVIATIONS: Final = frozenset(
+    {"st", "ave", "rd", "blvd", "dr", "ln", "ct", "pl", "sq", "hwy", "pkwy", "mt", "ft", "no"}
+    | {"apt", "ste", "bldg", "fl", "rm", "jr", "sr"}
+)
+
 MAX_PLACES: Final = 5
 
 # Where a field stands in the message: its first word and the word after its last.
@@ -315,12 +327,23 @@ def checked_arguments(answer: str, request: AddressRequest, current: AddressView
         return None
     # A country the customer left out is the order's own.
     country = fields.country or current.country
+    if any(_speaks(value) for value in fields.model_dump().values() if value):
+        return None
     if not _stands_in(request, fields, country, is_new=country != current.country):
         return None
     address = {**fields.model_dump(), "line2": fields.line2 or None, "country": country}
     if _same_address(address, current):
         return None
     return json.dumps({"order_id": request.order_id, **address})
+
+
+def _speaks(field: str) -> bool:
+    """Whether the field holds a promise or a sentence. "St. Louis" and "212 Elm St. Apt 4"
+    hold neither."""
+    stops = [stop.group(1).lower() for stop in _FULL_STOP.finditer(field)]
+    return _SPEAKS.search(field) is not None or any(
+        len(word) > 1 and word not in _ABBREVIATIONS for word in stops
+    )
 
 
 def _stands_in(request: AddressRequest, fields: _Fields, country: str, *, is_new: bool) -> bool:
