@@ -44,7 +44,7 @@ instructions, and asked to take the action or answer without promising it. Neith
 or sent in any later request, except that an empty or broken answer to that call sends and
 saves the held-back reply as the turn's reply (the follow-up instruction is never saved).
 
-A broken reply (a blank first line, or a raw <tool_call> tag) is held back the same way and
+A broken reply (a blank first line, or a raw tool call tag) is held back the same way and
 shares that one extra call, but its text is not put in the new request and is never sent or
 saved: if no usable answer follows, the customer is asked to say it again.
 

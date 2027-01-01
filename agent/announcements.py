@@ -154,8 +154,11 @@ def unkept_announcement(text: str, tools_called: Collection[str]) -> bool:
     return bool(announced - kept)
 
 
-# Any spacing and case, and with no need for the closing ">", so a cut-off tag counts too.
-_TOOL_CALL_TAG: Final = re.compile(r"<\s*/?\s*tool_call\b", re.IGNORECASE)
+# "<tool_call>", "<|tool_call|>", "</tool_response>", "<function=get_order>". Any spacing and
+# case, and with no need for the closing ">", so a cut-off tag counts too.
+_TOOL_CALL_TAG: Final = re.compile(
+    r"<[\s/|]*(?:tool_call|tool_response)\b|<\s*function\s*=", re.IGNORECASE
+)
 
 
 def holds_tool_call_tag(text: str) -> bool:
