@@ -17,7 +17,8 @@ without any escalation, the loop opens a ticket before replying, and the reply i
 handoff message rather than the model's text. The same happens when the message asks for
 a refund above the agent's limit (or a full refund) on an order of the customer's with more
 than the limit left, and the model answered without ever calling create_refund, so the
-refund policy never ran (agent/unattempted_refunds.py). Customer text only ever decides
+refund policy never ran (agent/unattempted_refunds.py), and when the message reports fraud
+or a safety problem (docs/policy.md, "Escalation to a human"). Customer text only ever decides
 whether to escalate; every ticket the loop opens has its trigger's code as the reason.
 
 Each handoff the loop opens replies with its trigger's fixed message (handoff_message): a
@@ -74,7 +75,12 @@ from agent.context_fit import (
     split_turns,
     without_earlier_turns,
 )
-from agent.customer_requests import asks_for_human, asks_for_refund_above, customer_messages
+from agent.customer_requests import (
+    asks_for_human,
+    asks_for_refund_above,
+    customer_messages,
+    reports_fraud_or_safety,
+)
 from agent.llm import (
     HistoryItem,
     ModelCallRecord,
@@ -94,7 +100,6 @@ from agent.llm import (
 from agent.prompts import memory_block, with_broken_reply, with_follow_through
 from agent.refund_guard import (
     CorrectRefusal,
-    GuardAction,
     MakeRefund,
     correction_text,
     refund_arguments,
@@ -232,8 +237,6 @@ def run_turn(
         over_limit_refund_requested=tool_context.over_limit_refund_requested
         or _asked_over_limit(history, user_text),
     )
-    # This turn's message only: a request answered in an earlier turn is not repeated.
-    wants_human = asks_for_human(user_text)
     if context_notes:
         yield MemoriesEvent("context", tuple(context_notes))
     # This turn's items so far; `history` holds the earlier turns, which fitting may leave out.
@@ -277,24 +280,8 @@ def run_turn(
                 extra_used = True
                 withheld = _HeldBack(reason, response)
                 continue
-            yield from _final_events(
-                recorder,
-                tool_context,
-                wants_human,
-                _reply_to_send(response, held_back),
-                # Called only now, so it reads every call of the turn.
-                unattempted_order=lambda: unattempted_refund_order(
-                    user_text=user_text, turn_items=current, called=called, context=tool_context
-                ),
-                guard=lambda reply_text: refund_guard(
-                    user_text=user_text,
-                    reply_text=reply_text,
-                    turn_items=current,
-                    earlier=history,
-                    called=called,
-                    context=tool_context,
-                ),
-            )
+            end = _TurnEnd(user_text, history, current, called, tool_context, recorder)
+            yield from _final_events(end, _reply_to_send(response, held_back))
             return
 
         if round_number == MAX_TOOL_ROUNDS:
@@ -376,6 +363,19 @@ class _Reply:
     text: str
     outcome: Outcome
     response: ModelResponse | None = None
+
+
+@dataclass(frozen=True)
+class _TurnEnd:
+    """What the checks on a turn that ended in text read, and where they save."""
+
+    user_text: str
+    earlier: Sequence[dict[str, Any]]
+    # This turn's items and the names of the tools called in it.
+    current: Sequence[dict[str, Any]]
+    called: set[str]
+    context: ToolContext
+    recorder: TurnRecorder
 
 
 @dataclass(frozen=True)
@@ -530,45 +530,58 @@ def _complete_turn(
             request = smaller
 
 
-def _final_events(
-    recorder: TurnRecorder,
-    context: ToolContext,
-    wants_human: bool,
-    reply: _Reply,
-    *,
-    unattempted_order: Callable[[], int | None] = lambda: None,
-    guard: Callable[[str], GuardAction | None] = lambda _: None,
-) -> Iterator[TurnEvent]:
-    """The turn's last events when the model answered in text. A refund only a person may
-    approve that the model never tried goes to a person (`unattempted_order` gives its
-    order, or None), and so does a customer who asked for a person: the model often offered
-    help instead. The refund first, so the one ticket names the order. Then the refund guard
-    (agent/refund_guard.py): a refund the customer asked for is made through create_refund,
-    and a refusal the policy would not make is corrected. Checked on the final reply only,
-    after any held-back draft, so the ticket shows everything the turn did. If a ticket is
-    already open or opening one fails, the model's own reply goes out as before."""
-    order_id = unattempted_order()
-    if (
-        order_id is not None
-        and _escalate_unless_open(context, "policy_requires_escalation", order_id) == "escalated"
-    ):
-        yield _canned_reply(recorder, handoff_message("policy_requires_escalation"), "answered")
-        return
-    if wants_human and _escalate_unless_open(context, "customer_requested_human") == "escalated":
-        yield _canned_reply(recorder, handoff_message("customer_requested_human"), "answered")
-        return
-    # A customer who asked for a person gets no refund made or offered by code, even when
-    # opening their ticket failed: the person decides.
-    action = None if wants_human else guard(reply.text)
-    if isinstance(action, CorrectRefusal):
-        yield _canned_reply(recorder, correction_text(action), "answered")
-        return
-    if isinstance(action, MakeRefund):
-        canned = yield from _make_refund(recorder, context, action)
-        if canned is not None:
-            yield canned
+def _final_events(end: _TurnEnd, reply: _Reply) -> Iterator[TurnEvent]:
+    """The turn's last events when the model answered in text: a ticket for what only a
+    person may handle, else the refund the customer asked for, else the reply. Checked on
+    the final reply only, after any held-back one, so the ticket shows everything the turn
+    did. If a ticket is already open or opening one fails, the model's own reply goes out."""
+    due = _tickets_due(end)
+    for trigger, order_id in due:
+        if _escalate_unless_open(end.context, trigger, order_id) == "escalated":
+            yield _canned_reply(end.recorder, handoff_message(trigger), "answered")
             return
-    yield _send(recorder, reply)
+    # A case for a person gets nothing made or offered by code, even when opening its ticket
+    # failed: the person decides.
+    replacement = None if due else (yield from _finish_refund(end, reply.text))
+    yield replacement if replacement is not None else _send(end.recorder, reply)
+
+
+def _tickets_due(end: _TurnEnd) -> list[tuple[EscalationTrigger, int | None]]:
+    """The tickets this turn's customer message calls for, each with its checked order, in
+    the order to try them. A refund only a person may approve that the model never tried
+    comes first, so the one ticket names the order; then a customer who asked for a person,
+    whom the model often offered help instead. A fraud or safety report counts only when
+    neither applies: it would open the same ticket, or fail the same way."""
+    due: list[tuple[EscalationTrigger, int | None]] = []
+    order_id = unattempted_refund_order(
+        user_text=end.user_text, turn_items=end.current, called=end.called, context=end.context
+    )
+    if order_id is not None:
+        due.append(("policy_requires_escalation", order_id))
+    if asks_for_human(end.user_text):
+        due.append(("customer_requested_human", None))
+    if not due and reports_fraud_or_safety(end.user_text):
+        due.append(("policy_requires_escalation", None))
+    return due
+
+
+def _finish_refund(end: _TurnEnd, reply_text: str) -> Generator[TurnEvent, None, ReplyEvent | None]:
+    """What the refund guard (agent/refund_guard.py) does about a reply that turns a refund
+    down: a refund the customer asked for is made through create_refund, and a refusal the
+    policy would not make is corrected. None when the reply should go out as it is."""
+    action = refund_guard(
+        user_text=end.user_text,
+        reply_text=reply_text,
+        turn_items=end.current,
+        earlier=end.earlier,
+        called=end.called,
+        context=end.context,
+    )
+    if isinstance(action, CorrectRefusal):
+        return _canned_reply(end.recorder, correction_text(action), "answered")
+    if isinstance(action, MakeRefund):
+        return (yield from _make_refund(end.recorder, end.context, action))
+    return None
 
 
 def _make_refund(

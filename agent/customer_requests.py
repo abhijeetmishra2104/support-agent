@@ -1,7 +1,8 @@
 """Facts read from the customer's own words: a request for a person, a request for a refund
-above the agent's limit, a request for a full refund, and the order numbers a message names.
+above the agent's limit, a request for a full refund, a report of fraud or of an unsafe
+product, and the order numbers a message names.
 
-Both are a fixed, tested phrase list rather than a model, so every phrasing that counts can
+Each is a fixed, tested phrase list rather than a model, so every phrasing that counts can
 be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
 never grants anything, so a false positive costs at most a ticket. A missed phrasing leaves
 things as they were before: the model can still escalate on its own.
@@ -560,3 +561,129 @@ def asks_about_refund(text: str) -> bool:
         if not (sentence.endswith("?") and not _ASKING_QUESTION.match(sentence))
         for match in _REFUND_WORD.finditer(sentence)
     )
+
+
+# A report of fraud, or of a product that hurt someone or could
+
+# Words the customer's account goes by, and what an order or charge is called.
+_ACCOUNT: Final = r"(?:account|card|identity|bank\s+details|card\s+details|password)"
+_CHARGE: Final = r"(?:orders?|charges?|purchases?|payments?|transactions?)"
+# "I didn't place the order until Monday" tells when, not that someone else placed it.
+_NOT_A_DENIAL: Final = r"(?!(?:\s+#?\d+)?\s+(?:until|till|yet|twice|correctly|properly)\b)"
+_FRAUD_REPORTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # "I did not place this order", "I never authorised the charge". Not "I never ordered
+        # this", which is usually a wrong item, nor "an order", which may just not exist yet.
+        r"\bi\s+(?:did\s+not|didn't|never|have\s+not|haven't|have\s+never)\s+"
+        r"(?:placed?|made?|make|authori[sz]ed?)\s+(?:(?:either|any)\s+of\s+)?(?:(?:this|that|these|those|the|any)\s+)?"
+        rf"(?:\w+\s+)?{_CHARGE}\b{_NOT_A_DENIAL}",
+        # "order 1001 for a monitor that I did not place"
+        r"\bthat\s+i\s+(?:did\s+not|didn't|never)\s+(?:placed?|authori[sz]ed?)\b"
+        r"(?!\s+(?:until|till|yet)\b)",
+        # "someone is using my account", "a stranger has taken over my account"
+        r"\b(?:some(?:one|body)(?:\s+else)?|a\s+(?:stranger|hacker|scammer|thief)|hackers?)\s+"
+        r"(?:(?:is|has|have|had|may|might|must|could|be|been)\s+){0,3}"
+        r"(?:us(?:ing|ed)|access(?:ing|ed)|hacked(?:\s+into)?|(?:got|gotten|broke|broken|logged)"
+        rf"\s+into|took\s+over|taken\s+over|stole|stolen)\s+my\s+(?:\w+\s+){{0,2}}{_ACCOUNT}\b",
+        # "my account was hacked", "my card was used fraudulently"
+        rf"\bmy\s+(?:\w+\s+){{0,2}}{_ACCOUNT}\s+(?:(?:has|have|had|may|might|must)\s+)?"
+        r"(?:(?:have\s+)?been|was|were|is|got)\s+(?:(?!(?:not|never)\b)\w+\s+)?"
+        r"(?:hacked|compromised|stolen|taken\s+over|used\s+fraudulently|used\s+without\s+my)\b",
+        # "report this as fraud", "report a fraudulent order"; "I'll report you for fraud" is
+        # a threat to the store, not a report on the account.
+        r"\breport(?:ing)?\s+(?:(?!your?\b)\S+\s+){1,4}?as\s+(?:a\s+)?fraud\b",
+        r"\breport(?:ing)?\s+(?:a\s+|some\s+|a\s+case\s+of\s+)?fraud\b",
+        rf"\b(?:fraudulent|unauthori[sz]ed)\s+(?:\w+\s+)?{_CHARGE}\b",
+        rf"\b(?:fraudulent|unauthori[sz]ed)\s+(?:use|activity)\s+(?:of|on|in)\s+my\s+{_ACCOUNT}\b",
+    )
+)
+# "An email claiming to be from your store" is fraud only together with a word for it
+# somewhere in the message: a courier may also "claim to be from your store".
+_IMPERSONATION: Final = re.compile(
+    r"\b(?:claim|pretend|purport)(?:ing|ed|s)?\s+to\s+be\s+(?:from\s+)?(?:your?|the\s+store)\b"
+)
+_FRAUD_WORD: Final = re.compile(r"\b(?:scam\w*|phish\w*|fraud\w*|fake|suspicious)\b")
+
+_BODY_PART: Final = (
+    r"(?:hands?|fingers?|thumb|arms?|wrist|legs?|knee|foot|feet|toes?|face|eyes?|skin|head|neck"
+    r"|back|mouth|lips?|tongue)"
+)
+_FAMILY: Final = (
+    r"(?:son|daughter|child|children|kids?|baby|toddler|wife|husband|partner|mother|mum|mom"
+    r"|father|dad|brother|sister|friend)"
+)
+_SAFETY_REPORTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"\bspark(?:s|ed|ing)\b(?!\s+(?:joy|(?:my\s+)?interest)\b)",
+        r"\bscorch(?:ed)?\s+marks?\b",
+        r"\bburning\s+smell\b|\bsmell\s+of\s+burning\b|\bsmell(?:s|ed)?\s+(?:like\s+)?burning\b",
+        r"\bcaught\s+(?:on\s+)?fire\b|\bburst\s+into\s+flames\b",
+        # The product smokes, not a person.
+        r"(?<!\bi\s)(?<!\bhe\s)(?<!\bshe\s)(?<!\bwe\s)(?<!\bthey\s)"
+        r"\b(?:started|began|is|was|were|kept)\s+smoking\b(?!\s+hot\b)",
+        r"\belectric(?:al)?\s+shocks?\b|\belectrocuted\b",
+        r"\bexploded\b",
+        # "the mug burned my hand", "the blade cut my son". "It cut my budget" hurt no one.
+        r"\b(?:burn(?:ed|t)|scalded|cut|injured|hurt)\s+(?:my|his|her|our|their)\s+(?:\w+\s+)?"
+        rf"(?:{_BODY_PART}|{_FAMILY})\b",
+        r"\b(?:burn(?:ed|t)|scalded|injured)\s+(?:me|us|myself|himself|herself)\b",
+        rf"\b{_FAMILY}\s+(?:was|were|is|got|has\s+been)\s+(?:\w+\s+)?"
+        r"(?:burn(?:ed|t)|scalded|cut|injured|hurt)\b",
+        r"\bi\s+(?:was|got)\s+(?:badly\s+)?(?:burn(?:ed|t)|scalded|injured)\b(?!\s+before\b)",
+        r"\b(?:choking|fire|safety|electrical)\s+hazards?\b",
+        r"\b(?:unsafe|dangerous|hazardous)\s+(?:product|item|toy|appliance|device)s?\b",
+        r"\bsafety\s+(?:issue|problem|concern)s?\b",
+    )
+)
+# "What if", "in case": nothing happened yet. "When" and "after" are not here, because a
+# report often says when it happened: "it sparks when I plug it in". "The customer" is the
+# policy's wording, which a pasted rule holds ("the customer reports a safety problem") and
+# a customer's own report does not.
+_HYPOTHETICAL_REPORT: Final = re.compile(r"\b(?:if|unless|whether|in\s+case|the\s+customer)\b")
+# A yes-or-no question, or one about how the store works, asks rather than reports: "Is this
+# a choking hazard?", "How do you handle fraudulent orders?". "Can you help..." is not one.
+_ASKS_ABOUT: Final = re.compile(
+    r"\s*(?:(?:and|but|so|also|hi|hello),?\s+)*"
+    r"(?:is|are|was|were|does|do|did|has|have|should|would|will|could(?!\s+you)|can(?!\s+you)"
+    r"|(?:how|what)\s+(?:do|does|is|are|happens|counts)(?!\s+i\b))\b"
+)
+# Negations that deny nothing about the report that follows them: "I can't believe the lamp
+# caught fire", "I don't know how someone used my card", "I'm not happy that it exploded".
+_NO_DENIAL: Final = re.compile(
+    r"\b(?:(?:can't|cannot|can\s+not)\s+(?:even\s+)?believe"
+    r"|(?:don't|do\s+not)\s+(?:know|understand)\s+(?:how|why|who)"
+    r"|not\s+(?:sure\s+(?:how|why|who)|happy|pleased|impressed|satisfied|acceptable))\b"
+)
+
+
+def reports_fraud_or_safety(text: str) -> bool:
+    """Whether the message reports fraud on the customer's account or order, or a product
+    that hurt someone or could. Only a report counts: not a denial ("my account was not
+    hacked"), a hypothetical ("if my account is hacked") or a question about one."""
+    sentences = _sentences(text)
+    fraud_word = any(_FRAUD_WORD.search(sentence) for sentence in sentences)
+    patterns = (*_FRAUD_REPORTS, *_SAFETY_REPORTS, *((_IMPERSONATION,) if fraud_word else ()))
+    return any(
+        _report_stands(sentence, match.start())
+        for sentence in sentences
+        for pattern in patterns
+        for match in pattern.finditer(sentence)
+    )
+
+
+def _report_stands(sentence: str, position: int) -> bool:
+    """Not denied, hypothetical or asked about, read from the words before the report."""
+    if _HYPOTHETICAL_REPORT.search(sentence, 0, position):
+        return False
+    if sentence.endswith("?") and _ASKS_ABOUT.match(_clause_before(sentence, position)):
+        return False
+    return _NEGATION.search(_NO_DENIAL.sub("", _stretch_before(sentence, position))) is None
+
+
+def _stretch_before(sentence: str, position: int) -> str:
+    """The words before `position` in its stretch of the sentence. Shorter than a clause, so
+    "I can't log in because someone hacked my account" denies nothing."""
+    starts = [m.end() for m in _STRETCH_BREAK.finditer(sentence, 0, position)]
+    return sentence[starts[-1] if starts else 0 : position]
