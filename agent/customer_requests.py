@@ -1,6 +1,6 @@
 """Facts read from the customer's own words: a request for a person, a request for a refund
 above the agent's limit, a request for a full refund, a report of fraud or of an unsafe
-product, and the order numbers a message names.
+product, a request to change where an order ships, and the order numbers a message names.
 
 Each is a fixed, tested phrase list rather than a model, so every phrasing that counts can
 be listed in a test. Each fact only ever makes the loop escalate or the policy refuse; it
@@ -576,7 +576,8 @@ _FRAUD_REPORTS: Final = tuple(
         # "I did not place this order", "I never authorised the charge". Not "I never ordered
         # this", which is usually a wrong item, nor "an order", which may just not exist yet.
         r"\bi\s+(?:did\s+not|didn't|never|have\s+not|haven't|have\s+never)\s+"
-        r"(?:placed?|made?|make|authori[sz]ed?)\s+(?:(?:either|any)\s+of\s+)?(?:(?:this|that|these|those|the|any)\s+)?"
+        r"(?:placed?|made?|make|authori[sz]ed?)\s+(?:(?:either|any)\s+of\s+)?"
+        r"(?:(?:this|that|these|those|the|any)\s+)?"
         rf"(?:\w+\s+)?{_CHARGE}\b{_NOT_A_DENIAL}",
         # "order 1001 for a monitor that I did not place"
         r"\bthat\s+i\s+(?:did\s+not|didn't|never)\s+(?:placed?|authori[sz]ed?)\b"
@@ -687,3 +688,91 @@ def _stretch_before(sentence: str, position: int) -> str:
     "I can't log in because someone hacked my account" denies nothing."""
     starts = [m.end() for m in _STRETCH_BREAK.finditer(sentence, 0, position)]
     return sentence[starts[-1] if starts else 0 : position]
+
+
+# A request to change where an order ships
+
+# What comes right before the verb when the customer asks for it: the start of a clause
+# ("Please change..."), "can you", or "I'd like to". "You said you'd ship it to..." and "I
+# see they update it" tell a story instead.
+_ASKED_TO: Final = (
+    r"(?:(?:^|[,;:\u2014\u2013]\s*|\b(?:and|so|but|then)\s+)"
+    r"(?:(?:hi|hello|hey|yes|ok|okay|sure|please|just|kindly|now|also|actually|instead),?\s+)*"
+    r"|\b(?:please|kindly)\s+(?:just\s+)?"
+    r"|\b(?:can|could|would|will|may)\s+(?:you|i|we)\s+(?:(?:please|just|kindly|also)\s+)*"
+    r"|\b(?:want|need|like|trying|help\s+me|request|requesting|have)\s+(?:you\s+)?"
+    r"(?:to\s+)?(?:please\s+)?)"
+)
+# What the change is about. A delivery date or slot is not an address.
+_PLACE: Final = r"(?:address|delivery(?!\s+(?:date|day|time|slot|method|option|instructions)))\b"
+_PARCEL: Final = r"(?:order|parcel|package|delivery|it|this)\b"
+_ADDRESS_REQUESTS: Final = tuple(
+    re.compile(pattern)
+    for pattern in (
+        # "change the address on order 1001", "update order 1001 to 12 Elm Street"
+        rf"{_ASKED_TO}(?P<verb>change|update|correct)\s+(?:\S+\s+){{0,5}}?"
+        rf"(?:{_PLACE}|{_PARCEL}(?:\s+\S+){{0,4}}?\s+to\b)",
+        # "ship order 1001 to 12 Elm Street"
+        rf"{_ASKED_TO}(?P<verb>send|ship|deliver|redirect)\s+(?:\S+\s+){{0,3}}?{_PARCEL}"
+        r"(?:\s+\S+){0,8}?\s+to\b",
+        # "I need the address for order 1001 changed to 12 Elm Street"
+        r"\b(?P<verb>want|need|like)\s+(?:\S+\s+){0,4}?"
+        rf"(?:{_PLACE}|{_PARCEL})(?:\s+\S+){{0,6}}?\s+"
+        r"(?:changed|updated|corrected|sent|shipped|delivered|redirected)\s+to\b",
+    )
+)
+# Any of these in the message leaves it unclear that this order should change now: an
+# address for later orders, a message that says nothing changes, another kind of address, or
+# a request taken back. The change is then left to the model.
+_NO_ADDRESS_CHANGE: Final = re.compile(
+    r"\bfuture\s+(?:orders?|deliver(?:y|ies)|purchases?|shipments?)\b"
+    r"|\b(?:from\s+now\s+on|going\s+forward|next\s+order)\b"
+    r"|\bnothing\s+(?:has\s+|is\s+)?chang(?:ed|es|ing)\b|\bno\s+(?:further\s+)?changes?\b"
+    r"|\b(?:billing|e-?mail|return)\s+address\b"
+    r"|\b(?:never\s*mind|hold\s+off|only\s+if|second\s+thoughts?)\b"
+    r"|\bbefore\s+(?:you\s+)?(?:chang|mak|updat)"
+    r"|(?:^|[,;:\u2014\u2013]\s*|\b(?:please|but|and|actually|wait)\s+)(?:don't|do\s+not)\s+"
+    r"(?:change|update|correct|send|ship|deliver|redirect|do|make)\b"
+)
+
+
+def asks_for_address_change(text: str) -> bool:
+    """Whether the message asks, now and without a condition, to change where an order
+    ships. Whether it holds the new address, and for which order, is checked elsewhere
+    (agent/address_guard.py)."""
+    sentences = [_WONDERING.sub(r"\g<greeting>could you", s) for s in _sentences(text)]
+    if any(_NO_ADDRESS_CHANGE.search(sentence) for sentence in sentences):
+        return False
+    return any(_sentence_asks_for_address_change(sentence) for sentence in sentences)
+
+
+def _sentence_asks_for_address_change(sentence: str) -> bool:
+    if sentence.endswith("?") and not _ASKING_QUESTION.match(sentence):
+        return False
+    # Anywhere in the sentence: "change it to 12 Elm Street if it has not shipped" waits on
+    # something too.
+    if _CONDITION.search(sentence) or _LATER.search(sentence):
+        return False
+    return any(
+        _NEGATION.search(_stretch_before(sentence, match.start("verb"))) is None
+        for pattern in _ADDRESS_REQUESTS
+        for match in pattern.finditer(sentence)
+    )
+
+
+# A plain yes
+
+_YES: Final = (
+    r"(?:yes|yeah|yep|sure|ok|okay|go ahead|please do|do it|correct|confirmed|i confirm"
+    r"|(?:that's|that is|it's|it is) (?:correct|right|fine))"
+)
+_POLITE: Final = r"(?:please|thanks|thank you)"
+_PLAIN_YES: Final = re.compile(rf"(?:{_POLITE} )*{_YES}(?: (?:{_YES}|{_POLITE}))*")
+_BETWEEN_WORDS: Final = re.compile(r"[\s,.!]+")
+
+
+def agrees(text: str) -> bool:
+    """Whether the whole message is a yes and nothing more. "Yes, but...", "Yes, 12 Elm
+    Street" and "Thanks" alone are not: what they agree to is not certain."""
+    words = _BETWEEN_WORDS.sub(" ", " ".join(_sentences(text))).strip()
+    return _PLAIN_YES.fullmatch(words) is not None
