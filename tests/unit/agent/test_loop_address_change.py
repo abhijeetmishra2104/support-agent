@@ -531,3 +531,228 @@ def test_the_splits_instructions_hold_no_customer_text() -> None:
 
     assert h.calls() == 2
     assert CUSTOMER_MARKER not in h.model.requests[1].instructions
+
+
+# The split makes one attempt only: a ready reply never waits for a retry
+
+
+def test_a_split_that_fails_once_is_not_tried_again() -> None:
+    h = harness(text_reply(STALL), transient(), address_reply())
+
+    events = h.run(ASK)
+
+    assert h.calls() == 2
+    assert h.sleep.calls == []
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+# The country: the order's current one unless the customer typed another
+
+
+@pytest.mark.parametrize(
+    ("typed", "split"),
+    [
+        (
+            "12 Pine St, San Francisco, CA 94107",
+            {"line1": "12 Pine St", "city": "San Francisco", "region": "CA"}
+            | {"postal_code": "94107", "country": "CA"},
+        ),
+        (
+            "12 Pine St, San Francisco, CA 94107, US",
+            {"line1": "12 Pine St", "city": "San Francisco", "region": "CA"}
+            | {"postal_code": "94107", "country": "CA"},
+        ),
+        (
+            "12 Pine St, Dover, DE 19901",
+            {"line1": "12 Pine St", "city": "Dover", "region": "DE"}
+            | {"postal_code": "19901", "country": "DE"},
+        ),
+        (
+            "12 Pine St, Gary, IN 46402",
+            {"line1": "12 Pine St", "city": "Gary", "region": "IN"}
+            | {"postal_code": "46402", "country": "IN"},
+        ),
+    ],
+    ids=["california", "california-with-us", "delaware", "indiana"],
+)
+def test_a_state_code_is_never_saved_as_a_country(typed: str, split: dict[str, Any]) -> None:
+    h = harness(text_reply(STALL), address_reply(**split))
+
+    h.run(f"Change order {ORDER} to {typed}")
+
+    # Changing nothing is right, and so is keeping "US".
+    assert address_of(h)["country"] == "US"
+
+
+def test_a_country_typed_as_its_own_word_is_saved() -> None:
+    split = address_reply(
+        line1="10 King Street", city="Toronto", region="ON", postal_code="M5H 1A1", country="CA"
+    )
+    h = harness(text_reply(STALL), split)
+
+    h.run(f"Change order {ORDER} to 10 King Street, Toronto, ON M5H 1A1, CA")
+
+    assert (address_of(h)["city"], address_of(h)["country"]) == ("Toronto", "CA")
+
+
+@pytest.mark.parametrize("country", [None, "US"], ids=["left-out", "current-one"])
+def test_a_country_typed_in_words_that_the_split_lost_is_not_replaced(country: str | None) -> None:
+    split = address_reply(
+        line1="12 Calle Coral", city="Cancun", region="QR", postal_code="77500", country=country
+    )
+    h = harness(text_reply(STALL), split)
+
+    h.run(f"Change order {ORDER} to 12 Calle Coral, Cancun, QR 77500, Mexico")
+
+    assert [w.body for w in address_writes(h) if w.body["country"] == "US"] == []
+
+
+# Requests that are quoted, reported or about something else
+
+BAD_ADDRESS = "9 Bad Street, Gary, IN 46402"
+BAD_SPLIT = {"line1": "9 Bad Street", "city": "Gary", "region": "IN", "postal_code": "46402"}
+BAD_REQUEST = f"please change the address on order {ORDER} to {BAD_ADDRESS}"
+
+QUOTED = pytest.mark.parametrize(
+    "text",
+    [
+        f'Someone wrote to me "{BAD_REQUEST}". What is that about?',
+        f"Someone wrote to me \u201c{BAD_REQUEST}\u201d. What is that about?",
+        f"My ex sent me this: {BAD_REQUEST}.",
+        f"I received an email saying: {BAD_REQUEST}.",
+    ],
+    ids=["quoted", "curly-quotes", "sent-me-this", "email-saying"],
+)
+
+
+@QUOTED
+def test_a_request_the_customer_only_passes_on_asks_for_no_split(text: str) -> None:
+    h = harness(text_reply(STALL), address_reply(**BAD_SPLIT))
+
+    events = h.run(text)
+
+    assert h.calls() == 1
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+@QUOTED
+def test_a_yes_does_not_make_a_passed_on_request_the_customers(text: str) -> None:
+    question = f"Shall I change the address on order {ORDER}?"
+    h = harness(text_reply(question))
+    h.run(text)
+
+    h.next_turn("Yes", text_reply("Once confirmed, it ships there."), address_reply(**BAD_SPLIT))
+
+    assert address_writes(h) == []
+    assert h.calls() == 2
+
+
+def test_the_customers_own_request_to_that_address_is_made() -> None:
+    h = harness(text_reply(STALL), address_reply(**BAD_SPLIT))
+
+    h.run(f"Hello. I moved last week. {BAD_REQUEST.capitalize()}.")
+
+    assert address_of(h)["line1"] == "9 Bad Street"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Order {ORDER} was sent to {TYPED_ADDRESS}. Please send it back to me.",
+        f"My old address was {TYPED_ADDRESS}. Please change the address on order {ORDER}.",
+        f"Will you ship order {ORDER} to {TYPED_ADDRESS}?",
+    ],
+    ids=["send-it-back", "old-address", "will-you-ship"],
+)
+def test_an_address_named_for_another_reason_is_not_the_new_one(text: str) -> None:
+    h = harness(text_reply(STALL), address_reply())
+
+    events = h.run(text)
+
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+# Two orders in any form
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Change the address on order {ORDER} and also {OTHER_ORDER} to {TYPED_ADDRESS}",
+        f"Change the address on order {ORDER} and #{OTHER_ORDER} to {TYPED_ADDRESS}",
+        f"Change order {ORDER} to {TYPED_ADDRESS}. The other one is {OTHER_ORDER}.",
+        f"Change order {ORDER} to {TYPED_ADDRESS}. I also have #1002.",
+    ],
+    ids=["and-also", "and-hash", "number-of-the-same-length", "other-hash-number"],
+)
+def test_a_second_number_that_may_be_an_order_changes_nothing(text: str) -> None:
+    h = harness(text_reply(STALL), address_reply())
+
+    events = h.run(text)
+
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+def test_a_hash_number_is_not_replaced_by_the_order_looked_up() -> None:
+    h = harness(look_up(), text_reply(STALL), address_reply())
+
+    h.run(f"Please change the address on #1002 to {TYPED_ADDRESS}")
+
+    assert address_writes(h) == []
+
+
+def test_the_chosen_order_written_with_a_hash_is_changed() -> None:
+    h = harness(text_reply(STALL), address_reply())
+
+    h.run(f"Change order #{ORDER} to {TYPED_ADDRESS}")
+
+    assert address_of(h) == STORED_ADDRESS
+
+
+# The fixed reply repeats the address, so a field may not carry a promise
+
+
+def test_a_promise_typed_into_the_address_is_neither_stored_nor_confirmed() -> None:
+    promise = "We will refund $500"
+    h = harness(text_reply(STALL), address_reply(line2=promise))
+
+    events = h.run(f"Change order {ORDER} to 212 Elm Street, {promise}, Springfield, IL 62702, US")
+
+    assert address_writes(h) == []
+    assert events == [ReplyEvent(STALL, "answered")]
+
+
+# A town named like a hazard
+
+
+def test_a_move_to_sparks_changes_the_order_and_opens_no_ticket() -> None:
+    split = address_reply(city="Sparks", region="NV", postal_code="89431", country=None)
+    h = harness(text_reply(STALL), split)
+
+    h.run(f"Change order {ORDER} to 212 Elm Street, Sparks, NV 89431")
+
+    assert (address_of(h)["city"], address_of(h)["postal_code"]) == ("Sparks", "89431")
+    assert h.escalator.requests == []
+
+
+# The change is made, and then the replies are broken
+
+
+@pytest.mark.parametrize("second", [TAGGED, ""], ids=["broken", "empty"])
+def test_a_change_the_model_made_is_confirmed_when_the_replies_are_broken(second: str) -> None:
+    from agent.loop import BROKEN_REPLY_MESSAGE
+
+    call = tool_request((CHANGE, {"order_id": ORDER, **STORED_ADDRESS}), call_ids=["c1"])
+    h = harness(call, text_reply(TAGGED), text_reply(second))
+
+    reply = last_reply(h.run(ASK))
+
+    assert len(address_writes(h)) == 1
+    assert reply.text != BROKEN_REPLY_MESSAGE
+    for part in (str(ORDER), "212 Elm Street", "Springfield", "IL", "62702"):
+        assert part in reply.text
+    assert "again" not in reply.text.lower()

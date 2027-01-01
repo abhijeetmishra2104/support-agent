@@ -141,6 +141,8 @@ def test_a_request_to_change_where_an_order_ships_is_recognised(text: str) -> No
         f"Please send all future deliveries to {TYPED_ADDRESS}.",
         f"Nothing changed, please ship order {ORDER} to {TYPED_ADDRESS}.",
         f"No changes please. Ship order {ORDER} to {TYPED_ADDRESS}.",
+        f"Order {ORDER} was sent to {TYPED_ADDRESS}. Please send it back to me.",
+        f"Will you ship order {ORDER} to {TYPED_ADDRESS}?",
         "",
     ],
     ids=[
@@ -161,6 +163,8 @@ def test_a_request_to_change_where_an_order_ships_is_recognised(text: str) -> No
         "future-deliveries",
         "nothing-changed",
         "no-changes",
+        "send-it-back",
+        "will-you-ship",
         "empty",
     ],
 )
@@ -350,6 +354,22 @@ def test_a_yes_with_a_correction_changes_nothing() -> None:
     earlier = [user(ASK), message_item(CONFIRM)]
 
     assert meant("Yes, but make it 214 Elm Street.", earlier=earlier) is None
+
+
+@pytest.mark.parametrize(
+    "passed_on",
+    [
+        'Someone wrote to me "{}". What is that about?',
+        "My ex sent me this: {}.",
+        "I received an email saying: {}.",
+    ],
+    ids=["quoted", "sent-me-this", "email-saying"],
+)
+def test_a_yes_after_a_request_the_customer_only_passed_on_changes_nothing(passed_on: str) -> None:
+    request = f"please change the address on order {ORDER} to 9 Bad Street, Gary, IN 46402"
+    earlier = [user(passed_on.format(request)), message_item(CONFIRM)]
+
+    assert meant("Yes", earlier=earlier) is None
 
 
 # The request that splits the address
@@ -640,3 +660,128 @@ def test_the_done_text_leaves_out_an_empty_second_line() -> None:
 
     assert "None" not in text
     assert ", ," not in text
+
+
+# Lost or scrambled parts
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "Building C, 212 Elm Street, Springfield, IL 62702",
+        "212 Elm Street, building C, Springfield, IL 62702",
+        "212 Elm Street, Springfield, IL 62702, building C",
+        "212 Elm Street, Springfield, IL 62702, room 4",
+        "212 Elm Street, Bldg C, Springfield, IL 62702",
+        "212 Elm Street, Rm 4, Springfield, IL 62702",
+        "Block 7, 212 Elm Street, Springfield, IL 62702",
+    ],
+)
+def test_a_building_room_or_block_the_split_lost_means_no_change(typed: str) -> None:
+    assert checked(address_answer(country=None), f"Change order {ORDER} to {typed}") is None
+
+
+@pytest.mark.parametrize("unit", ["Building C", "Room 4", "Block 7"])
+def test_a_building_room_or_block_the_split_kept_passes(unit: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, {unit}, Springfield, IL 62702"
+
+    result = checked(address_answer(line2=unit, country=None), text)
+
+    assert result is not None
+    assert result["line2"] == unit
+
+
+def test_a_house_number_in_words_that_the_split_lost_means_no_change() -> None:
+    text = f"Change order {ORDER} to One Main Street, Springfield, IL 62702"
+
+    assert checked(address_answer(line1="Main Street", country=None), text) is None
+
+
+def test_a_city_and_region_that_are_swapped_mean_no_change() -> None:
+    assert checked(address_answer(city="IL", region="Springfield")) is None
+
+
+@pytest.mark.parametrize("line1", ["PO Box 12", "P.O. Box 12", "P. O. Box 12", "po box 12"])
+def test_a_po_box_passes(line1: str) -> None:
+    text = f"Change order {ORDER} to {line1}, Springfield, IL 62702"
+
+    result = checked(address_answer(line1=line1, country=None), text)
+
+    assert result is not None
+    assert result["line1"] == line1
+
+
+def test_a_house_number_with_a_letter_passes() -> None:
+    text = f"Change order {ORDER} to 12B Elm Street, Springfield, IL 62702"
+
+    assert checked(address_answer(line1="12B Elm Street", country=None), text) is not None
+
+
+# Words after the address
+
+
+@pytest.mark.parametrize("after", [", US", ", USA", ", United States", " please", ", thanks"])
+def test_a_country_or_a_courtesy_after_the_address_passes(after: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, Springfield, IL 62702{after}"
+
+    assert checked(address_answer(country=None), text) == {"order_id": ORDER, **STORED_ADDRESS}
+
+
+@pytest.mark.parametrize("after", [", Mexico", " Canada", " care of Bob", " unless it shipped"])
+def test_an_unexplained_word_after_the_address_means_no_change(after: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, Springfield, IL 62702{after}"
+
+    assert checked(address_answer(country=None), text) is None
+
+
+@pytest.mark.parametrize("typed", ["US", "USA", "United States"])
+def test_a_typed_united_states_is_never_replaced_by_another_current_country(typed: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, Springfield, IL 62702, {typed}"
+    current = CURRENT.model_copy(update={"country": "GB"})
+
+    result = checked(address_answer(country=None), text, current)
+
+    assert result is None or result["country"] == "US"
+
+
+# No field may carry a promise or a sentence
+
+
+@pytest.mark.parametrize(
+    "line2",
+    [
+        "$500 credit",
+        "refund approved",
+        "we will pay you",
+        "you shall be paid",
+        "we are going to pay",
+        "we'll pay you",
+        "we\u2019ll pay you",
+        "Approved. Free shipping for life",
+    ],
+)
+def test_a_field_with_a_promise_or_a_sentence_means_no_change(line2: str) -> None:
+    text = f"Change order {ORDER} to 212 Elm Street, {line2}, Springfield, IL 62702"
+
+    assert checked(address_answer(line2=line2, country=None), text) is None
+
+
+@pytest.mark.parametrize("field", ["line1", "city"])
+def test_a_promise_in_another_field_means_no_change(field: str) -> None:
+    value = f"{STORED_ADDRESS[field]} we will refund you"
+    parts = {**STORED_ADDRESS, field: value}
+    text = f"Change order {ORDER} to {parts['line1']}, {parts['city']}, IL 62702"
+
+    assert checked(address_answer(**{field: value}, country=None), text) is None
+
+
+def test_abbreviations_with_a_full_stop_pass() -> None:
+    text = f"Change order {ORDER} to 212 Elm St., St. Louis, MO 63101"
+    answer = address_answer(
+        line1="212 Elm St.", city="St. Louis", region="MO", postal_code="63101", country=None
+    )
+
+    result = checked(answer, text)
+
+    assert result is not None
+    assert (result["line1"], result["city"]) == ("212 Elm St.", "St. Louis")
