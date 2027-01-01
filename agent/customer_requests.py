@@ -481,7 +481,8 @@ def customer_messages(history: Iterable[object]) -> list[str]:
 # has none of them.
 _HYPOTHETICAL: Final = re.compile(
     r"\b(?:if|unless|when|whether|in\s+case|possible|eligible|allowed|would\s+i|could\s+i\s+have"
-    r"|do\s+you|does|is\s+(?:a|it|there)|are\s+(?:refunds|you))\b"
+    r"|do\s+you|does|is\s+(?:a|it|there)|are\s+(?:refunds|you)"
+    r"|how\s+(?:to|do\s+i|can\s+i)\s+(?:get|claim|request))\b"
 )
 
 
@@ -491,6 +492,16 @@ _NOUN_FORMS: Final = frozenset({0, 1, 4})
 _REQUEST_WORD: Final = re.compile(
     r"\b(?:want|need|like|get|give|please|process|issue|make|request(?:ing)?|asking\s+for"
     r"|can\s+you|could\s+you|can\s+i|could\s+i)\b"
+)
+# "Can you tell me about my $20 refund?", "I'm requesting information about the refund of $20":
+# what is asked for is news of a refund. "Can you check and give me a refund of $20?" goes on
+# to ask for one. "About" before an amount only means roughly.
+_NEWS: Final = re.compile(
+    r"\b(?:tell|explain|information|info|details?|status|update|question|check|confirm|know|see"
+    r"|happened|about(?!\s+(?:\$|usd|\d)))\b"
+)
+_ASKS_TO_GET: Final = re.compile(
+    r"\b(?:want|need|like|get|have|give|process|issue|make|offer|proceed|request(?:ing)?)\b"
 )
 # "I was wondering if you could refund $20?" is a polite "could you refund $20?": its "if"
 # puts nothing under a condition. Only that opening is rewritten, so a second "if" in the
@@ -529,7 +540,7 @@ def requested_refund_cents(text: str) -> int | None:
             # A refund named as a thing ("a $45 refund", "a refund of $45", "$45 refunded")
             # counts only next to a word that asks for it: "thanks for the $45 refund" and
             # "my $45 refund never arrived" talk about one.
-            if asking or index not in _NOUN_FORMS
+            if index not in _NOUN_FORMS or (asking and not _asks_for_news(sentence, m.start()))
         ]
         if not matches:
             continue
@@ -544,6 +555,13 @@ def requested_refund_cents(text: str) -> int | None:
             ):
                 amounts.add(cents)
     return next(iter(amounts)) if len(amounts) == 1 else None
+
+
+def _asks_for_news(sentence: str, position: int) -> bool:
+    """Whether the words before a named refund ask to hear about it, not to get it."""
+    clause = _clause_before(sentence, position)
+    news = [m.end() for m in _NEWS.finditer(clause)]
+    return bool(news) and _ASKS_TO_GET.search(clause, news[-1]) is None
 
 
 _REFUND_WORD: Final = re.compile(r"\b(?:refunds?|refunded|money\s+back|reimburse)")
