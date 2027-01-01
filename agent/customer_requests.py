@@ -758,8 +758,9 @@ def _stretch_before(sentence: str, position: int) -> str:
 _GREETING: Final = (
     r"(?:(?:(?:hi|hello|hey|dear)(?:\s+\w+(?=\s*(?:[,.!]|$)))?|good\s+(?:morning|afternoon|evening)|yes|ok|okay"
     r"|sure|oops|sorry|thanks|thank\s+you|please|actually|also|so|but|and|you're\s+right"
-    r"|i\s+see(?=\s*[,.!]))\b"
-    r"[\s,.!;\u2014\u2013]*)*+"
+    r"|i\s+see(?=\s*[,.!])|(?:for\s+)?order\s+#?\d+"
+    r"(?=\s*[,:]\s*(?:please|can|could|i|change|update|correct|send|ship|deliver|redirect)\b))\b"
+    r"[\s,.!:;\u2014\u2013]*)*+"
 )
 # A bare verb ("change", "send") or a wish without its subject counts only as the sentence's
 # first words: in "I'm worried my ex will log in and change..." it is somebody else's.
@@ -814,7 +815,7 @@ _OWN_STATEMENT: Final = re.compile(
     r"|i(?:'m|\s+am)\s+(?:an?|at|in|away|moving|relocating|staying|living|trying|hoping)\b"
     r"|i(?:'ve|\s+have)?\s+(?:(?:just|already|recently|accidentally|now)\s+)*"
     r"(?:moved|made|typed|entered|put|gave|used|ordered|placed|bought|meant|forgot|live)\b"
-    r"|i\s+(?:need|want(?:ed)?)\s+it\s+(?:to|by|sent)\b|i\s+haven't\s+had\b"
+    r"|i\s+(?:need|want(?:ed)?)\s+it\s+(?:to|by|sent)\b|i\s+haven't\s+had\b|my\s+name\s+is\b"
     r"|(?:(?:my|the)\s+)?(?:(?:new|old|current|shipping|delivery)\s+)*"
     r"(?:order|address|parcel|package|delivery)\b"
     r"|the\s+(?:[\w-]+\s+){1,4}?(?:i\s+ordered|is\s+currently)\b"
@@ -829,7 +830,7 @@ _NOT_PLAIN: Final = re.compile(
     r"|sent\s+(?:me|us|by|from)|e-?mail\w*|messag\w*|text\w*|letter|note|call(?:ed|er)?"
     r"|requests?|some(?:one|body)|they|he|she|ex|wants|below"
     r"|this(?!\s+(?:week\w*|month|\w+day|order|change|update)\b)"
-    r"|don't|do\s+not|cancel|never\s*mind|forget|keep|leave|stay)\b|[\">]|:(?!\s*#?\d)"
+    r"|don't|do\s+not|cancel|never\s*mind|forget|keep|leave|stay)\b|[\">]|(?<!\d):(?!\s*#?\d)"
 )
 _THE_CHANGE: Final = r"(?:it|(?:this|that|the)(?:\s+(?:change|update|address))?)"
 _ABOUT_THE_CHANGE: Final = re.compile(
