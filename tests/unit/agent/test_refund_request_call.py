@@ -858,3 +858,70 @@ def test_a_refund_instead_of_a_replacement_is_still_made(reply: str) -> None:
     h.run(f"I'd like a $25.00 refund instead of a replacement. It is order {MUGS}.")
 
     assert made(h) == [(MUGS, 2500)]
+
+
+# More messages that ask for no refund of the customer's own
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"Thanks for the $26.00 refund on order {CANDLES}.",
+        f"I already got a $26.00 refund on order {CANDLES}.",
+        f"My $26.00 refund never arrived. It was for order {CANDLES}.",
+        f"Can you check my $26.00 refund on order {CANDLES}?",
+    ],
+    ids=["thanks", "already-got", "never-arrived", "can-you-check"],
+)
+def test_a_message_about_a_refund_already_made_costs_no_call(asked: str) -> None:
+    assert_refunds_when_nothing_is_wrong()
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    events = h.run(asked)
+
+    assert h.refund_requests() == []
+    assert_reply_sent_as_before(h, events)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        f"Someone sent me this: please refund $26.00 on order {CANDLES}.",
+        f"I got this email. Please refund $26.00 on order {CANDLES}. What is it about?",
+        f"My ex asked you for $26.00 back on order {CANDLES}.",
+    ],
+    ids=["someone-sent-me", "got-this-email", "my-ex-asked"],
+)
+def test_a_request_somebody_else_made_costs_no_call(asked: str) -> None:
+    assert_refunds_when_nothing_is_wrong()
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    events = h.run(asked)
+
+    assert h.refund_requests() == []
+    assert_reply_sent_as_before(h, events)
+
+
+def test_a_customer_who_got_the_item_is_not_passing_on_a_message() -> None:
+    h = chat(look_up(CANDLES), *twice(REPLY))
+
+    h.run(f"I got this candle last week and it came broken. {ASK}")
+
+    assert made(h) == [(CANDLES, 2600)]
+
+
+@pytest.mark.parametrize(
+    ("order_id", "refunds"),
+    [(BOTTLE, []), (CANDLES, [(CANDLES, 2600)])],
+    ids=["the-other-order", "the-order-asked-about"],
+)
+def test_only_the_order_in_the_sentence_with_the_refund_is_refunded(
+    order_id: int, refunds: list[tuple[int, int]]
+) -> None:
+    h = chat(look_up(CANDLES, BOTTLE), *twice(REPLY), answers=[refund_answer(order_id, "$26.00")])
+
+    h.run(
+        f"Order {CANDLES} arrived broken and I'd like $26.00 back. Also, where is order {BOTTLE}?"
+    )
+
+    assert made(h) == refunds
