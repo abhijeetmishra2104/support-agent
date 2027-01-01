@@ -374,12 +374,19 @@ def test_refund_after_a_human_refund_on_the_same_order_is_written(client: TestCl
 # Address changes
 
 
-def address_turn(store: TestClient, order_id: int) -> dict[str, Any]:
+ASKS_FOR_THE_NEW_ADDRESS = (
+    "Please send it to 221B Baker Street, Flat 2, London, Greater London, NW1 6XE, GB."
+)
+
+
+def address_turn(
+    store: TestClient, order_id: int, user_text: str = ASKS_FOR_THE_NEW_ADDRESS
+) -> dict[str, Any]:
     [raw] = converse(
         store,
         tool_request(("change_shipping_address", {"order_id": order_id, **NEW_ADDRESS})),
         text_reply("Done."),
-        user_text="Please send it to my new address.",
+        user_text=user_text,
     )
     decoded: dict[str, Any] = json.loads(raw)
     return decoded
@@ -395,6 +402,18 @@ def test_address_of_a_placed_order_is_changed_in_the_store(store: TestClient) ->
 
     assert result["decision"] == "Allowed"
     assert shipping_address(store, 1003) == NEW_ADDRESS
+
+
+def test_address_with_a_postal_code_the_customer_never_typed_is_left_unchanged(
+    store: TestClient,
+) -> None:
+    before = shipping_address(store, 1003)
+
+    result = address_turn(store, 1003, "Please send it to 221B Baker Street, Flat 2, London.")
+
+    assert (result["ok"], result["error"]) == (False, "address_incomplete")
+    assert "decision" not in result
+    assert shipping_address(store, 1003) == before
 
 
 def test_address_of_a_shipped_order_is_denied_and_left_unchanged(store: TestClient) -> None:

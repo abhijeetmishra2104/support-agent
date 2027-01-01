@@ -21,6 +21,7 @@ Standard library and the policy limits only, so the module stays small and easy 
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
+from itertools import accumulate
 from typing import Final
 
 from agent.policy.limits import AGENT_REFUND_LIMIT_CENTS
@@ -459,13 +460,17 @@ _DIGIT_RUN: Final = re.compile(r"\d+")
 def named_order_ids(text: str) -> list[int]:
     """The distinct order numbers the message names, in order of appearance. Only numbers
     tied to the word "order" count, and only from 1 up."""
-    found: list[int] = []
+    numbers = (int(text[start:end]) for start, end in order_number_spans(text))
+    return list(dict.fromkeys(number for number in numbers if number >= 1))
+
+
+def order_number_spans(text: str) -> list[tuple[int, int]]:
+    """Where each number tied to the word "order" starts and ends in the message."""
+    spans: list[tuple[int, int]] = []
     for match in _NAMED_ORDERS.finditer(text):
-        numbers = [match.group("first"), *_DIGIT_RUN.findall(match.group("more"))]
-        for number in map(int, numbers):
-            if number >= 1 and number not in found:
-                found.append(number)
-    return found
+        spans.append(match.span("first"))
+        spans += [number.span() for number in _DIGIT_RUN.finditer(text, *match.span("more"))]
+    return spans
 
 
 # The customer's own messages
@@ -1098,6 +1103,38 @@ def words_of(text: str) -> list[re.Match[str]]:
     """The message's words, letters and digits only, so spacing and punctuation never
     matter."""
     return list(_LETTERS.finditer(text))
+
+
+def lower_words(text: str) -> list[str]:
+    return [word.group().lower() for word in words_of(text)]
+
+
+def plain(value: str) -> str:
+    """The text's letters and digits alone, in lower case: "SW1A-1AA" is "sw1a1aa"."""
+    return "".join(lower_words(value))
+
+
+# Where a value stands in a message: its first word and the word after its last.
+Run = tuple[int, int]
+
+
+def typed_runs(value: str, words: list[str]) -> list[Run]:
+    """Every run of whole words that reads the same as the value: "Apt 12-C" stands in "apt
+    12c", but "IL" does not stand in "will"."""
+    target = plain(value)
+    joined = "".join(words)
+    if not target or target not in joined:
+        return []
+    # Where each word starts and ends in the joined text, so one search finds every run.
+    ends = {end: i + 1 for i, end in enumerate(accumulate(map(len, words)))}
+    starts = {end - len(words[i - 1]): i - 1 for end, i in ends.items()}
+    runs: list[Run] = []
+    at = joined.find(target)
+    while at != -1:
+        if at in starts and at + len(target) in ends:
+            runs.append((starts[at], ends[at + len(target)]))
+        at = joined.find(target, at + 1)
+    return runs
 
 
 def asks_for_address_change(text: str) -> bool:

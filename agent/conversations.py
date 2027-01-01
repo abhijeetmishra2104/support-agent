@@ -12,6 +12,7 @@ from typing import Any, Literal
 from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import InstrumentedAttribute, Session, sessionmaker
 
+from agent.customer_requests import customer_messages
 from agent.llm import (
     BACKOFF_SECONDS,
     MAX_ATTEMPTS,
@@ -46,6 +47,10 @@ IDLE_BATCH = 5
 _EXTRACTION_CALLS = 1 + 1 + MAX_CANDIDATES
 _SLOWEST_CALL_SECONDS = MAX_ATTEMPTS * MODEL_TIMEOUT_SECONDS + sum(BACKOFF_SECONDS)
 RECENTLY_ENDED = 2 * timedelta(seconds=_EXTRACTION_CALLS * _SLOWEST_CALL_SECONDS)
+
+# How many of a customer's earlier messages one address change may read: far more than any
+# customer of the demo has, and few enough to search in well under a second.
+EARLIER_MESSAGES_LIMIT = 200
 
 # jsonb cannot hold the NUL character, and model output or tool arguments can contain it.
 NUL_REPLACEMENT = "�"
@@ -93,6 +98,23 @@ def load_history(session: Session, conversation_id: int) -> list[dict[str, Any]]
         Message.conversation_id == conversation_id, Message.kind != NOT_MODEL_INPUT
     )
     return list(session.scalars(query.order_by(Message.id)))
+
+
+def earlier_customer_texts(session: Session, customer_id: int, conversation_id: int) -> list[str]:
+    """What this customer typed in conversations started before this one: the latest
+    EARLIER_MESSAGES_LIMIT messages, oldest first."""
+    query = (
+        select(Message.item)
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .where(
+            Conversation.customer_id == customer_id,
+            Conversation.id < conversation_id,
+            Message.kind == "user",
+        )
+        .order_by(Message.id.desc())
+        .limit(EARLIER_MESSAGES_LIMIT)
+    )
+    return customer_messages(reversed(session.scalars(query).all()))
 
 
 def load_recent_history(session: Session, conversation_id: int) -> list[dict[str, Any]]:
