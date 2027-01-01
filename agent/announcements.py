@@ -179,10 +179,18 @@ _RECIPIENT: Final = (
     r"|someone|team|staff)\b"
 )
 # At most three words between "to" and the recipient ("our customer support team"). A
-# parcel's next stop is no handoff of the case: "passed to our delivery team".
+# parcel's next stop is no handoff of the case ("passed to our delivery team"), and neither
+# is an invitation ("feel free to contact our support team") or a door ("a person at
+# reception").
 _TO_A_PERSON: Final = (
-    r"(?:to|with)\s+(?:(?!(?:delivery|shipping|warehouse|courier|carrier)\b)[\w-]+\s+){0,3}?"
-    rf"{_RECIPIENT}"
+    r"(?:to|with)\s+(?:(?!(?:delivery|shipping|warehouse|courier|carrier|contact|reach|call"
+    rf"|e?mail|ask)\b)[\w-]+\s+){{0,3}}?{_RECIPIENT}(?!\s+at\b)"
+)
+# What the agent handed over, between the verb and "to": words of one clause. Passing on
+# feedback hands over no case.
+_HANDED_THING: Final = (
+    r"(?:(?!(?:and|so|but|feedback|comments?|suggestions?)\b)(?:[^\s,;:\u2014\u2013]|,(?=\d))+"
+    r"\s+){0,16}?"
 )
 _HANDED: Final = (
     r"(?:passed|handed|forwarded|transferred|referred|assigned|sent|submitted|connected)"
@@ -203,8 +211,7 @@ _OWN_CLAIM: Final = re.compile(
     rf"(?:escalated\b|(?:opened|created|raised)\s+(?:a|an|your)\s+(?:[\w-]+\s+){{0,2}}?ticket\b"
     # "I've noted your request and escalated it"
     r"|(?:\S+\s+){1,10}?and\s+(?:have\s+)?escalated\s+(?:it|this|your)\b"
-    # Passing on feedback hands over no case.
-    rf"|{_HANDED}\s+(?:(?!(?:feedback|comments?|suggestions?)\b)\S+\s+){{0,16}}?{_TO_A_PERSON})",
+    rf"|{_HANDED}\s+{_HANDED_THING}{_TO_A_PERSON})",
     re.IGNORECASE,
 )
 # The same said of the case, the ticket or the customer.
@@ -228,6 +235,10 @@ _NOT_NOW: Final = re.compile(
     rf"{_CONDITION.pattern}"
     r"|\b(?:whether|in\s+case|the\s+customer|last\s+time|previous(?:ly)?|earlier)\b",
     re.IGNORECASE,
+)
+# "Your case was escalated and the ticket is now closed": nobody has it any more.
+_CLOSED: Final = re.compile(
+    r"\b(?:is|was|been)\s+(?:now\s+|already\s+)?(?:closed|resolved)\b", re.IGNORECASE
 )
 _NEGATION: Final = re.compile(r"\b(?:no|not|never|without|cannot)\b|n't", re.IGNORECASE)
 _CLAUSE_BREAK: Final = re.compile(r"[,;:\u2014\u2013]")
@@ -253,12 +264,16 @@ def _sentence_claims(sentence: str) -> bool:
 
 
 def _claim_stands(sentence: str, match: re.Match[str], *, own: bool) -> bool:
-    """Not asked, denied or under a condition. A condition anywhere before a passive claim
+    """Not asked, denied, over or under a condition. A condition anywhere before a passive claim
     counts ("When ..., tell them the case has been escalated"); before the agent's own, only
     one in the same clause does ("When I checked, it was late, so I've escalated this")."""
     start = match.start()
     asked = sentence.rstrip().endswith("?") and not _CLAUSE_BREAK.search(sentence, match.end())
     if asked or _NEGATION.search(sentence, _last_break(_STRETCH_BREAK, sentence, start), start):
+        return False
+    closed = _CLOSED.search(sentence, match.end())
+    # "They'll write once it is resolved" still waits for the person.
+    if closed and not _CONDITION.search(sentence, match.end(), closed.start()):
         return False
     condition_from = _last_break(_CLAUSE_BREAK, sentence, start) if own else 0
     return _NOT_NOW.search(sentence, condition_from, start) is None
