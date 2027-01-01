@@ -427,6 +427,9 @@ def test_a_promised_handoff_opens_one_ticket(reply: str) -> None:
         "You were escalated before. I will handle it from here. What is the order number?",
         "If you reply, a person from our team will contact you.",
         "Refunds above $100 will be escalated to a person.",
+        "Order 1002 has shipped. Our delivery team will contact you on the day of delivery.",
+        "Your order is on its way. A delivery agent will contact you before it arrives.",
+        "No one from our team will contact you about this.",
     ],
 )
 def test_an_offered_handoff_opens_no_ticket(reply: str) -> None:
