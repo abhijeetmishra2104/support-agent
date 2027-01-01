@@ -15,6 +15,7 @@ from tests.integration.factories import (
     STORE_TABLES,
     FixtureBuilder,
     address_fields,
+    agent_refund_body,
     assert_error,
     count_rows,
     handoff_summary,
@@ -229,7 +230,7 @@ def test_load_replaces_all_existing_data(client: TestClient) -> None:
 def test_new_ids_continue_after_the_highest_loaded_id(
     client: TestClient, fixture: dict[str, Any]
 ) -> None:
-    refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
+    refund = agent_refund_body(100, reason="Test")
     ticket = {"customer_id": 1, "reason": "Test", "summary": "Test"}
 
     refund_id = client.post("/orders/1003/refunds", json=refund).json()["id"]
@@ -247,7 +248,7 @@ def test_ids_restart_at_1_for_tables_the_fixture_leaves_empty(client: TestClient
     load(client, rich_fixture())
 
     load(client, FixtureBuilder().customer(1).order(1001, 1).build())
-    refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
+    refund = agent_refund_body(100, reason="Test")
     refund_id = client.post("/orders/1001/refunds", json=refund).json()["id"]
 
     assert refund_id == 1

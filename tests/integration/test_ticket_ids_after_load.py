@@ -18,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, text
 
-from tests.integration.factories import FixtureBuilder, load
+from tests.integration.factories import FixtureBuilder, agent_refund_body, load
 
 TICKET = {"customer_id": 1, "reason": "Test", "summary": "Test"}
 
@@ -190,8 +190,9 @@ def _small() -> dict[str, Any]:
 
 def _grow_everything(client: TestClient) -> None:
     """Create rows through the routes so every sequence moves past the fixture's ids."""
-    refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
     for _ in range(3):
+        # A new body each time: three requests with one key would make only one refund.
+        refund = agent_refund_body(100, reason="Test")
         assert client.post("/orders/1009/refunds", json=refund).status_code == 201
         assert client.post("/tickets/9/replies", json={"body": "Hi"}).status_code == 201
         assert client.post("/tickets/9/notes", json={"body": "Note"}).status_code == 201
@@ -202,7 +203,7 @@ def test_refund_after_a_load_gets_the_highest_fixture_id_plus_one(client: TestCl
     _grow_everything(client)
 
     load(client, _small())
-    refund = {"amount_cents": 100, "reason": "Test", "approved_by": "agent"}
+    refund = agent_refund_body(100, reason="Test")
     response = client.post("/orders/1001/refunds", json=refund)
 
     assert response.status_code == 201, response.text

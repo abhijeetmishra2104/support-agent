@@ -16,6 +16,7 @@ from tests.integration.factories import (
     STORE_TABLES,
     FixtureBuilder,
     address_fields,
+    agent_refund_body,
     assert_error,
     count_rows,
     load,
@@ -62,7 +63,7 @@ def test_address_field_with_nul_is_rejected_and_order_unchanged(
 def test_refund_reason_with_nul_is_rejected_without_creating_a_refund(
     client: TestClient, migrated_engine: Engine
 ) -> None:
-    body = {"amount_cents": 100, "reason": NUL_TEXT, "approved_by": "agent"}
+    body = agent_refund_body(100, reason=NUL_TEXT)
 
     response = client.post("/orders/1001/refunds", json=body)
 
