@@ -92,23 +92,28 @@ _NOT_THE_REFUND: Final = re.compile(
 def agrees_to_refund(reply: str, amount_cents: int) -> bool:
     """Whether the reply offers, announces, asks to confirm or claims a refund, without a
     condition, asking for nothing else and naming no other amount than `amount_cents`."""
-    sentences = _sentences(reply)
     if asks_for_something_else(reply) or names_another_amount(reply, amount_cents):
         return False
-    offers = [s for s in sentences if _OFFER.search(s)]
-    if any(_CONDITION.search(_CONSENT.sub("", sentence)) for sentence in offers):
+    if any(_OFFER.search(s) and _is_conditional(s) for s in _sentences(reply)):
         return False
     return offers_refund(reply)
 
 
 def offers_refund(reply: str) -> bool:
-    """Whether the reply offers, announces, asks to confirm or claims a refund, whatever else
-    it says."""
+    """Whether the reply offers or announces a refund without a condition, asks to confirm or
+    claims one, whatever else it says."""
     return (
-        any("refund" in s and _OFFER.search(s) for s in _sentences(reply))
+        any(
+            "refund" in s and _OFFER.search(s) and not _is_conditional(s) for s in _sentences(reply)
+        )
         or asks_to_confirm_refund(reply)
         or claims_refund_now(reply)
     )
+
+
+def _is_conditional(sentence: str) -> bool:
+    """Whether an offer waits for anything but the customer's yes."""
+    return _CONDITION.search(_CONSENT.sub("", sentence)) is not None
 
 
 def asks_to_confirm_refund(reply: str) -> bool:
