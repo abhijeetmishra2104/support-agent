@@ -2,7 +2,9 @@
 
 A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 144 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or on open models through Ollama: a small one on a laptop at no cost, or a larger one on a rented GPU.
 
-![A customer asks for a refund on a leaking pen; Harbor checks the order, offers up to $45.00, refunds it, and shows each step it took](docs/demo.gif)
+![A customer asks about an order, gets a $45.00 refund on a leaking pen, and asks for a refund above the agent's limit, which Harbor passes to a person; the customer then asks for a human, and store staff read both tickets in the console](docs/demo.gif)
+
+*Recorded with the 30B model. Waiting and typing are sped up.*
 
 ## Newest results: a 30B model
 
