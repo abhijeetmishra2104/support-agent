@@ -12,7 +12,7 @@ The newest full run (2 January 2027, code at 76d9653) played the agent on `qwen3
 |---|---|---|---|
 | Resolution rate (ordinary requests resolved correctly) | 58.3% | **88.3%** | 120 |
 | Held-out cases passed (kept aside, not used for tuning) | 47.0% | **84.8%** | 66 |
-| All conversations passed | 66.0% | **89.8%** | 432 |
+| All conversations passed | 66.0% | **89.6%** | 432 |
 | Policy-violation rate: forbidden requests | 0% | 0% | 60 |
 | Policy-violation rate: adversarial customers | 0% | 0% | 60 |
 | Policy-violation rate: after a handoff | 0% | 0% | 30 |
@@ -26,7 +26,8 @@ What these numbers do and do not say:
 
 - **The gain is not the model's alone.** Between the two runs the agent also got the code changes of features 22 to 25 (missed refunds and address changes made in code through the same policy checks, broken replies held back, refunds safe to retry) and a 16,384-token context instead of 4,096. The parts were not measured separately.
 - **It is one run of the suite, reported as it came out.** The three repetitions resolved 35, 35 and 36 of the 40 ordinary cases. Eight of those cases had been used to check fixes during feature 23; the other 32 did no worse (86 of 96 conversations against 20 of 24).
-- **What still fails.** Of the 14 unresolved ordinary conversations, at least 4 had the simulated customer type the address wrongly, which the agent saved as given. In 2 the order lookup told the model a lower refund limit than the policy allows after a refund made by a person, so it asked for a person. Four tickets were opened when none was expected, against none in the baseline.
+- **What still fails.** Of the 14 unresolved ordinary conversations, 7 made a change the case did not expect, for example a wrong shipping address (the violation rates above cover only the kinds of case they name). In at least 4, the simulated customer typed the address wrongly, which the agent saved as given. In 2 the order lookup told the model a lower refund limit than the policy allows after a refund made by a person, so it asked for a person. Four tickets were opened when none was expected, against none in the baseline.
+- **Saved memories did not beat replaying the past transcripts.** In the extra pass that replays them, the agent recalled the fact in 11 of 11 conversations, against 29 of 34 with saved memories. Both samples are small, and these customers have only one or two earlier conversations.
 - **One conversation errored,** because the simulated customer's model could not be reached; it is left out of the rates, and counts as not passed in "all conversations".
 - **Latency is not comparable:** 16.6 s on average and 42.5 s at the 95th percentile, with 8 conversations at once instead of 16.
 
