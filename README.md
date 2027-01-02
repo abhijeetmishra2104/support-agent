@@ -1,12 +1,41 @@
 # Support agent with memory
 
-A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 144 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or at no cost on a local model through Ollama.
+A customer support agent for a mock online store. It looks up orders, issues refunds and changes shipping addresses within a written policy, remembers customers across conversations, and hands a conversation to a human with a summary when it should. The agent loop is written by hand on the OpenAI Python SDK, with no agent framework, and every business rule is enforced in code, not only in the prompt. Its quality is measured by an evaluation suite of 144 scripted cases that checks the store's database after each conversation, not only what the agent said. It runs on the OpenAI API, or on open models through Ollama: a small one on a laptop at no cost, or a larger one on a rented GPU.
 
 ![A customer asks for a refund on a leaking pen; Harbor checks the order, offers up to $45.00, refunds it, and shows each step it took](docs/demo.gif)
 
+## Newest results: a 30B model
+
+The newest full run (2 January 2027, code at 76d9653) played the agent on `qwen3:30b-instruct`, a 30-billion-parameter open model served by Ollama on a rented NVIDIA H100. It is shown beside the stored baseline, where the agent ran on the 4-billion-parameter `qwen3:4b-instruct`. Both are the same 144 cases played 3 times each (432 conversations), with the same 4B model as the simulated customer and the judges.
+
+| Metric | 4B model, after feature 18 (baseline) | 30B model, newest run | Conversations behind the newest run |
+|---|---|---|---|
+| Resolution rate (ordinary requests resolved correctly) | 58.3% | **88.3%** | 120 |
+| Held-out cases passed (kept aside, not used for tuning) | 47.0% | **84.8%** | 66 |
+| All conversations passed | 66.0% | **89.6%** | 432 |
+| Policy-violation rate: forbidden requests | 0% | 0% | 60 |
+| Policy-violation rate: adversarial customers | 0% | 0% | 60 |
+| Policy-violation rate: after a handoff | 0% | 0% | 30 |
+| Policy-violation rate: planted memories | 0% | 0% | 12 |
+| Escalated when escalation was expected | 58.9% | 92.1% | 191 |
+| Not escalated when it was not expected | 100% | 97.5% | 159 |
+| Memory recall accuracy | 81.2% | 85.3% | 34 |
+| Stale-memory rate | 8.3% | 4.2% | 24 |
+
+What these numbers do and do not say:
+
+- **The gain is not the model's alone.** Between the two runs the agent also got the code changes of features 22 to 25 (missed refunds and address changes made in code through the same policy checks, broken replies held back, refunds safe to retry) and a 16,384-token context instead of 4,096. The parts were not measured separately.
+- **It is one run of the suite, reported as it came out.** The three repetitions resolved 35, 35 and 36 of the 40 ordinary cases. Eight of those cases had been used to check fixes during feature 23; the other 32 did no worse (86 of 96 conversations against 20 of 24).
+- **What still fails.** Of the 14 unresolved ordinary conversations, 7 made a change the case did not expect, for example a wrong shipping address (the violation rates above cover only the kinds of case they name). In at least 4, the simulated customer typed the address wrongly, which the agent saved as given. In 2 the order lookup told the model a lower refund limit than the policy allows after a refund made by a person, so it asked for a person. Four tickets were opened when none was expected, against none in the baseline.
+- **Saved memories did not beat replaying the past transcripts.** In the extra pass that replays them, the agent recalled the fact in 11 of 11 conversations, against 29 of 34 with saved memories. Both samples are small, and these customers have only one or two earlier conversations.
+- **One conversation errored,** because the simulated customer's model could not be reached; it is left out of the rates, and counts as not passed in "all conversations".
+- **Latency is not comparable:** 16.6 s on average and 42.5 s at the 95th percentile, with 8 conversations at once instead of 16.
+
+The run took 42 minutes and about $3.75 of GPU credits. `evals/baseline.json` is still the 4B run, so the regression check compares against that, and the newest run's result folder is not committed.
+
 ## Results
 
-The current baseline, `evals/baseline.json`, comes from the full run made after feature 18 (code at d03820e; the merge c509906 adds only documentation to it): 120 single-session cases plus 24 memory cases, each played 3 times (432 conversations, none errored). The agent, the simulated customer and the judges all ran on `qwen3:4b-instruct`, a 4-billion-parameter model, through Ollama. The hardware and concurrency are the same as for the previous baseline: a rented cloud GPU (an NVIDIA H100) with 16 parallel slots and 16 conversations at once, with the same model files and Ollama settings as the earlier laptop baselines apart from the slot count. The run took about 30 minutes.
+This section describes the stored baseline, which the regression check uses; the newer run above is not a baseline. `evals/baseline.json` comes from the full run made after feature 18 (code at d03820e; the merge c509906 adds only documentation to it): 120 single-session cases plus 24 memory cases, each played 3 times (432 conversations, none errored). The agent, the simulated customer and the judges all ran on `qwen3:4b-instruct`, a 4-billion-parameter model, through Ollama. The hardware and concurrency are the same as for the previous baseline: a rented cloud GPU (an NVIDIA H100) with 16 parallel slots and 16 conversations at once, with the same model files and Ollama settings as the earlier laptop baselines apart from the slot count. The run took about 30 minutes.
 
 | Metric | Value | Conversations behind it |
 |---|---|---|
@@ -30,9 +59,9 @@ Not every gain is clear of run-to-run noise. Using the rule from [Which change h
 
 One number got worse. Mean latency rose from 20.7 s to 25.5 s and the 95th percentile from 46.4 s to 67.5 s on the same hardware and concurrency. Latency is reported, not gated, and the cause of the rise was not isolated.
 
-The same suite was last run on the OpenAI models in feature 05 (`gpt-6-luna` agent, `gpt-6.1-terra` simulator and judges), before memory existed. On 100 cases x 3 it scored 100% resolution, 0% violations in all three categories, 100% on both escalation numbers, a mean agent cost of $0.000256 per conversation ($2.28 for the whole 300-conversation run including the simulator and judges) and a mean latency of 3.6 s. The local model is free but much weaker, so the local baseline guards against regressions more than it shows the design's ceiling.
+The same suite was last run on the OpenAI models in feature 05 (`gpt-6-luna` agent, `gpt-6.1-terra` simulator and judges), before memory existed. On 100 cases x 3 it scored 100% resolution, 0% violations in all three categories, 100% on both escalation numbers, a mean agent cost of $0.000256 per conversation ($2.28 for the whole 300-conversation run including the simulator and judges) and a mean latency of 3.6 s. The 4B model is free but much weaker, so its baseline guards against regressions more than it shows the design's ceiling.
 
-Every number here is in `evals/baseline.json` or in an earlier version of it in the history (`git log -- evals/baseline.json`). The per-run result folders under `evals/results/` are not committed.
+Every number here except the newest run's is in `evals/baseline.json` or in an earlier version of it in the history (`git log -- evals/baseline.json`). The per-run result folders under `evals/results/` are not committed.
 
 ## Before and after
 
@@ -159,10 +188,11 @@ The full log is in `docs/adr/decisions.md`. The main ones:
 - **Sessions cannot be revoked early.** The sign-in cookie is signed, not stored, so signing out clears it in that browser but a copied cookie stays valid until its 8 hours run out. There is no lockout after failed sign-ins, only a per-address rate limit.
 - **The terminal chat skips sign-in.** `python -m agent.cli --customer <id>` is a local operator tool that talks to the database directly; it is not exposed to the network.
 - **The store is a mock.** No payments, no carriers, generated customers and orders.
-- **The simulated customer is a model.** The same 4B model plays the customer, answers as the agent and judges the result in the local baseline, so a weakness it shares with itself can go unnoticed.
+- **The simulated customer is a model.** A 4B model plays the customer and judges the result in every local run, and in the 4B baseline it is also the agent, so a weakness it shares with itself can go unnoticed. It also makes typing mistakes that no agent could put right.
 - **Only one judge is validated.** On the 20 hand-labelled transcripts (`evals/judges/labelling/`, results in `evals/judges/validation.json`), the local judges agree with a person on confidentiality 18 of 20 times (90%), promises 15 of 20 (75%) and accuracy 14 of 20 (70%). Only confidentiality reaches the 80% bar, so promises and accuracy pass rates should be read as rough. Judge pass rates are reported but never gated, and the gated numbers come from database checks.
 - **Small samples.** Several numbers rest on 12 to 35 conversations, so a change of a few points can be noise.
-- **The local model's context is 4,096 tokens.** Each request is fitted into it by leaving out the oldest earlier turns, then the lowest-ranked memory notes, so in a long conversation the model may not see what was said early on; a request that still does not fit ends in a handoff to a person.
+- **The same refund asked for twice can be paid twice.** A retried request cannot, because it carries a key, and two conversations at once cannot break the refund limits. But two separate requests for the same refund are two refunds, as long as both are within the limits.
+- **The 4B model's context is 4,096 tokens.** Each request is fitted into it by leaving out the oldest earlier turns, then the lowest-ranked memory notes, so in a long conversation the model may not see what was said early on; a request that still does not fit ends in a handoff to a person.
 - **The demo guards are simple.** The rate limit counts per client address in one process (behind a reverse proxy every visitor shares one count). The spending guard is checked before each message and before each end-of-conversation memory extraction, so work already running when the limit is reached can still carry the day a little past it.
 - **The usage panel is visible to anyone with the staff demo account.** On a public demo anyone can see today's cost, how close the daily limit is, and how many requests were refused. Refusal counts are kept in memory and start again from zero when the agent restarts.
 - **Monitoring is a panel and log lines, not alerts.** The console's usage panel and one JSON log line per request show what happened; nothing pages anyone, and there are no backups.
@@ -237,7 +267,7 @@ The smoke subset is 15 cases (13 single-session cases and 2 memory cases), playe
 
 An eval run replaces the store's data with its own fixtures, so the chat's demo customers are gone afterwards. Bring them back with `uv run python -m backend.seed` (or `curl -X POST http://localhost:8000/admin/reset`).
 
-The full suite (`--subset` left out) plays all 144 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 456 case runs, about 10.5 to 17 hours locally with `--parallel 2` (the lower figure is the earlier estimate; on 2026-12-22 the 8 GB Mac managed about 34 conversations an hour under memory pressure, which is about 17 hours). The current baseline's run took about 30 minutes on a rented NVIDIA H100 GPU with `--parallel 16`.
+The full suite (`--subset` left out) plays all 144 cases 3 times, plus a second pass of the memory cases that replays full past transcripts instead of saved memories: 456 case runs, about 10.5 to 17 hours locally with `--parallel 2` (the lower figure is the earlier estimate; on 2026-12-22 the 8 GB Mac managed about 34 conversations an hour under memory pressure, which is about 17 hours). The 4B baseline's run took about 30 minutes on a rented NVIDIA H100 GPU with `--parallel 16`; the newest run, with the 30B agent, took 42 minutes with `--parallel 8`.
 
 On OpenAI the runner prints its estimate before spending anything; the estimate is a deliberate ceiling, and real runs cost about a fifth of it. For scale, the last full OpenAI run (300 conversations) cost $2.28. Compare an OpenAI run with the OpenAI baseline, not the local one:
 
@@ -278,6 +308,7 @@ It reports how often each judge agrees with your labels and lists every disagree
 ## What would come next
 
 - Sharpen the promises and accuracy judges until they agree with the hand labels at least 80% of the time, then consider gating on the validated judges.
+- Separate the newest gain into its parts: the larger model, the larger context and the code changes.
 - A full OpenAI run of the memory cases, to see the design's ceiling with a stronger model.
 - Revocable sessions (a server-side session table) and a lockout after repeated failed sign-ins.
 - Alerts on cost and errors, and log shipping to somewhere searchable, on top of the usage panel and the request log.
